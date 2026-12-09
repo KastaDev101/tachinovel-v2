@@ -86,45 +86,46 @@ const PROGRESS_EVERY_MS = 5000;
 const PHOTO_PAGE = 60;
 
 const CSS = `
+/* Button classes are written twice (.x.x) so they outrank panel.ts's .tn-v button reset (0,1,1). */
 .tn-m-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
 .tn-m-grid.g3{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-.tn-m-tile{position:relative;display:block;width:100%;border-radius:14px;overflow:hidden;background:var(--fill-3);aspect-ratio:3/4;
+.tn-m-tile.tn-m-tile{position:relative;display:block;width:100%;border-radius:14px;overflow:hidden;background:var(--fill-3);aspect-ratio:3/4;
   -webkit-touch-callout:none;touch-action:manipulation;transition:transform .15s var(--ease-ios)}
-.tn-m-tile:active,.tn-m-tile.is-held{transform:scale(.96)}
-.tn-m-tile img,.tn-m-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s;-webkit-user-drag:none;pointer-events:none}
-.tn-m-tile img.is-in,.tn-m-av img.is-in,.tn-m-ph img.is-in{opacity:1}
-.tn-m-cap{position:absolute;left:0;right:0;bottom:0;padding:28px 10px 9px;background:linear-gradient(transparent,rgba(0,0,0,.78));color:#fff;
+.tn-m-tile.tn-m-tile:active,.tn-m-tile.tn-m-tile.is-held{transform:scale(.96)}
+.tn-m-tile.tn-m-tile img,.tn-m-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s;-webkit-user-drag:none;pointer-events:none}
+.tn-m-tile.tn-m-tile img.is-in,.tn-m-av img.is-in,.tn-m-ph.tn-m-ph img.is-in{opacity:1}
+.tn-m-cap{position:absolute;left:0;right:0;bottom:0;padding:28px 10px 0;border-bottom:9px solid transparent;background:linear-gradient(transparent,rgba(0,0,0,.78));color:#fff;
   font-size:var(--fs-footnote);line-height:1.25;text-align:left;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tn-m-badge{position:absolute;top:8px;left:8px;display:flex;align-items:center;gap:4px;padding:3px 8px;border-radius:10px;
   background:rgba(0,0,0,.55);color:#fff;font-size:12px;font-weight:600;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
 .tn-m-resume{position:absolute;left:0;bottom:0;height:3px;background:var(--tint)}
-.tn-m-gcard{display:flex;flex-direction:column;align-items:stretch;gap:6px;width:100%;text-align:center;-webkit-touch-callout:none}
+.tn-m-gcard.tn-m-gcard{display:flex;flex-direction:column;align-items:stretch;gap:6px;width:100%;text-align:center;-webkit-touch-callout:none}
 .tn-m-av{position:relative;display:block;width:100%;aspect-ratio:1;border-radius:18px;overflow:hidden;background:var(--fill-3)}
 .tn-m-av{transition:transform .15s var(--ease-ios)}
-.tn-m-gcard:active .tn-m-av{transform:scale(.96)}
+.tn-m-gcard.tn-m-gcard:active .tn-m-av{transform:scale(.96)}
 .tn-m-gname{font-size:var(--fs-footnote);line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tn-m-gcount{font-size:12px;color:var(--label-2);margin-top:-4px}
 .tn-m-chips{display:flex;gap:8px;overflow-x:auto;padding:12px 0 2px;margin:0 -16px;padding-left:16px;padding-right:16px;scrollbar-width:none}
 .tn-m-chips::-webkit-scrollbar{display:none}
-.tn-m-chip{flex:none;min-height:34px;padding:0 14px;border-radius:17px;background:var(--bg-grouped-2);color:var(--label);font-size:var(--fs-subhead,15px);white-space:nowrap}
-.tn-m-chip{transition:opacity .15s,transform .15s var(--ease-ios)}
-.tn-m-chip:active{opacity:.6;transform:scale(.96)}
-.tn-m-chip.on{background:var(--tint);color:var(--on-tint);font-weight:600}
+.tn-m-chip.tn-m-chip{flex:none;min-height:34px;padding:0 14px;border-radius:17px;background:var(--bg-grouped-2);color:var(--label);font-size:var(--fs-subhead,15px);white-space:nowrap}
+.tn-m-chip.tn-m-chip{transition:opacity .15s,transform .15s var(--ease-ios)}
+.tn-m-chip.tn-m-chip:active{opacity:.6;transform:scale(.96)}
+.tn-m-chip.tn-m-chip.on{background:var(--tint);color:var(--on-tint);font-weight:600}
 .tn-m-shelf{display:flex;gap:10px;overflow-x:auto;margin:0 -16px;padding:4px 16px 2px;scrollbar-width:none;scroll-snap-type:x proximity}
 .tn-m-shelf::-webkit-scrollbar{display:none}
 .tn-m-shelf>*{flex:none;scroll-snap-align:start}
-.tn-m-shelf>.tn-m-tile{width:31%}
+.tn-m-shelf>.tn-m-tile.tn-m-tile{width:31%}
 .tn-m-shelf>[data-err],.tn-m-shelf>.note{width:100%;white-space:normal}
-.tn-m-shelf .tn-m-gcard{width:22%}
+.tn-m-shelf .tn-m-gcard.tn-m-gcard{width:22%}
 .tn-m-search{display:flex;gap:8px;align-items:center;margin-top:10px}
 .tn-m-search input{flex:1}
 .tn-m-meta{position:absolute;top:8px;right:8px;display:flex;align-items:center;gap:4px;padding:3px 7px;border-radius:9px;background:rgba(0,0,0,.62);color:#fff;
   font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}
 .tn-m-meta b{font-weight:800;color:#ffd60a}
-.tn-m-fbtn{position:relative;flex:none;display:flex;align-items:center;justify-content:center;width:40px;height:36px;border-radius:10px;background:var(--fill-3);color:var(--tint)}
-.tn-m-fbtn:active{opacity:.6}
-.tn-m-fbtn.on{background:var(--tint);color:var(--on-tint)}
-.tn-m-fbtn i{position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--red,#ff3b30);color:#fff;font:700 11px/18px -apple-system,system-ui;font-style:normal;text-align:center}
+.tn-m-fbtn.tn-m-fbtn{position:relative;flex:none;display:flex;align-items:center;justify-content:center;width:40px;height:36px;border-radius:10px;background:var(--fill-3);color:var(--tint)}
+.tn-m-fbtn.tn-m-fbtn:active{opacity:.6}
+.tn-m-fbtn.tn-m-fbtn.on{background:var(--tint);color:var(--on-tint)}
+.tn-m-fbtn.tn-m-fbtn i:not(.icon){position:absolute;top:-5px;right:-5px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--red,#ff3b30);color:#fff;font:700 11px/18px -apple-system,system-ui;font-style:normal;text-align:center}
 .tn-m-fsum{display:flex;align-items:center;gap:8px;margin:10px 0 0;font-size:var(--fs-footnote,13px);color:var(--label-2)}
 .tn-m-fsum span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tn-m-fbody{padding:4px 16px calc(16px + env(safe-area-inset-bottom))}
@@ -132,6 +133,36 @@ const CSS = `
 .tn-m-fh{margin:0 0 2px;font-size:var(--fs-footnote,13px);font-weight:600;text-transform:uppercase;letter-spacing:.02em;color:var(--label-2)}
 .tn-m-fchips{flex-wrap:wrap;overflow:visible;margin:0;padding:6px 0 0}
 .tn-m-fnote{margin:18px 0 0;font-size:var(--fs-footnote,13px);color:var(--label-3)}
+.tn-v.tn-m-feedv{background:#000}
+.tn-v.tn-m-feedv>.hd{display:none}
+.tn-v.tn-m-feedv>.body{padding:0!important;overflow:hidden;position:relative;height:100%}
+.tn-m-feed{position:absolute;inset:0;overflow-y:scroll;scroll-snap-type:y mandatory;overscroll-behavior:contain;background:#000;scrollbar-width:none}
+.tn-m-feed::-webkit-scrollbar{display:none}
+.tn-m-slide{position:relative;height:100%;scroll-snap-align:start;scroll-snap-stop:always;overflow:hidden;background:#000;color:#fff}
+.tn-m-slide>img,.tn-m-slide>video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+.tn-m-slide>img{opacity:.55;transition:opacity .2s}
+.tn-m-slide>img.is-hidden{opacity:0}
+.tn-m-sstate{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;pointer-events:none}
+.tn-m-sstate>*{pointer-events:auto}
+.tn-m-sstate[hidden]{display:none}
+.tn-m-slide.is-paused::after{content:'';position:absolute;left:50%;top:50%;width:64px;height:64px;margin:-32px;border-radius:32px;background:rgba(0,0,0,.45) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M8 5v14l11-7z'/%3E%3C/svg%3E") center/30px no-repeat;pointer-events:none}
+.tn-m-scap{position:absolute;left:0;right:72px;bottom:0;padding:60px 16px calc(22px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.75));pointer-events:none}
+.tn-m-scap>*{pointer-events:auto}
+.tn-m-scap p{margin:6px 0 4px;font-size:15px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.tn-m-sgroup.tn-m-sgroup{font-weight:700;font-size:15px;color:#fff}
+.tn-m-smeta{font-size:12px;opacity:.8;font-variant-numeric:tabular-nums}
+.tn-m-sside{position:absolute;right:10px;bottom:calc(28px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:18px}
+.tn-m-sside button{display:flex;flex-direction:column;align-items:center;gap:4px;color:#fff;font-size:11px;font-weight:600;text-shadow:0 1px 3px rgba(0,0,0,.6)}
+.tn-m-sside button:active{opacity:.6}
+.tn-m-sprog{position:absolute;left:0;right:0;bottom:env(safe-area-inset-bottom);height:2px;background:rgba(255,255,255,.2)}
+.tn-m-sprog i{display:block;height:100%;width:0;background:#fff}
+.tn-m-fbar{position:absolute;left:0;right:0;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:calc(8px + env(safe-area-inset-top)) 12px 10px;background:linear-gradient(rgba(0,0,0,.55),transparent);color:#fff;pointer-events:none}
+.tn-m-fbar>*{pointer-events:auto}
+.tn-m-fbar span{flex:1;min-width:0;text-align:center;font-weight:600;font-size:15px}
+.tn-m-fbar button{width:38px;height:38px;border-radius:19px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.35)}
+.tn-m-sempty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;color:#fff}
+.tn-m-wbtn.tn-m-wbtn{flex:none;display:flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 12px;border-radius:10px;background:var(--fill-3);color:var(--tint);font-weight:600;font-size:15px}
+.tn-m-wbtn.tn-m-wbtn:active{opacity:.6}
 .tn-m-more{display:flex;justify-content:center;padding:18px 0 4px;color:var(--label-2);font-size:var(--fs-footnote);min-height:24px}
 .tn-m-empty{padding:48px 24px;text-align:center;color:var(--label-2)}
 .tn-m-empty b{display:block;color:var(--label);font-size:var(--fs-headline,17px);margin-bottom:6px}
@@ -143,10 +174,10 @@ const CSS = `
 .tn-m-title{margin:14px 0 0;font-size:var(--fs-title3,20px);font-weight:600;line-height:1.25;-webkit-user-select:text;user-select:text}
 .tn-m-meta{margin-top:4px;color:var(--label-2);font-size:var(--fs-footnote)}
 .tn-m-vids{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-.tn-m-ph{position:relative;display:block;width:100%;aspect-ratio:2/3;border-radius:8px;overflow:hidden;background:var(--fill-3);-webkit-touch-callout:none}
-.tn-m-ph{transition:opacity .15s}
-.tn-m-ph:active{opacity:.7}
-.tn-m-ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s;pointer-events:none}
+.tn-m-ph.tn-m-ph{position:relative;display:block;width:100%;aspect-ratio:2/3;border-radius:8px;overflow:hidden;background:var(--fill-3);-webkit-touch-callout:none}
+.tn-m-ph.tn-m-ph{transition:opacity .15s}
+.tn-m-ph.tn-m-ph:active{opacity:.7}
+.tn-m-ph.tn-m-ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s;pointer-events:none}
 .tn-m-viewer{position:fixed;inset:0;z-index:120;background:#000;color:#fff;touch-action:none;opacity:0;transition:opacity .2s}
 .tn-m-viewer.is-open{opacity:1}
 .tn-m-track{position:absolute;inset:0;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior:contain}
@@ -1039,7 +1070,7 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
     const tabBar = `<div class="seg-bar"><div class="segmented" role="tablist" aria-label="Show" style="--n:${tabs.length};--i:${tabs.findIndex(([t]) => t === tab)}"><div class="segmented-thumb"></div>${tabs
       .map(([t, label]) => `<button type="button" role="tab" class="segmented-item${t === tab ? ' is-selected' : ''}" aria-selected="${t === tab}" data-tab="${t}">${esc(label)}</button>`)
       .join('')}</div></div>`;
-    const search = `<div class="tn-m-search"><input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search" placeholder="${tab === 'latest' ? `Search ${esc(source.name)}` : `Search ${esc(source.groupLabels[tab])}`}" value="${esc(query)}" data-search>${tab === 'latest' ? filterButton(filters) : ''}</div>${tab === 'latest' ? filterSummary(filters) : ''}`;
+    const search = `<div class="tn-m-search"><input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search" placeholder="${tab === 'latest' ? `Search ${esc(source.name)}` : `Search ${esc(source.groupLabels[tab])}`}" value="${esc(query)}" data-search>${tab === 'latest' ? `${filterButton(filters)}<button type="button" class="tn-m-wbtn" data-watch aria-label="Watch videos, swipe feed">${icon('play.fill', 14)}Watch</button>` : ''}</div>${tab === 'latest' ? filterSummary(filters) : ''}`;
     const chips =
       tab === 'latest'
         ? `<div class="tn-m-chips" role="tablist" data-chips${query ? ' hidden' : ''}>${(
@@ -1202,7 +1233,20 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
       });
       return;
     }
-    if (t.closest('[data-fclear]')) setFilters({});
+    if (t.closest('[data-fclear]')) {
+      setFilters({});
+      return;
+    }
+    if (t.closest('[data-watch]')) {
+      if (!tapOk()) return;
+      const f = fitTo(filters, sections());
+      const q = query;
+      openFeed(source, q ? `“${q}”` : source.name, (page) =>
+        q
+          ? callCore<MediaPage<MediaPost>>('media.search', { sourceId: source.id, query: q, page, filters: { ...f, type: 'video' } })
+          : callCore<MediaPage<MediaPost>>('media.latest', { sourceId: source.id, page, filter: 'video', filters: { ...f, type: undefined } }),
+      );
+    }
   });
   const setFilters = (next: MediaFilters): void => {
     if (JSON.stringify(next) === JSON.stringify(filters)) return;
@@ -1298,7 +1342,8 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
     const count = group.count !== undefined ? `<p class="note" style="padding-left:0">${group.count} posts</p>` : '';
     const sec = sections();
     const canFilter = sec.sorts.length > 0 || sec.length || sec.quality || sec.within;
-    const bar = canFilter ? `<div style="display:flex;align-items:flex-end;gap:8px"><div style="flex:1;min-width:0">${chips}</div>${filterButton(fitTo(filters, sec))}</div>${filterSummary(fitTo(filters, sec))}` : chips;
+    const watch = `<button type="button" class="tn-m-wbtn" data-watch aria-label="Watch videos, swipe feed">${icon('play.fill', 14)}Watch</button>`;
+    const bar = `<div style="display:flex;align-items:flex-end;gap:8px"><div style="flex:1;min-width:0">${chips}</div>${canFilter ? filterButton(fitTo(filters, sec)) : ''}${watch}</div>${canFilter ? filterSummary(fitTo(filters, sec)) : ''}`;
     p.body.innerHTML = `${count}${bar}<div data-list></div>`;
     stopPager = pager(
       p.body,
@@ -1331,6 +1376,13 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
       filters = {};
       saveFilters(source.id, filters);
       render();
+      return;
+    }
+    if (t.closest('[data-watch]')) {
+      if (!tapOk()) return;
+      const f = fitTo(filters, sections());
+      const g = { kind: group.kind, id: group.id, name: group.name };
+      openFeed(source, group.name, (page) => callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: source.id, group: g, page, filter: 'video', filters: f }));
       return;
     }
     const f = t.closest<HTMLElement>('[data-filter]');
@@ -1999,6 +2051,298 @@ export function openGenre(genre: GenreEntry): Panel {
   p.onClose(() => (gen = -1));
   render();
   return p;
+}
+
+
+// ---------------------------------------------------------------------------------------------------------------
+// Watch: a full-screen vertical swipe feed of a list's videos (swipe up = next, autoplay, tap = pause)
+
+const FEED_MUTE_KEY = 'tachinovel.v2.feedMuted';
+/** Videos kept loaded around the one on screen (memory: a long session must not keep 50 players). */
+const FEED_KEEP = 1;
+
+type FeedLoader = (page: number) => Promise<MediaPage<MediaPost>>;
+
+export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoader): Panel {
+  ensureStyle();
+  const p = mediaPanel(title, 'media-feed');
+  p.root.classList.add('tn-m-feedv');
+  p.body.innerHTML = `<div class="tn-m-feed" data-feed role="feed" aria-label="${esc(title)}"></div><div class="tn-m-fbar"><button type="button" data-fclose aria-label="Close">${icon('xmark', 20)}</button><span class="ellipsis">${esc(title)}</span><button type="button" data-fmute aria-label="Sound"></button></div>`;
+  const feed = p.body.querySelector<HTMLElement>('[data-feed]') as HTMLElement;
+  const muteBtn = p.body.querySelector<HTMLButtonElement>('[data-fmute]') as HTMLButtonElement;
+  const posts: MediaPost[] = [];
+  const streams = new Map<number, Promise<MediaStream>>();
+  let page = 1;
+  let hasNext = true;
+  let loading = false;
+  let emptyRun = 0;
+  let active = -1;
+  let closed = false;
+  let muted = localStorage.getItem(FEED_MUTE_KEY) === '1';
+  const drawMute = (): void => {
+    muteBtn.innerHTML = icon(muted ? 'speaker.slash.fill' : 'speaker.wave.2.fill', 18);
+    muteBtn.setAttribute('aria-label', muted ? 'Sound off' : 'Sound on');
+    for (const v of feed.querySelectorAll('video')) v.muted = muted;
+  };
+  drawMute();
+
+  const slideOf = (i: number): HTMLElement | null => feed.querySelector<HTMLElement>(`[data-slide="${i}"]`);
+
+  const slideHtml = (x: MediaPost, i: number): string => {
+    const q = qualityLabel(x.height);
+    const meta = [q, x.durationSec !== undefined ? formatDuration(x.durationSec) : '', x.views !== undefined ? `${compact(x.views)} views` : ''].filter(Boolean).join(' · ');
+    const g = x.groups?.[0];
+    return `<section class="tn-m-slide" data-slide="${i}" aria-label="${esc(x.title)}">${img(x.cover, '', relayOf(source))}<div class="tn-m-sstate"><span class="spin"></span></div><div class="tn-m-scap">${g ? `<button type="button" class="tn-m-sgroup" data-sgroup="${i}">${esc(g.name)}</button>` : ''}<p>${esc(x.title)}</p>${meta ? `<span class="tn-m-smeta">${esc(meta)}</span>` : ''}</div><div class="tn-m-sside"><button type="button" data-sopen="${i}" aria-label="Open post">${icon('info.circle', 26)}<span>Post</span></button></div><div class="tn-m-sprog"><i></i></div></section>`;
+  };
+
+  const more = async (): Promise<void> => {
+    if (loading || !hasNext || closed) return;
+    loading = true;
+    try {
+      const res = await load(page);
+      if (closed) return;
+      page++;
+      hasNext = res.hasNext;
+      const vids = res.items.filter((x) => x.hasVideo && !posts.some((y) => y.id === x.id));
+      noteMeta(source.id, res.items);
+      if (vids.length === 0 && hasNext && emptyRun < 5) {
+        emptyRun++;
+        loading = false;
+        void more();
+        return;
+      }
+      emptyRun = 0;
+      const start = posts.length;
+      posts.push(...vids);
+      feed.insertAdjacentHTML('beforeend', vids.map((x, k) => slideHtml(x, start + k)).join(''));
+      watchRelayed(feed);
+      for (let k = start; k < posts.length; k++) {
+        const el = slideOf(k);
+        if (el) io.observe(el);
+      }
+      if (posts.length === 0) {
+        feed.innerHTML = `<div class="tn-m-sempty">${emptyHtml('No Videos', `Nothing to watch here${hasNext ? ' yet' : ''}.`)}</div>`;
+      }
+    } catch (err) {
+      if (closed) return;
+      const box = `<div class="tn-m-sempty" data-err>${errBox(err, source.id)}</div>`;
+      if (posts.length === 0) feed.innerHTML = box;
+      else feed.insertAdjacentHTML('beforeend', box);
+      feed.querySelector('[data-err] [data-retry]')?.addEventListener('click', () => {
+        feed.querySelector('[data-err]')?.remove();
+        void more();
+      });
+    } finally {
+      loading = false;
+    }
+  };
+
+  /** The stream for slide i (resolved once; the next slide's is fetched ahead). */
+  const streamOf = (i: number): Promise<MediaStream> => {
+    let s = streams.get(i);
+    const x = posts[i];
+    if (!s && x) {
+      s = callCore<MediaPostDetail>('media.post', { sourceId: source.id, postId: x.id, peek: true }).then((d) => {
+        const v = d.videos[0];
+        if (!v) throw new Error('This post has no video the app can play');
+        return callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref });
+      });
+      s.catch(() => streams.delete(i));
+      streams.set(i, s);
+    }
+    return s ?? Promise.reject(new Error('No such video'));
+  };
+
+  /** Watch progress for Continue Watching: a few seconds in, then every 10 s and when leaving. */
+  const progress = new Map<number, { from: number; at: number }>();
+  const record = (i: number, v: HTMLVideoElement, force = false): void => {
+    const x = posts[i];
+    const pr = progress.get(i) ?? { from: v.currentTime, at: 0 };
+    progress.set(i, pr);
+    if (!x || !Number.isFinite(v.duration) || v.currentTime - pr.from < 5) return;
+    const now = Date.now();
+    if (!force && now - pr.at < 10_000) return;
+    pr.at = now;
+    void callCore('media.progress', { sourceId: source.id, postId: x.id, position: v.currentTime, duration: v.duration })
+      .then(() => stateChanged())
+      .catch(() => undefined);
+  };
+
+  const unload = (i: number): void => {
+    const el = slideOf(i);
+    const v = el?.querySelector('video');
+    if (!el || !v) return;
+    record(i, v, true);
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+    v.remove();
+    el.querySelector('img')?.classList.remove('is-hidden');
+  };
+
+  const showState = (el: HTMLElement, html: string): void => {
+    const st = el.querySelector<HTMLElement>('.tn-m-sstate');
+    if (st) {
+      st.innerHTML = html;
+      st.hidden = html === '';
+    }
+  };
+
+  const play = async (i: number): Promise<void> => {
+    const el = slideOf(i);
+    if (!el || closed) return;
+    let v = el.querySelector('video');
+    if (v) {
+      void v.play().catch(() => undefined);
+      return;
+    }
+    showState(el, '<span class="spin"></span>');
+    try {
+      const s = await streamOf(i);
+      if (closed || active !== i || !el.isConnected) return;
+      if (s.headers && Object.keys(s.headers).length) {
+        // Needs request headers: only the native player can send them (one tap, full screen).
+        showState(el, `<button type="button" class="btn" style="width:auto;margin:0" data-snative="${i}">${icon('play.fill', 16)} Play</button>`);
+        return;
+      }
+      v = document.createElement('video');
+      v.playsInline = true;
+      v.setAttribute('playsinline', '');
+      v.muted = muted;
+      v.preload = 'auto';
+      v.addEventListener('playing', () => {
+        showState(el, '');
+        el.querySelector('img')?.classList.add('is-hidden');
+      });
+      v.addEventListener('waiting', () => showState(el, '<span class="spin"></span>'));
+      v.addEventListener('timeupdate', () => {
+        const bar = el.querySelector<HTMLElement>('.tn-m-sprog i');
+        if (bar && v && Number.isFinite(v.duration) && v.duration > 0) bar.style.width = `${(v.currentTime / v.duration) * 100}%`;
+        if (v) record(i, v);
+      });
+      v.addEventListener('ended', () => {
+        if (v) record(i, v, true);
+        slideOf(i + 1)?.scrollIntoView({ behavior: 'smooth' });
+      });
+      v.addEventListener('error', () => {
+        showState(el, `<span>${icon('exclamationmark.triangle', 22)} This video didn't load.</span><button type="button" class="btn alt" style="width:auto;margin:0" data-sretry="${i}">Try Again</button>`);
+      });
+      v.src = s.url;
+      el.prepend(v);
+      await v.play().catch(async (err: unknown) => {
+        // Sound needs a tap on some systems: play muted and show the sound button state (a load error is the
+        // video's own error event, not a reason to mute).
+        if (!v || closed || (err as { name?: string }).name !== 'NotAllowedError') return;
+        muted = true;
+        drawMute();
+        await v.play().catch(() => showState(el, `<button type="button" class="btn" style="width:auto;margin:0" data-stap="${i}">${icon('play.fill', 16)} Play</button>`));
+      });
+    } catch (err) {
+      if (closed || active !== i) return;
+      showState(el, `<div data-err style="display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center"><b>${esc(errTitle(err))}</b><span>${esc(errText(err))}</span><div style="display:flex;gap:8px">${verifyHtml(err, source.id)}<button type="button" class="btn alt" style="width:auto;margin:0" data-retry data-sretry="${i}">Try Again</button></div></div>`);
+    }
+  };
+
+  const setActive = (i: number): void => {
+    if (i === active || closed) return;
+    const prev = active;
+    active = i;
+    if (prev >= 0) slideOf(prev)?.querySelector('video')?.pause();
+    for (const el of feed.querySelectorAll<HTMLElement>('[data-slide]')) {
+      const j = Number(el.dataset.slide);
+      if (Math.abs(j - i) > FEED_KEEP) unload(j);
+    }
+    void play(i);
+    void streamOf(i + 1).catch(() => undefined); // the next one is ready when the swipe lands
+    if (i >= posts.length - 3) void more();
+  };
+
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) if (e.isIntersecting && e.intersectionRatio >= 0.6) setActive(Number((e.target as HTMLElement).dataset.slide));
+    },
+    { root: feed, threshold: [0.6] },
+  );
+
+  p.body.addEventListener('click', (ev) => {
+    const t = ev.target as Element;
+    if (t.closest('[data-fclose]')) return p.close();
+    if (t.closest('[data-fmute]')) {
+      muted = !muted;
+      localStorage.setItem(FEED_MUTE_KEY, muted ? '1' : '0');
+      drawMute();
+      return;
+    }
+    const open = t.closest<HTMLElement>('[data-sopen]');
+    if (open) {
+      const i = Number(open.dataset.sopen);
+      const x = posts[i];
+      const v = slideOf(i)?.querySelector('video');
+      v?.pause();
+      if (x && tapOk()) openPost(source, x, { autoplay: true, ...(v && v.currentTime > 1 ? { startAt: v.currentTime } : {}) });
+      return;
+    }
+    const grp = t.closest<HTMLElement>('[data-sgroup]');
+    if (grp) {
+      const g = posts[Number(grp.dataset.sgroup)]?.groups?.[0];
+      slideOf(active)?.querySelector('video')?.pause();
+      if (g && tapOk()) openGroup(source, g);
+      return;
+    }
+    const retry = t.closest<HTMLElement>('[data-sretry]');
+    if (retry) {
+      const i = Number(retry.dataset.sretry);
+      streams.delete(i);
+      slideOf(i)?.querySelector('video')?.remove();
+      void play(i);
+      return;
+    }
+    const tapPlay = t.closest<HTMLElement>('[data-stap]');
+    if (tapPlay) {
+      const v = slideOf(Number(tapPlay.dataset.stap))?.querySelector('video');
+      void v?.play().catch(() => undefined);
+      return;
+    }
+    const nat = t.closest<HTMLElement>('[data-snative]');
+    if (nat) {
+      const i = Number(nat.dataset.snative);
+      void streamOf(i).then((s) => TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: 0 })).catch((err: unknown) => toast(errText(err), true));
+      return;
+    }
+    if (t.closest('button, a')) return;
+    // A tap on the video: pause / play.
+    const slide = t.closest<HTMLElement>('[data-slide]');
+    const v = slide?.querySelector('video');
+    if (!slide || !v || v.error) return;
+    if (v.paused) {
+      void v.play().catch(() => undefined);
+      slide.classList.remove('is-paused');
+    } else {
+      v.pause();
+      slide.classList.add('is-paused');
+    }
+  });
+  // Backgrounded or another screen on top: stop the sound.
+  const onHide = (): void => {
+    if (document.hidden) slideOf(active)?.querySelector('video')?.pause();
+  };
+  document.addEventListener('visibilitychange', onHide);
+  p.onClose(() => {
+    closed = true;
+    io.disconnect();
+    document.removeEventListener('visibilitychange', onHide);
+    for (const el of feed.querySelectorAll<HTMLElement>('[data-slide]')) unload(Number(el.dataset.slide));
+  });
+  void more();
+  return p;
+}
+
+/** 1234 → 1.2K, 3400000 → 3.4M. */
+function compact(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1).replace(/\.0$/, '')}B`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(n);
 }
 
 
