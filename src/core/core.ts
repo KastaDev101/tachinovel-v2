@@ -27,7 +27,7 @@ import { createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { type CheckResult, Ota } from './ota/ota.ts';
 import type { GroupKind, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
-import { type FollowEntry, type GenreEntry, type HistoryEntry, type MediaHostLib, MediaService, type MediaSourceInfo } from './media/service.ts';
+import { type FollowEntry, type GenreEntry, type HistoryEntry, type MediaHostLib, type MediaPrefs, MediaService, type MediaSourceInfo } from './media/service.ts';
 
 /** v2-only methods (not in v1's BridgeMethods). Same envelope format. */
 export interface V2Methods {
@@ -101,6 +101,8 @@ export interface V2Methods {
   'media.follows': { args: void; result: FollowEntry[] };
   'media.verify': { args: { sourceId: string }; result: { passed: boolean } };
   'media.image': { args: { sourceId: string; url: string }; result: { type: string; base64: string } };
+  'media.prefs': { args: void; result: MediaPrefs };
+  'media.setPrefs': { args: Partial<MediaPrefs>; result: MediaPrefs };
   'media.durations': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
   'media.genres': { args: { refresh?: boolean } | undefined; result: { genres: GenreEntry[]; categories: GenreEntry[]; sources: string[]; failed: string[] } };
   'media.follow': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: { following: boolean } };
@@ -396,6 +398,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.history': () => (personal(), media.history()),
     'media.history.clear': (args) => (personal(), media.clearHistory(typeof args?.sourceId === 'string' ? args.sourceId : undefined, typeof args?.postId === 'string' ? args.postId : undefined)),
     'media.follows': () => (personal(), media.follows()),
+    'media.prefs': () => (personal(), media.prefs()),
+    'media.setPrefs': (args) => (personal(), media.setPrefs(args)),
     'media.durations': (args) => (personal(), media.durationsOf(sid(args), args.ids)),
     'media.genres': (args) => (personal(), media.genres(args?.refresh === true)),
     'media.genreMerge': (args) => (personal(), media.genreMerge(args?.from, args?.into ?? null)),

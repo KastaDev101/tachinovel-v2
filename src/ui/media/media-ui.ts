@@ -20,6 +20,7 @@ import { callCore } from '../capacitor-client.ts';
 import { TachiNative } from '../native/prelude.ts';
 import { confirmStep, esc, icon, panel, type Panel, toast } from '../native/panel.ts';
 import { peekStart, resumeAt, shortDate } from './media-time.ts';
+import { bestMatches, didYouMean, rankByMatch } from './search-rank.ts';
 
 export { clock, peekStart, resumeAt, shortDate } from './media-time.ts';
 
@@ -97,7 +98,7 @@ const CSS = `
 .tn-m-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
 .tn-m-grid.g3{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .tn-m-tile.tn-m-tile{position:relative;display:block;width:100%;border-radius:14px;overflow:hidden;background:var(--fill-3);aspect-ratio:3/4;
-  -webkit-touch-callout:none;touch-action:manipulation;transition:transform .15s var(--ease-ios)}
+  -webkit-touch-callout:none;touch-action:manipulation;transition:transform .15s var(--ease-ios);content-visibility:auto}
 .tn-m-tile.tn-m-tile:active,.tn-m-tile.tn-m-tile.is-held{transform:scale(.96)}
 .tn-m-tile.tn-m-tile img,.tn-m-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s;-webkit-user-drag:none;pointer-events:none}
 .tn-m-tile.tn-m-tile img.is-in,.tn-m-av img.is-in,.tn-m-ph.tn-m-ph img.is-in{opacity:1}
@@ -117,6 +118,7 @@ const CSS = `
 .tn-m-chip.tn-m-chip{flex:none;min-height:34px;padding:0 14px;border-radius:17px;background:var(--bg-grouped-2);color:var(--label);font-size:var(--fs-subhead,15px);white-space:nowrap}
 .tn-m-chip.tn-m-chip{transition:opacity .15s,transform .15s var(--ease-ios)}
 .tn-m-chip.tn-m-chip:active{opacity:.6;transform:scale(.96)}
+.tn-m-chipn{margin-left:6px;color:var(--label-2);font-size:var(--fs-footnote,13px)}
 .tn-m-chip.tn-m-chip.on{background:var(--tint);color:var(--on-tint);font-weight:600}
 .tn-m-shelf{display:flex;gap:10px;overflow-x:auto;margin:0 -16px;padding:4px 16px 2px;scrollbar-width:none;scroll-snap-type:x proximity}
 .tn-m-shelf::-webkit-scrollbar{display:none}
@@ -125,7 +127,7 @@ const CSS = `
 .tn-m-shelf>[data-err],.tn-m-shelf>.note{width:100%;white-space:normal}
 .tn-m-shelf .tn-m-gcard.tn-m-gcard{width:22%}
 .tn-m-search{display:flex;gap:8px;align-items:center;margin-top:10px}
-.tn-m-search input{flex:1}
+.tn-m-search .tn-m-sfield{flex:1;min-width:0}
 .tn-m-meta{position:absolute;top:8px;right:8px;display:flex;align-items:center;gap:4px;padding:3px 7px;border-radius:9px;background:rgba(0,0,0,.62);color:#fff;
   font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}
 .tn-m-meta b{font-weight:800;color:#ffd60a}
@@ -195,10 +197,10 @@ const CSS = `
 .tn-m-player .spin{width:28px;height:28px;border-radius:50%;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;animation:tn-m-spin .8s linear infinite}
 @keyframes tn-m-spin{to{transform:rotate(360deg)}}
 .tn-m-title{margin:14px 0 0;font-size:var(--fs-title3,20px);font-weight:600;line-height:1.25;-webkit-user-select:text;user-select:text}
-.tn-m-meta{margin-top:4px;color:var(--label-2);font-size:var(--fs-footnote)}
+.tn-m-pmeta{margin-top:4px;color:var(--label-2);font-size:var(--fs-footnote)}
 .tn-m-vids{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .tn-m-ph.tn-m-ph{position:relative;display:block;width:100%;aspect-ratio:2/3;border-radius:8px;overflow:hidden;background:var(--fill-3);-webkit-touch-callout:none}
-.tn-m-ph.tn-m-ph{transition:opacity .15s}
+.tn-m-ph.tn-m-ph{transition:opacity .15s;content-visibility:auto}
 .tn-m-ph.tn-m-ph:active{opacity:.7}
 .tn-m-ph.tn-m-ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s;pointer-events:none}
 .tn-m-viewer{position:fixed;inset:0;z-index:120;background:#000;color:#fff;opacity:0;transition:opacity .2s}
@@ -629,8 +631,9 @@ export function renderGalleries(list: HTMLElement): void {
   const tile = (attr: string, testId: string, ic: string, title: string, sub: string): string =>
     `<button type="button" class="discover-tile tap tap-scale" ${attr} data-testid="${testId}"><span class="discover-icon">${icon(ic, 19)}</span><span class="discover-text"><span class="discover-title">${title}</span><span class="discover-sub">${sub}</span></span></button>`;
   const tiles = [
-    ...(sources.length > 1 ? [tile('data-media-search', 'gallery-search', 'magnifyingglass', 'Search All', 'Every source at once')] : []),
-    ...(sources.some((s) => s.kinds?.includes('genre')) ? [tile('data-media-genres', 'gallery-genres', 'tag', 'Genres', 'One genre, every source')] : []),
+    ...(sources.length > 1 ? [tile('data-media-search', 'gallery-search', 'magnifyingglass', 'Search All', 'Every source')] : []),
+    ...(sources.length ? [tile('data-media-watch', 'gallery-watch', 'play.rectangle.fill', 'Watch', 'All videos')] : []),
+    ...(sources.some((s) => s.kinds?.includes('genre')) ? [tile('data-media-genres', 'gallery-genres', 'square.grid.2x2.fill', 'Genres', 'Browse by genre')] : []),
   ];
   const shortcuts = tiles.length ? `<div class="discover-grid is-${tiles.length}">${tiles.join('')}</div>` : '';
   const add = `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-add data-testid="gallery-add"><span class="tn-m-srcicon" aria-hidden="true">${icon('plus', 20)}</span><span class="src-text"><span class="src-name ellipsis">${sources.length ? 'Add Gallery Source' : 'Add a Gallery Source'}</span><span class="src-sub ellipsis">A photo &amp; video source file from Files</span></span></button></div>`;
@@ -654,6 +657,10 @@ export function renderGalleries(list: HTMLElement): void {
       }
       if (t.closest('[data-media-genres]')) {
         if (tapOk()) openGenres();
+        return;
+      }
+      if (t.closest('[data-media-watch]')) {
+        if (tapOk()) openWatchAll(sources ?? []);
         return;
       }
       if (t.closest('[data-media-search]')) {
@@ -718,7 +725,7 @@ function pager<T>(
   let emptyRun = 0;
   let grid: HTMLElement;
   let more: HTMLElement;
-  const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && void next(), { root: scroller, rootMargin: '0px 0px 900px 0px' });
+  const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && void next(), { root: scroller, rootMargin: '0px 0px 1800px 0px' });
   const start = (): void => {
     page = 1;
     done = false;
@@ -1216,7 +1223,7 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
     const watchBtn = `<button type="button" class="tn-m-wbtn" data-watch aria-label="Watch videos, swipe feed">${icon('play.fill', 14)}Watch</button>`;
     const search = feedId()
       ? `<div class="tn-m-search" style="justify-content:flex-end">${filterButton(filters)}${watchBtn}</div>${filterSummary(filters)}`
-      : `<div class="tn-m-search"><input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search" placeholder="${tab === 'latest' ? `Search ${esc(source.name)}` : `Search ${esc(source.groupLabels[tab as GroupKind])}`}" value="${esc(query)}" data-search>${tab === 'latest' ? `${filterButton(filters)}${watchBtn}` : ''}</div>${tab === 'latest' ? filterSummary(filters) : ''}`;
+      : `<div class="tn-m-search"><div class="search tn-m-sfield" role="search"><div class="search-box">${icon('magnifyingglass', 16, 'search-icon')}<input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search" placeholder="${tab === 'latest' ? `Search ${esc(source.name)}` : `Search ${esc(source.groupLabels[tab as GroupKind])}`}" value="${esc(query)}" data-search></div></div>${tab === 'latest' ? `${filterButton(filters)}${watchBtn}` : ''}</div>${tab === 'latest' ? filterSummary(filters) : ''}`;
     const chips =
       isPosts()
         ? `<div class="tn-m-chips" role="tablist" data-chips${query ? ' hidden' : ''}>${(
@@ -1632,7 +1639,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
   const playerHtml = (cover?: string): string =>
     `<div class="tn-m-player" data-player>${cover ? (relayOf(source) ? img(cover, '', relayOf(source)) : `<img src="${esc(cover)}" alt="" referrerpolicy="no-referrer">`) : ''}<div class="msg"><span class="spin"></span></div></div>`;
 
-  p.body.innerHTML = `${post.hasVideo ? playerHtml(post.cover) : ''}<h2 class="tn-m-title">${esc(post.title)}</h2><div class="tn-m-meta">${esc(shortDate(post.date))}</div><div data-detail>${'<div class="tn-m-grid g3">' + '<span class="tn-m-ph skel"></span>'.repeat(9) + '</div>'}</div>`;
+  p.body.innerHTML = `${post.hasVideo ? playerHtml(post.cover) : ''}<h2 class="tn-m-title">${esc(post.title)}</h2><div class="tn-m-pmeta">${esc(shortDate(post.date))}</div><div data-detail>${'<div class="tn-m-grid g3">' + '<span class="tn-m-ph skel"></span>'.repeat(9) + '</div>'}</div>`;
   watchRelayed(p.body);
 
   async function playVideo(index: number, autoplay: boolean, startAt?: number): Promise<void> {
@@ -2115,7 +2122,7 @@ export function openGenres(pick?: GenreEntry): Panel {
   };
 
   const load = async (refresh: boolean): Promise<void> => {
-    p.body.innerHTML = `<div class="tn-m-search"><input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search genres" placeholder="Search genres" value="${esc(query)}" data-search></div><p class="note" style="padding-left:0" data-failed></p><div data-genres><div class="tn-m-chips" style="flex-wrap:wrap">${'<span class="tn-m-chip skel" style="width:90px"></span>'.repeat(12)}</div></div>`;
+    p.body.innerHTML = `<div class="tn-m-search"><div class="search tn-m-sfield" role="search"><div class="search-box">${icon('magnifyingglass', 16, 'search-icon')}<input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search genres" placeholder="Search genres" value="${esc(query)}" data-search></div></div></div><p class="note" style="padding-left:0" data-failed></p><div data-genres><div class="tn-m-chips" style="flex-wrap:wrap">${'<span class="tn-m-chip skel" style="width:90px"></span>'.repeat(12)}</div></div>`;
     try {
       if (sources === null) await refreshMediaSources();
       const r = await callCore<{ genres: GenreEntry[]; categories?: GenreEntry[]; sources: string[]; failed: string[] }>('media.genres', refresh ? { refresh: true } : undefined);
@@ -2333,12 +2340,37 @@ function seekTaps(onSingle: (target: Element) => void, videoOf: (target: Element
 }
 
 /** A feed slide: a post, or one video of a post with several (videoIndex). */
-type FeedPost = MediaPost & { videoIndex?: number };
+/** A feed slide; `src` is set when one feed mixes sources (ERO → Watch). */
+type FeedPost = MediaPost & { videoIndex?: number; src?: MediaSourceInfo };
+
+/** ERO → Watch: the newest videos of every source, one swipe feed (sources interleaved, a failing source skipped). */
+function openWatchAll(sources: MediaSourceInfo[]): Panel | null {
+  const first = sources[0];
+  if (!first) return null;
+  const done = new Set<string>();
+  return openFeed(first, 'Watch', async (page) => {
+    const live = sources.filter((s) => !done.has(s.id));
+    const pages = await Promise.all(
+      live.map((s) =>
+        callCore<MediaPage<MediaPost>>('media.latest', { sourceId: s.id, page, filter: 'video' })
+          .then((r) => ({ s, r }))
+          .catch(() => ({ s, r: null as MediaPage<MediaPost> | null })),
+      ),
+    );
+    for (const { s, r } of pages) if (!r || !r.hasNext) done.add(s.id);
+    if (pages.every((x) => !x.r)) throw new Error('No gallery source answered. Check your connection and try again.');
+    const lists = pages.map(({ s, r }) => (r?.items ?? []).filter((x) => x.hasVideo).map((x): FeedPost => ({ ...x, src: s })));
+    const items: FeedPost[] = [];
+    for (let k = 0; lists.some((l) => k < l.length); k++) for (const l of lists) if (l[k]) items.push(l[k] as FeedPost);
+    return { items, hasNext: done.size < sources.length };
+  });
+}
 
 export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoader, start?: { posts: FeedPost[]; index: number; nextPage: number; hasNext: boolean }): Panel {
   ensureStyle();
   const p = mediaPanel(title, 'media-feed');
   p.root.classList.add('tn-m-feedv');
+  const srcOf = (x: FeedPost | undefined): MediaSourceInfo => x?.src ?? source;
   p.body.innerHTML = `<div class="tn-m-feed" data-feed role="feed" aria-label="${esc(title)}"></div><div class="tn-m-fbar"><button type="button" data-fclose aria-label="Close">${icon('xmark', 20)}</button><span class="ellipsis">${esc(title)}</span><button type="button" data-fmute aria-label="Sound"></button></div>`;
   const feed = p.body.querySelector<HTMLElement>('[data-feed]') as HTMLElement;
   const muteBtn = p.body.querySelector<HTMLButtonElement>('[data-fmute]') as HTMLButtonElement;
@@ -2365,7 +2397,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     const meta = [q, x.durationSec !== undefined ? formatDuration(x.durationSec) : '', x.views !== undefined ? `${compact(x.views)} views` : ''].filter(Boolean).join(' · ');
     const g = x.groups?.[0];
     // Only close and sound are buttons while a video plays (owner's rule); the creator is plain text.
-    return `<section class="tn-m-slide" data-slide="${i}" aria-label="${esc(x.title)}">${img(x.cover, '', relayOf(source))}<div class="tn-m-sstate"><span class="spin"></span></div><div class="tn-m-scap">${g ? `<span class="tn-m-sgroup">${esc(g.name)}</span>` : ''}<p>${esc(x.title)}</p>${meta ? `<span class="tn-m-smeta">${esc(meta)}</span>` : ''}</div><div class="tn-m-sprog"><i></i></div></section>`;
+    return `<section class="tn-m-slide" data-slide="${i}" aria-label="${esc(x.title)}">${img(x.cover, '', relayOf(srcOf(x)))}<div class="tn-m-sstate"><span class="spin"></span></div><div class="tn-m-scap">${g ? `<span class="tn-m-sgroup">${esc(g.name)}</span>` : ''}<p>${esc(x.title)}</p>${meta ? `<span class="tn-m-smeta">${esc(meta)}</span>` : ''}</div><div class="tn-m-sprog"><i></i></div></section>`;
   };
 
   const more = async (): Promise<void> => {
@@ -2377,7 +2409,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       page++;
       hasNext = res.hasNext;
       const vids = res.items.filter((x) => x.hasVideo && !posts.some((y) => y.id === x.id));
-      noteMeta(source.id, res.items);
+      for (const x of res.items as FeedPost[]) noteMeta(srcOf(x).id, [x]);
       if (vids.length === 0 && hasNext && emptyRun < 5) {
         emptyRun++;
         loading = false;
@@ -2415,10 +2447,11 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     let s = streams.get(i);
     const x = posts[i];
     if (!s && x) {
-      s = callCore<MediaPostDetail>('media.post', { sourceId: source.id, postId: x.id, peek: true }).then((d) => {
+      const sid = srcOf(x).id;
+      s = callCore<MediaPostDetail>('media.post', { sourceId: sid, postId: x.id, peek: true }).then((d) => {
         const v = d.videos[x.videoIndex ?? 0];
         if (!v) throw new Error('This post has no video the app can play');
-        return callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref });
+        return callCore<MediaStream>('media.video', { sourceId: sid, ref: v.ref });
       });
       s.catch(() => streams.delete(i));
       streams.set(i, s);
@@ -2436,7 +2469,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     const now = Date.now();
     if (!force && now - pr.at < 10_000) return;
     pr.at = now;
-    void callCore('media.progress', { sourceId: source.id, postId: x.id, position: v.currentTime, duration: v.duration })
+    void callCore('media.progress', { sourceId: srcOf(x).id, postId: x.id, position: v.currentTime, duration: v.duration })
       .then(() => stateChanged())
       .catch(() => undefined);
   };
@@ -2664,6 +2697,18 @@ function strictPass(p: MediaPost, f: MediaFilters, s: FilterSections, support: M
   return true;
 }
 
+/** Genres + categories for search (fetched once per app run; media.genres caches on the core side too). */
+let genreIndex: Promise<GenreEntry[]> | null = null;
+function genresForSearch(): Promise<GenreEntry[]> {
+  genreIndex ??= callCore<{ genres: GenreEntry[]; categories?: GenreEntry[] }>('media.genres')
+    .then((r) => [...(r.categories ?? []), ...r.genres])
+    .catch(() => {
+      genreIndex = null;
+      return [];
+    });
+  return genreIndex;
+}
+
 export function openGallerySearch(initial = ''): Panel {
   ensureStyle();
   const screen = { t: 'search' as const, query: initial };
@@ -2675,7 +2720,8 @@ export function openGallerySearch(initial = ''): Panel {
   p.onClose(() => (gen = -1));
 
   const list = (): MediaSourceInfo[] => sources ?? [];
-  p.body.innerHTML = `<div class="tn-m-search"><input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search every gallery source" placeholder="Search every gallery source" data-search>${filterButton(filters)}</div>${filterSummary(filters)}<div data-results></div>`;
+  void genresForSearch();
+  p.body.innerHTML = `<div class="tn-m-search"><div class="search tn-m-sfield" role="search"><div class="search-box">${icon('magnifyingglass', 16, 'search-icon')}<input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search every gallery source" placeholder="Search every gallery source" data-search></div></div>${filterButton(filters)}</div>${filterSummary(filters)}<div data-results></div>`;
   const input = p.body.querySelector<HTMLInputElement>('[data-search]') as HTMLInputElement;
   const results = p.body.querySelector<HTMLElement>('[data-results]') as HTMLElement;
 
@@ -2697,7 +2743,7 @@ export function openGallerySearch(initial = ''): Panel {
     const sec = allSections(srcs);
     const f = fitTo(filters, sec);
     const people = srcs.filter((s) => s.kinds?.includes('person'));
-    results.innerHTML = `${people.length ? '<section data-people hidden><div class="sec" style="padding-left:0">People</div><div class="tn-m-shelf" data-pshelf></div></section>' : ''}${srcs
+    results.innerHTML = `<section data-ctx></section>${people.length ? '<section data-people hidden><div class="sec" style="padding-left:0">People</div><div class="tn-m-shelf" data-pshelf></div></section>' : ''}${srcs
       .map(
         (s, i) =>
           `<section data-row="${i}"><div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0"><span class="ellipsis">${esc(s.name)}</span><button type="button" class="link" data-all="${i}">See All</button></div><div class="tn-m-shelf">${'<span class="tn-m-tile skel"></span>'.repeat(3)}</div></section>`,
@@ -2711,6 +2757,7 @@ export function openGallerySearch(initial = ''): Panel {
       el.hidden = false;
       el.textContent = `No results on ${none.join(', ')}.`;
     };
+    void context(mine, srcs);
     // People first: names that match across sources (each card opens that source's gallery for them).
     const cards = new Map<string, { source: MediaSourceInfo; g: GroupCard }>();
     for (const s of people) {
@@ -2722,7 +2769,7 @@ export function openGallerySearch(initial = ''): Panel {
           const shelf = results.querySelector<HTMLElement>('[data-pshelf]');
           if (!box || !shelf || cards.size === 0) return;
           box.hidden = false;
-          shelf.innerHTML = [...cards.entries()]
+          shelf.innerHTML = rankByMatch([...cards.entries()], query, ([, c]) => c.g.name)
             .map(
               ([k, { source, g }]) =>
                 `<button type="button" class="tn-m-gcard" data-pcard="${esc(k)}" aria-label="${esc(g.name)} on ${esc(source.name)}"><span class="tn-m-av">${img(g.cover, '', relayOf(source))}</span><span class="tn-m-gname">${esc(g.name)}</span><span class="tn-m-gcount">${esc(source.name)}</span></button>`,
@@ -2733,7 +2780,32 @@ export function openGallerySearch(initial = ''): Panel {
         .catch(() => undefined); // people are extras: the post rows show the source's error
     }
     results.onclick = (ev) => {
-      const card = (ev.target as Element).closest<HTMLElement>('[data-pcard]');
+      const t = ev.target as Element;
+      const gk = t.closest<HTMLElement>('[data-gkey]');
+      if (gk) {
+        const g = ctxGenres.get(gk.dataset.gkey ?? '');
+        if (g && tapOk()) openGenre(g);
+        return;
+      }
+      const fc = t.closest<HTMLElement>('[data-fcard]');
+      if (fc) {
+        const hit = ctxFollows[Number(fc.dataset.fcard)];
+        if (hit && tapOk()) openGroup(hit.source, hit.g);
+        return;
+      }
+      const hp = t.closest<HTMLElement>('[data-hpost]');
+      if (hp) {
+        const hit = ctxSeen[Number(hp.dataset.hpost)];
+        if (hit && tapOk()) openPost(hit.source, hit.post);
+        return;
+      }
+      const sq = t.closest<HTMLElement>('[data-suggest]');
+      if (sq) {
+        input.value = sq.dataset.suggest ?? '';
+        submit();
+        return;
+      }
+      const card = t.closest<HTMLElement>('[data-pcard]');
       if (!card) return;
       const hit = cards.get(card.dataset.pcard ?? '');
       if (hit && tapOk()) openGroup(hit.source, hit.g);
@@ -2757,7 +2829,11 @@ export function openGallerySearch(initial = ''): Panel {
           .then((res) => {
             if (gen !== mine) return;
             noteMeta(s.id, res.items);
-            const items = res.items.filter((x) => strictPass(x, f, sec, s.filters));
+            const items = rankByMatch(
+              res.items.filter((x) => strictPass(x, f, sec, s.filters)),
+              query,
+              (x) => `${x.title} ${(x.groups ?? []).map((g) => g.name).join(' ')}`,
+            );
             if (!items.length) {
               section.remove();
               noteNone(s.name);
@@ -2774,6 +2850,65 @@ export function openGallerySearch(initial = ''): Panel {
       };
       load();
     });
+  };
+
+  /**
+   * Matches on this phone, shown above the source rows the moment the search runs: genres and categories whose
+   * name or alias fits (one tap = that genre across every source, usually more exact than a site's text search),
+   * people you follow, and posts you've opened; a "did you mean" when the words look like a typo of a genre.
+   */
+  const ctxGenres = new Map<string, GenreEntry>();
+  let ctxFollows: { source: MediaSourceInfo; g: GroupCard }[] = [];
+  let ctxSeen: { source: MediaSourceInfo; post: MediaPost }[] = [];
+  const context = async (mine: number, srcs: MediaSourceInfo[]): Promise<void> => {
+    const byId = new Map(srcs.map((s) => [s.id, s]));
+    const [genres, follows, hist] = await Promise.all([
+      genresForSearch(),
+      callCore<FollowEntry[]>('media.follows').catch(() => [] as FollowEntry[]),
+      callCore<HistoryEntry[]>('media.history').catch(() => [] as HistoryEntry[]),
+    ]);
+    const box = results.querySelector<HTMLElement>('[data-ctx]');
+    if (gen !== mine || !box) return;
+    const gHits = bestMatches(genres, query, (g) => [g.name, ...(g.aka ?? [])], 2, 8);
+    ctxGenres.clear();
+    for (const g of gHits) ctxGenres.set(g.key, g);
+    ctxFollows = bestMatches(
+      follows.filter((x) => byId.has(x.sourceId)),
+      query,
+      (x) => [x.group.name],
+      2,
+      12,
+    ).map((x) => ({ source: byId.get(x.sourceId) as MediaSourceInfo, g: { ...x.group, ...(x.cover ? { cover: x.cover } : {}) } }));
+    const seenIds = new Set<string>();
+    ctxSeen = bestMatches(
+      hist.filter((h) => byId.has(h.sourceId) && !seenIds.has(`${h.sourceId}|${h.post.id}`) && seenIds.add(`${h.sourceId}|${h.post.id}`)),
+      query,
+      (h) => [h.post.title],
+      2,
+      12,
+    ).map((h) => ({ source: byId.get(h.sourceId) as MediaSourceInfo, post: { ...h.post } }));
+    const plural = (n: number, w: string): string => `${n} ${w}${n === 1 ? '' : 's'}`;
+    let html = '';
+    if (gHits.length) {
+      html += `<div class="sec" style="padding-left:0">Genres</div><div class="tn-m-chips tn-m-fchips">${gHits
+        .map((g) => `<button type="button" class="tn-m-chip" data-gkey="${esc(g.key)}">${esc(g.name)}<span class="tn-m-chipn">${g.members ? plural(g.members.length, 'genre') : plural(g.sources.length, 'source')}</span></button>`)
+        .join('')}</div>`;
+    } else {
+      const guess = didYouMean(query, [...genres.map((g) => g.name), ...follows.map((x) => x.group.name)]);
+      if (guess) html += `<p class="note" style="padding-left:0;margin-top:12px">Did you mean <button type="button" class="link" data-suggest="${esc(guess)}">${esc(guess)}</button>?</p>`;
+    }
+    if (ctxFollows.length) {
+      html += `<div class="sec" style="padding-left:0">Following</div><div class="tn-m-shelf">${ctxFollows
+        .map(({ source, g }, i) => `<button type="button" class="tn-m-gcard" data-fcard="${i}" aria-label="${esc(g.name)} on ${esc(source.name)}"><span class="tn-m-av">${img(g.cover, '', relayOf(source))}</span><span class="tn-m-gname">${esc(g.name)}</span><span class="tn-m-gcount">${esc(source.name)}</span></button>`)
+        .join('')}</div>`;
+    }
+    if (ctxSeen.length) {
+      html += `<div class="sec" style="padding-left:0">You Opened</div><div class="tn-m-shelf">${ctxSeen
+        .map(({ source, post }, i) => postTile(post, undefined, relayOf(source)).replace('data-post=', `data-hpost="${i}" data-x=`))
+        .join('')}</div>`;
+    }
+    box.innerHTML = html;
+    if (html) fadeIn(box);
   };
 
   let debounce = 0;

@@ -14,6 +14,7 @@ import type { GroupKind, MediaAdapter, MediaFilterSupport, MediaFilters, MediaGr
 import { mediaUrl } from './blocklist.ts';
 import { DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN } from './contract.ts';
 import type { MediaHttpResponse } from './contract.ts';
+import { isAiMade, isAiTag } from './ai-filter.ts';
 
 export interface MediaSourceInfo {
   id: string;
@@ -99,6 +100,12 @@ const GENRE_ALIASES = 'media/genre-aliases.json';
 const BUNDLED = 'media/bundled.json';
 /** Video lengths learned from post pages (sources whose lists don't show them), for the length filter. */
 const DURATIONS = 'media/durations.json';
+/** Gallery settings (media/prefs.json). */
+const PREFS = 'media/prefs.json';
+export interface MediaPrefs {
+  /** Hide posts made by AI (ai-filter.ts). On by default. */
+  hideAi: boolean;
+}
 const MAX_DURATIONS = 5000;
 /** Post pages read per list page to learn lengths (3 at a time) while a length filter is on. */
 const DURATION_LOOKUPS = 24;
@@ -654,6 +661,7 @@ export class MediaService {
       await this.d.local.writeText(GENRES, JSON.stringify(cache));
     }
     const aliases = await this.genreAliases();
+    const { hideAi } = await this.prefs();
     const merged = new Map<string, GenreEntry & { total: number; names: Map<string, number> }>();
     for (const s of list) {
       for (const it of cache[s.id]?.items ?? []) {
@@ -685,7 +693,7 @@ export class MediaService {
         const aka = [...new Set(byUse.slice(1).map(tidyGenreName))].filter((n) => n.toLowerCase() !== name.toLowerCase());
         return { ...g, name, ...(aka.length ? { aka: aka.slice(0, 12) } : {}) };
       })
-      .filter((g) => this.categoryOf([g.name, ...(g.aka ?? [])]) !== -1);
+      .filter((g) => this.categoryOf([g.name, ...(g.aka ?? [])]) !== -1 && !(hideAi && isAiTag(g.name)));
     // Categories: each holds its genres; a category's row per source is that source's biggest genre in it.
     const t = this.taxonomy();
     const categories: GenreEntry[] = [];
@@ -822,7 +830,26 @@ export class MediaService {
         res = { ...res, items: res.items.filter((x) => !x.hasVideo || x.durationSec !== undefined) };
       }
     } else if (this.durationsDirty) await this.saveDurations();
+    if ((await this.prefs()).hideAi) res = { ...res, items: res.items.filter((x) => !isAiMade(x)) };
     return applyFilters(res, f, this.d.now());
+  }
+
+  private prefsCache: MediaPrefs | null = null;
+  async prefs(): Promise<MediaPrefs> {
+    if (!this.prefsCache) {
+      const raw = await this.readJson<Partial<MediaPrefs>>(this.d.local, PREFS, {});
+      this.prefsCache = { hideAi: raw?.hideAi !== false };
+    }
+    return this.prefsCache;
+  }
+  async setPrefs(patch: unknown): Promise<MediaPrefs> {
+    const p = { ...(await this.prefs()) };
+    const o = patch && typeof patch === 'object' ? (patch as Partial<MediaPrefs>) : {};
+    if (typeof o.hideAi === 'boolean') p.hideAi = o.hideAi;
+    this.prefsCache = p;
+    this.d.local.mkdirp('media');
+    await this.d.local.writeText(PREFS, JSON.stringify(p));
+    return p;
   }
 
   private noLengths = new Map<string, number>();
@@ -912,9 +939,10 @@ export class MediaService {
     const q = typeof query === 'string' && query.trim() ? query.trim().slice(0, 100) : undefined;
     const res = cleanPage(await (await this.adapter(sourceId)).groups(kind as GroupKind, page(p), q), cleanGroup);
     const covers = await this.loadCovers();
+    const { hideAi } = await this.prefs();
     return {
       ...res,
-      items: res.items.filter((g) => kind !== 'genre' || this.categoryOf([g.name]) !== -1).map((g) => {
+      items: res.items.filter((g) => kind !== 'genre' || (this.categoryOf([g.name]) !== -1 && !(hideAi && isAiTag(g.name)))).map((g) => {
         const known = covers[coverKey(sourceId, g)];
         return g.cover || !known ? g : { ...g, cover: known };
       }),

@@ -34,8 +34,10 @@ function ensureStyle(): void {
 }
 
 /** SF Symbols v1's fixed list doesn't have (the tab's flame and the gallery screens' icons): asked for once. */
-const SYMBOLS = [TAB_ICON, 'play.fill', 'photo.on.rectangle', 'magnifyingglass', 'tag', 'plus', 'xmark', 'info.circle', 'arrow.clockwise', 'ellipsis.circle', 'line.3.horizontal.decrease', 'exclamationmark.triangle', 'speaker.wave.2.fill', 'speaker.slash.fill', 'person.2'];
+const SYMBOLS = [TAB_ICON, 'play.fill', 'photo.on.rectangle', 'magnifyingglass', 'tag', 'plus', 'xmark', 'info.circle', 'arrow.clockwise', 'ellipsis.circle', 'line.3.horizontal.decrease', 'exclamationmark.triangle', 'speaker.wave.2.fill', 'speaker.slash.fill', 'person.2', 'play.rectangle.fill', 'square.grid.2x2.fill', 'arrow.up.left.and.arrow.down.right', 'checkmark', 'checkmark.circle.fill', 'chevron.right', 'heart', 'heart.fill'];
 let symbolsAsked = false;
+const SWITCH_OK = 'switch' in HTMLInputElement.prototype;
+
 function ensureSymbols(): void {
   if (symbolsAsked) return;
   symbolsAsked = true;
@@ -75,11 +77,19 @@ function buildPane(): HTMLElement {
   el.className = 'tab-pane tn-ero-pane';
   el.dataset.tab = 'ero';
   el.inert = true;
-  el.innerHTML = `<section class="screen is-root" data-testid="screen-ero"><header class="navbar is-large"><div class="navbar-bg"></div><div class="navbar-row"><div class="navbar-side navbar-left"></div><div class="navbar-title ellipsis" role="heading" aria-level="2">ERO</div><div class="navbar-side navbar-right"><button type="button" class="bar-btn tap tap-dim" data-ero-search aria-label="Search all galleries">${icon('magnifyingglass', 22)}</button></div></div></header><div class="scroll screen-scroll"><div class="scroll-content"><div class="src-list" data-ero-list></div></div></div></section>`;
+  el.innerHTML = `<section class="screen is-root" data-testid="screen-ero"><header class="navbar is-large"><div class="navbar-bg"></div><div class="navbar-row"><div class="navbar-side navbar-left"></div><div class="navbar-title ellipsis" role="heading" aria-level="2">ERO</div><div class="navbar-side navbar-right"><button type="button" class="bar-btn tap tap-dim" data-ero-search aria-label="Search all galleries">${icon('magnifyingglass', 22)}</button></div></div></header><div class="scroll screen-scroll"><div class="scroll-content"><div class="src-list" data-ero-list></div><section class="group" style="margin:24px 16px 0"><h3 class="group-header">Settings</h3><div class="group-body"><label class="row row-switch" data-testid="ero-hide-ai"><span class="row-main"><span class="row-title">Hide AI-Made Posts</span><span class="row-subtitle">Posts tagged or titled as AI-generated</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-hide-ai aria-label="Hide AI-made posts"></label></div></section></div></div></section>`;
   const bar = el.querySelector('.navbar') as HTMLElement;
   const scroller = el.querySelector('.screen-scroll') as HTMLElement;
   scroller.addEventListener('scroll', () => bar.classList.toggle('is-collapsed', scroller.scrollTop > 1), { passive: true });
   el.querySelector('[data-ero-search]')?.addEventListener('click', () => openGallerySearch());
+  const hideAi = el.querySelector('[data-hide-ai]') as HTMLInputElement;
+  hideAi.checked = true;
+  void callCore<{ hideAi: boolean }>('media.prefs')
+    .then((p) => (hideAi.checked = p.hideAi))
+    .catch(() => undefined);
+  hideAi.addEventListener('change', () => {
+    void callCore('media.setPrefs', { hideAi: hideAi.checked }).catch(() => (hideAi.checked = !hideAi.checked));
+  });
   return el;
 }
 

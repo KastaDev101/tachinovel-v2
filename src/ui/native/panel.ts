@@ -27,6 +27,7 @@ const CSS = `
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
 .tn-v .back,.tn-v .hd-r button{display:flex;align-items:center;gap:2px;min-height:44px;padding:0 8px;color:var(--tint);z-index:1}
 .tn-v .back{padding-left:2px}
+.tn-v .back>span{display:none}
 .tn-v .hd-r{display:flex;justify-content:flex-end;min-width:44px;z-index:1}
 .tn-v .body{flex:1;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;
   padding:4px max(16px,var(--safe-right)) calc(var(--safe-bottom) + 32px) max(16px,var(--safe-left))}
