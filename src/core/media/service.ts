@@ -10,9 +10,9 @@
  *   local  media/covers.json          group → cover URL cache (the newest post's cover)
  */
 import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
-import type { GroupKind, MediaAdapter, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './contract.ts';
+import type { GroupKind, MediaAdapter, MediaFilterSupport, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaSort, MediaStream, MediaWithin, PostFilter } from './contract.ts';
 import { mediaUrl } from './blocklist.ts';
-import { DEFAULT_KINDS, GROUP_KINDS } from './contract.ts';
+import { DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN } from './contract.ts';
 import type { MediaHttpResponse } from './contract.ts';
 
 export interface MediaSourceInfo {
@@ -26,25 +26,70 @@ export interface MediaSourceInfo {
   kinds: GroupKind[];
   /** Set when its images only load with these headers: the UI loads them through media.image. */
   imageHeaders?: Record<string, string>;
+  /** Filters it applies on the site (the filter sheet shows these). */
+  filters?: MediaFilterSupport;
+  /** The site needs the user's own account (Sign In in the source menu). */
+  signIn?: { url: string; cookie: string };
+  /** Live: the sign-in cookie is present (sources() only). */
+  signedIn?: boolean;
   addedAt: number;
 }
 
 /** One genre across every source that has it (matched by genreKey). */
 export interface GenreEntry {
   key: string;
+  /** The name most of its sources use (by post count). */
   name: string;
+  /** Other names merged into it (spellings, plurals, the user's own merges). */
+  aka?: string[];
   sources: { sourceId: string; group: MediaGroupRef; count?: number }[];
 }
 
-/** Genre names that mean the same thing compare equal: case, spaces, punctuation and a plural s are ignored. */
+/** Site filler words that don't change what a genre is ("Asian Videos" = "Asian"). */
+const GENRE_FILLER = new Set(['and', 'the', 'of', 'porn', 'xxx', 'video', 'videos', 'vids', 'clips', 'movies', 'tube', 'gallery', 'galleries', 'pics', 'photos', 'images', 'free']);
+
+function singular(w: string): string {
+  if (w.length <= 3 || /(ss|us|is|ous)$/.test(w)) return w;
+  if (w.endsWith('ies') && w.length > 4) return `${w.slice(0, -3)}y`;
+  if (/(ches|shes|xes|zes|sses)$/.test(w)) return w.slice(0, -2);
+  return w.endsWith('s') ? w.slice(0, -1) : w;
+}
+
+/**
+ * Genre names that mean the same thing compare equal: case, accents, punctuation, "&"/"and", filler words
+ * ("videos", "porn"), plurals and word order are ignored ("Asian-Videos" = "asian video" = "Video Asian").
+ */
 export function genreKey(name: string): string {
-  const k = name.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
-  return k.length > 3 && k.endsWith('s') && !k.endsWith('ss') ? k.slice(0, -1) : k;
+  const words = name
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/&/g, ' and ')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+  const kept = words.filter((w) => !GENRE_FILLER.has(w));
+  const use = (kept.length > 0 ? kept : words).map(singular);
+  return [...new Set(use)].sort().join('');
+}
+
+/** A genre key after the user's merges (followed up to a few hops; a loop stops where it started). */
+export function mergedKey(key: string, aliases: Record<string, string>): string {
+  let k = key;
+  for (let i = 0; i < 5; i++) {
+    const next = aliases[k];
+    if (!next || next === key) break;
+    k = next;
+  }
+  return k;
 }
 
 const GENRE_TTL_MS = 24 * 3600_000;
 const GENRE_MAX_PAGES = 15;
 const GENRES = 'media/genres.json';
+/** The user's genre merges: { fromKey: intoKey }. */
+const GENRE_ALIASES = 'media/genre-aliases.json';
+/** Fingerprint of the sources baked into the app file, last installed. */
+const BUNDLED = 'media/bundled.json';
 /** ~15 MB images at most (base64). */
 const MAX_IMAGE_BASE64 = 20_000_000;
 
@@ -83,7 +128,12 @@ const MAX_ADAPTER_BYTES = 512 * 1024;
 export interface MediaHostLib {
   createMediaAdapter(
     code: string,
-    deps: { get(url: string, headers: Record<string, string>, body?: string): Promise<MediaHttpResponse>; log(level: LogLevel, message: string): void },
+    deps: {
+      get(url: string, headers: Record<string, string>, body?: string): Promise<MediaHttpResponse>;
+      log(level: LogLevel, message: string): void;
+      sha256Hex?(text: string): string;
+      cookie?(url: string, name: string): string;
+    },
     label?: string,
   ): MediaAdapter;
 }
@@ -101,6 +151,12 @@ export interface MediaServiceDeps {
   confirm(title: string, message: string, action: string): Promise<boolean>;
   log(level: LogLevel, message: string): void;
   now(): number;
+  /** SHA-256 hex of UTF-8 text (native CryptoKit). */
+  sha256Hex?(text: string): string;
+  /** A cookie of an https URL's site ('' when none). */
+  cookie?(url: string, name: string): string;
+  /** A file baked into this app file under public/media-sources/ (relative to it), or null. */
+  readBundled?(rel: string): string | null;
 }
 
 function invalid(message: string): Error {
@@ -119,6 +175,68 @@ function page(v: unknown): number {
 
 function filterOf(v: unknown): PostFilter {
   return v === 'video' || v === 'photo' ? v : 'all';
+}
+
+/** What the adapter says it filters on the site, cleaned (unknown values dropped). */
+export function filterSupportOf(v: unknown): MediaFilterSupport | undefined {
+  const o = v as Partial<Record<keyof MediaFilterSupport, unknown>> | null;
+  if (!o || typeof o !== 'object') return undefined;
+  const sorts = Array.isArray(o.sorts) ? MEDIA_SORTS.filter((s) => (o.sorts as unknown[]).includes(s)) : [];
+  const out: MediaFilterSupport = {
+    ...(sorts.length > 0 ? { sorts } : {}),
+    ...(o.duration === true ? { duration: true } : {}),
+    ...(o.quality === true ? { quality: true } : {}),
+    ...(o.within === true ? { within: true } : {}),
+    ...(o.type === true ? { type: true } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function minutes(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= 24 * 60 ? Math.round(v) : undefined;
+}
+
+/** The UI's filters, cleaned: unknown values dropped, numbers in range. */
+export function filtersOf(v: unknown): MediaFilters {
+  const o = v as Partial<Record<keyof MediaFilters, unknown>> | null;
+  if (!o || typeof o !== 'object') return {};
+  const minM = minutes(o.minMinutes);
+  const maxM = minutes(o.maxMinutes);
+  const h = typeof o.minHeight === 'number' && o.minHeight >= 240 && o.minHeight <= 4320 ? Math.round(o.minHeight) : undefined;
+  return {
+    ...(MEDIA_SORTS.includes(o.sort as MediaSort) ? { sort: o.sort as MediaSort } : {}),
+    ...(minM !== undefined ? { minMinutes: minM } : {}),
+    ...(maxM !== undefined && (minM === undefined || maxM >= minM) ? { maxMinutes: maxM } : {}),
+    ...(h !== undefined ? { minHeight: h } : {}),
+    ...(MEDIA_WITHIN.includes(o.within as MediaWithin) ? { within: o.within as MediaWithin } : {}),
+    ...(o.type === 'video' || o.type === 'photo' ? { type: o.type } : {}),
+  };
+}
+
+const WITHIN_MS: Record<MediaWithin, number> = { day: 86_400_000, week: 7 * 86_400_000, month: 31 * 86_400_000, year: 366 * 86_400_000 };
+
+/** Does a post fit the filters, as far as its known fields tell? (Unknown fields pass: the adapter filtered on the site.) */
+export function postPasses(p: MediaPost, f: MediaFilters, now: number): boolean {
+  if (f.type === 'video' && !p.hasVideo) return false;
+  if (f.type === 'photo' && p.hasVideo && !(p.photoCount && p.photoCount > 0)) return false;
+  if (p.durationSec !== undefined && (f.minMinutes !== undefined || f.maxMinutes !== undefined)) {
+    if (f.minMinutes !== undefined && p.durationSec < f.minMinutes * 60) return false;
+    if (f.maxMinutes !== undefined && p.durationSec > f.maxMinutes * 60 + 59) return false;
+  }
+  if (f.minHeight !== undefined && p.height !== undefined && p.height < f.minHeight) return false;
+  if (f.within && p.date) {
+    const t = Date.parse(p.date);
+    if (Number.isFinite(t) && now - t > WITHIN_MS[f.within]) return false;
+  }
+  return true;
+}
+
+/** Applies the filters to a page; sort 'longest' is also enforced within the page when lengths are known. */
+export function applyFilters(res: MediaPage<MediaPost>, f: MediaFilters, now: number): MediaPage<MediaPost> {
+  if (Object.keys(f).length === 0) return res;
+  let items = res.items.filter((p) => postPasses(p, f, now));
+  if (f.sort === 'longest' && items.every((p) => p.durationSec !== undefined)) items = [...items].sort((a, b) => (b.durationSec ?? 0) - (a.durationSec ?? 0));
+  return { ...res, items };
 }
 
 function groupRef(v: unknown): MediaGroupRef {
@@ -142,8 +260,16 @@ export function cleanPost(p: unknown): MediaPost | null {
     ...(typeof o.date === 'string' ? { date: o.date } : {}),
     hasVideo: o.hasVideo === true,
     ...(typeof o.photoCount === 'number' && o.photoCount >= 0 ? { photoCount: Math.floor(o.photoCount) } : {}),
+    ...(num(o.durationSec, 0, 100_000) !== undefined ? { durationSec: Math.round(num(o.durationSec, 0, 100_000) ?? 0) } : {}),
+    ...(num(o.height, 100, 10_000) !== undefined ? { height: Math.round(num(o.height, 100, 10_000) ?? 0) } : {}),
+    ...(num(o.views, 0, 1e13) !== undefined ? { views: Math.round(num(o.views, 0, 1e13) ?? 0) } : {}),
+    ...(num(o.rating, 0, 100) !== undefined ? { rating: Math.round(num(o.rating, 0, 100) ?? 0) } : {}),
     groups: Array.isArray(o.groups) ? o.groups.flatMap((g) => cleanGroup(g) ?? []) : [],
   };
+}
+
+function num(v: unknown, min: number, max: number): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v > min - 1e-9 && v <= max ? v : undefined;
 }
 
 function cleanGroup(g: unknown): (MediaGroupRef & { count?: number; cover?: string }) | null {
@@ -210,6 +336,28 @@ export function streamHeaders(h: unknown): Record<string, string> | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+/** "big-tits" / "BIG TITS" / "big tits" → "Big Tits" (sites' slugs and shouting made readable). */
+export function tidyGenreName(name: string): string {
+  const s = name.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!s) return name;
+  const shouting = s === s.toUpperCase() && s.length > 4;
+  const lower = s === s.toLowerCase();
+  if (!shouting && !lower) return s;
+  return s
+    .toLowerCase()
+    .split(' ')
+    .map((w) => (/^(hd|vr|4k|pov|joi|asmr|bbw|milf|bdsm|cfnm|jav|3d|2d)$/.test(w) ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(' ');
+}
+
+/** An adapter's signIn, if usable: an https page and a cookie name. */
+export function signInOf(v: unknown): { url: string; cookie: string } | undefined {
+  const o = v as { url?: unknown; cookie?: unknown } | null;
+  if (!o || typeof o !== 'object' || typeof o.url !== 'string' || typeof o.cookie !== 'string') return undefined;
+  if (!/^https:\/\/[^/\s]+/i.test(o.url) || !/^[A-Za-z0-9_.-]{1,64}$/.test(o.cookie)) return undefined;
+  return { url: o.url.slice(0, 500), cookie: o.cookie };
+}
+
 function kindsOf(k: unknown): GroupKind[] {
   const list = Array.isArray(k) ? k.filter((x): x is GroupKind => GROUP_KINDS.includes(x as GroupKind)) : [];
   return list.length ? [...new Set(list)] : [...DEFAULT_KINDS];
@@ -227,6 +375,7 @@ function emptyState(): MediaState {
 export class MediaService {
   private adapters = new Map<string, Promise<MediaAdapter>>();
   private lib: Promise<MediaHostLib> | null = null;
+  private bundledSync: Promise<number> | null = null;
   private state: MediaState | null = null;
   private covers: Record<string, string> | null = null;
   private genreCache: Record<string, { at: number; version: string; items: { group: MediaGroupRef; count?: number }[] }> | null = null;
@@ -258,10 +407,27 @@ export class MediaService {
   }
 
   private build(lib: MediaHostLib, code: string, label: string): MediaAdapter {
-    return lib.createMediaAdapter(code, { get: (u, h, b) => this.d.get(u, h, b), log: (l, m) => this.d.log(l, m) }, label);
+    return lib.createMediaAdapter(
+      code,
+      {
+        get: (u, h, b) => this.d.get(u, h, b),
+        log: (l, m) => this.d.log(l, m),
+        ...(this.d.sha256Hex ? { sha256Hex: (t: string) => this.d.sha256Hex?.(t) ?? '' } : {}),
+        ...(this.d.cookie ? { cookie: (u: string, n: string) => this.d.cookie?.(u, n) ?? '' } : {}),
+      },
+      label,
+    );
   }
 
-  private adapter(sourceId: string): Promise<MediaAdapter> {
+  /** The source's adapter; a source that needs an account and has no session throws reason needs-account (the UI offers Sign In). */
+  private async adapter(sourceId: string): Promise<MediaAdapter> {
+    const a = await this.loadAdapter(sourceId);
+    const s = signInOf(a.signIn);
+    if (s && !this.signedIn(s)) throw Object.assign(new Error(`Sign in to ${a.name} to see it here`), { code: 'PLUGIN', reason: 'needs-account', retryable: false });
+    return a;
+  }
+
+  private loadAdapter(sourceId: string): Promise<MediaAdapter> {
     let a = this.adapters.get(sourceId);
     if (!a) {
       a = (async () => {
@@ -277,12 +443,63 @@ export class MediaService {
     return a;
   }
 
+  /**
+   * Sources baked into the app file (Kasta's PC packer adds public/media-sources/index.json + the adapter files to the
+   * IPA): installed or updated without asking, once per app file (a fingerprint of the files is kept in
+   * media/bundled.json). A source removed by hand comes back only with a new app file.
+   */
+  syncBundled(): Promise<number> {
+    this.bundledSync ??= (async () => {
+      const read = this.d.readBundled;
+      const indexText = read?.('index.json') ?? null;
+      if (!read || !indexText) return 0;
+      let names: unknown;
+      try {
+        names = JSON.parse(indexText);
+      } catch {
+        this.d.log('warn', 'media: bundled sources index is not JSON');
+        return 0;
+      }
+      const files = (Array.isArray(names) ? names : []).filter((n): n is string => typeof n === 'string' && /^[A-Za-z0-9._-]{1,80}\.js$/.test(n)).slice(0, 100);
+      const codes = files.map((f) => [f, read(f)] as const).filter((x): x is readonly [string, string] => typeof x[1] === 'string');
+      const fingerprint = this.d.sha256Hex ? this.d.sha256Hex(codes.map(([f, c]) => `${f}\n${c}`).join('\n\u0000')) : `${codes.length}:${codes.reduce((n, [, c]) => n + c.length, 0)}`;
+      const stored = await this.readJson<{ fingerprint?: string }>(this.d.local, BUNDLED, {});
+      if (stored.fingerprint === fingerprint) return 0;
+      let installed = 0;
+      for (const [f, code] of codes) {
+        try {
+          if (await this.add({ code }, { silent: true })) installed++;
+        } catch (err) {
+          this.d.log('warn', `media: bundled source ${f} not installed: ${String(err)}`);
+        }
+      }
+      this.d.local.mkdirp('media');
+      await this.d.local.writeText(BUNDLED, JSON.stringify({ fingerprint, at: this.d.now(), files }));
+      this.d.log('info', `media: ${installed} bundled gallery source(s) installed or updated`);
+      return installed;
+    })().catch((err: unknown) => {
+      this.d.log('warn', `media: bundled sources failed: ${String(err)}`);
+      return 0;
+    });
+    return this.bundledSync;
+  }
+
   async sources(): Promise<MediaSourceInfo[]> {
-    return (await this.index()).map(({ file: _file, ...info }) => ({ ...info, kinds: kindsOf(info.kinds), groupLabels: { ...info.groupLabels, genre: (info.groupLabels as Partial<Record<GroupKind, string>>).genre ?? 'Genres' } }));
+    await this.syncBundled();
+    return (await this.index()).map(({ file: _file, ...info }) => ({
+      ...info,
+      kinds: kindsOf(info.kinds),
+      groupLabels: { ...info.groupLabels, genre: (info.groupLabels as Partial<Record<GroupKind, string>>).genre ?? 'Genres' },
+      ...(info.signIn ? { signedIn: this.signedIn(info.signIn) } : {}),
+    }));
+  }
+
+  private signedIn(s: { url: string; cookie: string }): boolean {
+    return !!this.d.cookie && this.d.cookie(s.url, s.cookie) !== '';
   }
 
   /** Adds (or updates) a source from adapter code: from the file picker, or `code` directly (tests, paste). */
-  async add(args: { code?: string } | undefined): Promise<MediaSourceInfo | null> {
+  async add(args: { code?: string } | undefined, opts?: { silent?: boolean }): Promise<MediaSourceInfo | null> {
     let code = typeof args?.code === 'string' ? args.code : null;
     if (code === null) {
       const abs = await this.d.pickFile(['public.javascript', 'public.plain-text', 'public.data']);
@@ -294,7 +511,7 @@ export class MediaService {
     const adapter = this.build(await this.library(), code, 'new gallery source');
     const list = await this.index();
     const existing = list.find((e) => e.id === adapter.id);
-    if (existing && !(await this.d.confirm(`Replace ${existing.name}?`, `Version ${existing.version} is installed. The file you picked is version ${adapter.version}.`, 'Replace'))) {
+    if (existing && !opts?.silent && !(await this.d.confirm(`Replace ${existing.name}?`, `Version ${existing.version} is installed. The file you picked is version ${adapter.version}.`, 'Replace'))) {
       return null;
     }
     const icon = safeUrl(adapter.icon);
@@ -311,6 +528,8 @@ export class MediaService {
       },
       kinds: kindsOf(adapter.kinds),
       ...(streamHeaders(adapter.imageHeaders) ? { imageHeaders: streamHeaders(adapter.imageHeaders) } : {}),
+      ...(filterSupportOf(adapter.filters) ? { filters: filterSupportOf(adapter.filters) } : {}),
+      ...(signInOf(adapter.signIn) ? { signIn: signInOf(adapter.signIn) } : {}),
       addedAt: existing?.addedAt ?? this.d.now(),
     };
     const file = `media/sources/${adapter.id}.js`;
@@ -363,22 +582,71 @@ export class MediaService {
       this.d.local.mkdirp('media');
       await this.d.local.writeText(GENRES, JSON.stringify(cache));
     }
-    const merged = new Map<string, GenreEntry & { total: number }>();
+    const aliases = await this.genreAliases();
+    const merged = new Map<string, GenreEntry & { total: number; names: Map<string, number> }>();
     for (const s of list) {
       for (const it of cache[s.id]?.items ?? []) {
-        const key = genreKey(it.group.name);
+        const key = mergedKey(genreKey(it.group.name), aliases);
         if (!key) continue;
         let e = merged.get(key);
-        if (!e) merged.set(key, (e = { key, name: it.group.name, sources: [], total: 0 }));
-        if (e.sources.some((x) => x.sourceId === s.id)) continue;
+        if (!e) merged.set(key, (e = { key, name: it.group.name, sources: [], total: 0, names: new Map() }));
+        const name = it.group.name.trim();
+        e.names.set(name, (e.names.get(name) ?? 0) + (it.count ?? 1));
+        // A source with two spellings of one genre: keep the bigger one (it has the posts).
+        const have = e.sources.findIndex((x) => x.sourceId === s.id);
+        if (have >= 0) {
+          const old = e.sources[have];
+          if (old && (it.count ?? 0) > (old.count ?? 0)) {
+            e.total += (it.count ?? 0) - (old.count ?? 0);
+            e.sources[have] = { sourceId: s.id, group: it.group, ...(it.count !== undefined ? { count: it.count } : {}) };
+          }
+          continue;
+        }
         e.sources.push({ sourceId: s.id, group: it.group, ...(it.count !== undefined ? { count: it.count } : {}) });
         e.total += it.count ?? 0;
       }
     }
     const genres = [...merged.values()]
       .sort((a, b) => b.sources.length - a.sources.length || b.total - a.total || a.name.localeCompare(b.name))
-      .map(({ total: _t, ...g }) => g);
+      .map(({ total: _t, names, ...g }) => {
+        const byUse = [...names.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([n]) => n);
+        const name = tidyGenreName(byUse[0] ?? g.name);
+        const aka = [...new Set(byUse.slice(1).map(tidyGenreName))].filter((n) => n.toLowerCase() !== name.toLowerCase());
+        return { ...g, name, ...(aka.length ? { aka: aka.slice(0, 12) } : {}) };
+      });
     return { genres, sources: list.map((s) => s.id), failed };
+  }
+
+  private async genreAliases(): Promise<Record<string, string>> {
+    const a = await this.readJson<Record<string, string>>(this.d.local, GENRE_ALIASES, {});
+    return a && typeof a === 'object' && !Array.isArray(a) ? a : {};
+  }
+
+  /** The user merges one genre into another (both by key); `into` null undoes every merge into or from `from`. */
+  async genreMerge(from: unknown, into: unknown): Promise<{ ok: true }> {
+    const f = str(from, 'from');
+    const aliases = await this.genreAliases();
+    if (into === null) {
+      delete aliases[f];
+      for (const k of Object.keys(aliases)) if (aliases[k] === f) delete aliases[k];
+    } else {
+      const t = str(into, 'into');
+      if (t === f) throw invalid('A genre cannot be merged into itself');
+      if (mergedKey(t, aliases) === f) throw invalid('That genre is already merged into this one');
+      // Everything merged into `from` follows it.
+      for (const k of Object.keys(aliases)) if (aliases[k] === f) aliases[k] = t;
+      aliases[f] = t;
+    }
+    this.d.local.mkdirp('media');
+    await this.d.local.writeText(GENRE_ALIASES, JSON.stringify(aliases));
+    return { ok: true };
+  }
+
+  /** The genre keys merged into `key` by the user (for Split Back Out). */
+  async genreMergedInto(key: unknown): Promise<string[]> {
+    const k = str(key, 'key');
+    const aliases = await this.genreAliases();
+    return Object.keys(aliases).filter((x) => aliases[x] === k);
   }
 
   /** An image that needs the source's headers, as base64 (the UI turns it into a blob URL). */
@@ -414,12 +682,16 @@ export class MediaService {
     return { removed: true };
   }
 
-  async latest(sourceId: string, p: unknown, filter: unknown): Promise<MediaPage<MediaPost>> {
-    return cleanPage(await (await this.adapter(sourceId)).latest(page(p), filterOf(filter)), cleanPost);
+  async latest(sourceId: string, p: unknown, filter: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
+    const f = filtersOf(filters);
+    const kind = f.type ?? filterOf(filter);
+    const res = cleanPage(await (await this.adapter(sourceId)).latest(page(p), kind, f), cleanPost);
+    return applyFilters(res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }, this.d.now());
   }
 
-  async search(sourceId: string, query: string, p: unknown): Promise<MediaPage<MediaPost>> {
-    return cleanPage(await (await this.adapter(sourceId)).search(query.slice(0, 200), page(p)), cleanPost);
+  async search(sourceId: string, query: string, p: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
+    const f = filtersOf(filters);
+    return applyFilters(cleanPage(await (await this.adapter(sourceId)).search(query.slice(0, 200), page(p), f), cleanPost), f, this.d.now());
   }
 
   async groups(sourceId: string, kind: unknown, p: unknown, query: unknown): Promise<MediaPage<MediaGroupRef & { count?: number; cover?: string }>> {
@@ -436,12 +708,25 @@ export class MediaService {
     };
   }
 
-  async groupPosts(sourceId: string, group: unknown, p: unknown, filter: unknown): Promise<MediaPage<MediaPost>> {
+  async groupPosts(sourceId: string, group: unknown, p: unknown, filter: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
     const g = groupRef(group);
-    const res = cleanPage(await (await this.adapter(sourceId)).groupPosts(g, page(p), filterOf(filter)), cleanPost);
+    const f = filtersOf(filters);
+    const kind = f.type ?? filterOf(filter);
+    const res = cleanPage(await (await this.adapter(sourceId)).groupPosts(g, page(p), kind, f), cleanPost);
     const cover = res.items.find((x) => x.cover)?.cover;
-    if (cover && page(p) === 1) await this.rememberCover(sourceId, g, cover);
-    return res;
+    if (cover && page(p) === 1 && Object.keys(f).length === 0) await this.rememberCover(sourceId, g, cover);
+    return applyFilters(res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }, this.d.now());
+  }
+
+  /** The source's sign-in page and cookie (null when it needs no account). */
+  async signInOf(sourceId: string): Promise<{ url: string; cookie: string; site: string } | null> {
+    const e = (await this.index()).find((x) => x.id === sourceId);
+    if (!e) throw Object.assign(new Error('This gallery source is not installed'), { code: 'NOT_FOUND' });
+    return e.signIn ? { ...e.signIn, site: e.site } : null;
+  }
+
+  isSignedIn(s: { url: string; cookie: string }): boolean {
+    return this.signedIn(s);
   }
 
   /** A group card's picture: cached, else its newest post's cover (one page fetch). */

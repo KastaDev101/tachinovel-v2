@@ -46,6 +46,10 @@ export interface NativePlatform extends Platform {
   readonly layout: LayoutResult | null;
   /** Lazy bundle by name (v1's importLazy covers plugin-host only): media-host is Browse › Galleries (personal flavor). */
   importLazyModule<T>(name: 'plugin-host' | 'media-host'): Promise<T>;
+  /** One cookie of an https URL's site ('' when none or the app is too old). */
+  cookie(url: string, name: string): string;
+  /** Sign out of a site: its cookies everywhere. */
+  clearCookies(host: string): Promise<void>;
 }
 
 /** Promise wrapper for a callback-style native call. */
@@ -330,6 +334,10 @@ export function createNativePlatform(host: NativeHost): NativePlatform {
     importLazyModule: importLazy,
     flushLogs,
     solveChallenge: (url) => call<boolean>((cb) => host.ui.solveChallenge(url, cb)),
+    cookie: (url, name) => (typeof host.cookie === 'function' ? String(host.cookie(url, name) ?? '') : ''),
+    clearCookies: async (h) => {
+      if (typeof host.clearCookies === 'function') await call<number>((cb) => host.clearCookies?.(h, cb));
+    },
     layout,
   };
 }

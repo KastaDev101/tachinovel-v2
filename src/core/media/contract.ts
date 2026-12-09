@@ -8,8 +8,10 @@
  *
  *   module.exports = { format: 'tachinovel-media/1', create(ctx) { return adapter; } };
  *
- * `create` gets a MediaContext (HTTP without CORS, an HTML parser, AES/base64 helpers) and returns a MediaAdapter. The
- * adapter only reads what the site serves free and logged out (same rule as novel sources: no logins, no paywalls).
+ * `create` gets a MediaContext (HTTP without CORS, an HTML parser, AES/base64/SHA-256 helpers, the site's cookies) and
+ * returns a MediaAdapter. The adapter reads what the site serves free: no paywalls, never a password. A site that needs
+ * the user's own account declares `signIn`: the user signs in themself in the app's visible browser sheet, and the
+ * adapter's requests then carry that session's cookies.
  */
 
 export const MEDIA_FORMAT = 'tachinovel-media/1';
@@ -23,6 +25,40 @@ export const DEFAULT_KINDS: readonly GroupKind[] = ['person', 'series'];
 
 /** Which posts a gallery shows. */
 export type PostFilter = 'all' | 'video' | 'photo';
+
+/** Order of a post list. relevance = the site's best match (searches); newest first; views, rating = most popular. */
+export type MediaSort = 'relevance' | 'newest' | 'views' | 'rating' | 'longest';
+export const MEDIA_SORTS: readonly MediaSort[] = ['relevance', 'newest', 'views', 'rating', 'longest'];
+/** Posted within the last day/week/month/year. */
+export type MediaWithin = 'day' | 'week' | 'month' | 'year';
+export const MEDIA_WITHIN: readonly MediaWithin[] = ['day', 'week', 'month', 'year'];
+
+/**
+ * Filters the user set on a post list (search results, Latest, a group's gallery). Every field is optional. The adapter
+ * applies what the site can do server-side (map minutes to the site's nearest length bucket, a quality to its HD
+ * filter); the app then also drops posts whose durationSec/height fall outside, so a filter is exact wherever the
+ * adapter fills those fields.
+ */
+export interface MediaFilters {
+  sort?: MediaSort;
+  /** Length bounds in minutes (min inclusive, max inclusive). */
+  minMinutes?: number;
+  maxMinutes?: number;
+  /** Lowest video height in pixels: 720 = HD, 1080 = Full HD, 2160 = 4K. */
+  minHeight?: number;
+  within?: MediaWithin;
+  /** Videos only / photos only. */
+  type?: PostFilter;
+}
+
+/** Which MediaFilters the adapter applies on the site (the app shows only those controls). */
+export interface MediaFilterSupport {
+  sorts?: MediaSort[];
+  duration?: boolean;
+  quality?: boolean;
+  within?: boolean;
+  type?: boolean;
+}
 
 export interface MediaGroupRef {
   kind: GroupKind;
@@ -47,6 +83,14 @@ export interface MediaPost {
   hasVideo: boolean;
   /** Number of photos, when known without opening the post. */
   photoCount?: number;
+  /** Video length in seconds (tile badge, length filter). */
+  durationSec?: number;
+  /** Best video height in pixels, e.g. 1080 (tile badge, quality filter). */
+  height?: number;
+  /** View count, when the site shows one. */
+  views?: number;
+  /** Likes or rating, 0-100 (percent), when the site shows one. */
+  rating?: number;
   groups?: MediaGroupRef[];
 }
 
@@ -99,10 +143,17 @@ export interface MediaAdapter {
   kinds?: GroupKind[];
   /** Headers the site's images need (Referer/Origin/User-Agent only); the app then loads them through the core. */
   imageHeaders?: Record<string, string>;
-  latest(page: number, filter: PostFilter): Promise<MediaPage<MediaPost>>;
-  search(query: string, page: number): Promise<MediaPage<MediaPost>>;
+  /** Filters this adapter applies on the site (latest/search/groupPosts get them as `filters`). */
+  filters?: MediaFilterSupport;
+  /**
+   * The site needs the user's own account: `url` is its sign-in page (https), opened in the app's visible browser
+   * sheet where the user signs in themself; `cookie` is a cookie the site sets only while signed in.
+   */
+  signIn?: { url: string; cookie: string };
+  latest(page: number, filter: PostFilter, filters?: MediaFilters): Promise<MediaPage<MediaPost>>;
+  search(query: string, page: number, filters?: MediaFilters): Promise<MediaPage<MediaPost>>;
   groups(kind: GroupKind, page: number, query?: string): Promise<MediaPage<MediaGroup>>;
-  groupPosts(group: MediaGroupRef, page: number, filter: PostFilter): Promise<MediaPage<MediaPost>>;
+  groupPosts(group: MediaGroupRef, page: number, filter: PostFilter, filters?: MediaFilters): Promise<MediaPage<MediaPost>>;
   post(id: string): Promise<MediaPostDetail>;
   resolveVideo(ref: string): Promise<MediaStream>;
 }
@@ -147,7 +198,11 @@ export interface MediaContext {
     utf8Decode(b: Uint8Array): string;
     /** AES-CBC with PKCS#7 padding (key 16/24/32 bytes, iv 16 bytes). */
     aesCbcDecrypt(key: Uint8Array, iv: Uint8Array, data: Uint8Array): Uint8Array;
+    /** SHA-256 of the UTF-8 bytes of `text`, lowercase hex. */
+    sha256Hex(text: string): string;
   };
+  /** A cookie the app holds for an https URL's site ('' when none), e.g. a CSRF token the site wants echoed in a header. */
+  cookie(url: string, name: string): string;
   log(message: string): void;
 }
 

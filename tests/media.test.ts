@@ -3,7 +3,7 @@
  * pure helpers, and the whole path inside the personal core (vm + native mock) against a synthetic site.
  */
 import { createCipheriv, randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { cbc } from '@noble/ciphers/aes.js';
@@ -11,7 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MEDIA_FORMAT } from '../src/core/media/contract.ts';
 import { adapterProblems, base64ToBytes, createMediaAdapter, createMediaContext, evaluateMediaModule, limiter, MediaAdapterError, utf8Decode, utf8Encode } from '../src/core/media/host.ts';
 import { isBlockedHost, mediaUrl } from '../src/core/media/blocklist.ts';
-import { cleanDetail, cleanPost, cleanStream, genreKey, streamHeaders } from '../src/core/media/service.ts';
+import { applyFilters, cleanDetail, cleanPost, cleanStream, filterSupportOf, filtersOf, genreKey, mergedKey, postPasses, signInOf, streamHeaders, tidyGenreName } from '../src/core/media/service.ts';
+import { activeCount, fitTo, formatDuration, qualityLabel, sectionsFor, summary } from '../src/ui/media/media-filters.ts';
 import { clock, peekStart, resumeAt } from '../src/ui/media/media-time.ts';
 import { buildAll } from '../tools/build.ts';
 import { type CoreHarness, type Route, startCoreInVm } from './helpers/native-mock.ts';
@@ -32,7 +33,7 @@ module.exports = {
   format: '${MEDIA_FORMAT}',
   create(ctx) {
     const api = 'https://media.test/api';
-    const post = (p) => ({ id: String(p.id), title: p.title, cover: p.cover, hasVideo: !!p.video, groups: [{ kind: 'person', id: 'p1', name: 'Ann' }] });
+    const post = (p) => ({ id: String(p.id), title: p.title, cover: p.cover, hasVideo: !!p.video, durationSec: p.dur, height: p.h, groups: [{ kind: 'person', id: 'p1', name: 'Ann' }] });
     return {
       id: 'test-media', name: 'Test Media', site: 'https://media.test', version: '1.2.0', icon: 'https://media.test/i.png',
       groupLabels: { person: 'Creators' },
@@ -226,6 +227,87 @@ describe('images and videos only', () => {
   });
 });
 
+describe('gallery filters', () => {
+  const now = Date.parse('2026-12-09T12:00:00Z');
+  const p = (o: Partial<Parameters<typeof postPasses>[0]>): Parameters<typeof postPasses>[0] => ({ id: 'x', title: 't', hasVideo: true, groups: [], ...o });
+
+  it('cleans the filters the UI sends', () => {
+    expect(filtersOf({ sort: 'views', minMinutes: 20, maxMinutes: 10, minHeight: 1080, within: 'week', type: 'video', junk: 1 })).toEqual({ sort: 'views', minMinutes: 20, minHeight: 1080, within: 'week', type: 'video' });
+    expect(filtersOf({ sort: 'loudest', minMinutes: -3, minHeight: 50, within: 'decade', type: 'all' })).toEqual({});
+    expect(filtersOf(null)).toEqual({});
+  });
+
+  it('drops posts outside length, quality, date and type; unknown facts pass', () => {
+    expect(postPasses(p({ durationSec: 300 }), { minMinutes: 10 }, now)).toBe(false);
+    expect(postPasses(p({ durationSec: 1300 }), { minMinutes: 10, maxMinutes: 20 }, now)).toBe(false);
+    expect(postPasses(p({ durationSec: 1259 }), { minMinutes: 10, maxMinutes: 20 }, now)).toBe(true);
+    expect(postPasses(p({}), { minMinutes: 10 }, now)).toBe(true);
+    expect(postPasses(p({ height: 480 }), { minHeight: 720 }, now)).toBe(false);
+    expect(postPasses(p({ date: '2026-11-01' }), { within: 'week' }, now)).toBe(false);
+    expect(postPasses(p({ hasVideo: false }), { type: 'video' }, now)).toBe(false);
+    expect(postPasses(p({ hasVideo: true }), { type: 'photo' }, now)).toBe(false);
+    expect(postPasses(p({ hasVideo: true, photoCount: 12 }), { type: 'photo' }, now)).toBe(true);
+  });
+
+  it('sorts a page by length when every post has one', () => {
+    const res = applyFilters({ items: [p({ id: 'a', durationSec: 60 }), p({ id: 'b', durationSec: 900 })], hasNext: true }, { sort: 'longest' }, now);
+    expect(res.items.map((x) => x.id)).toEqual(['b', 'a']);
+    expect(res.hasNext).toBe(true);
+  });
+
+  it('keeps only real filter support and sign-in pages', () => {
+    expect(filterSupportOf({ sorts: ['newest', 'nope'], duration: true, quality: 'yes' })).toEqual({ sorts: ['newest'], duration: true });
+    expect(filterSupportOf({})).toBeUndefined();
+    expect(signInOf({ url: 'https://site.test/login', cookie: 'auth_token' })).toEqual({ url: 'https://site.test/login', cookie: 'auth_token' });
+    expect(signInOf({ url: 'http://site.test/login', cookie: 'a' })).toBeUndefined();
+    expect(signInOf({ url: 'https://site.test/', cookie: 'bad name;' })).toBeUndefined();
+  });
+
+  it('cleans the video facts on posts', () => {
+    const c = cleanPost({ id: '1', title: 't', hasVideo: true, durationSec: 754.4, height: 1080, views: 12.6, rating: 140 });
+    expect(c).toMatchObject({ durationSec: 754, height: 1080, views: 13 });
+    expect(c && 'rating' in c).toBe(false);
+    expect(cleanPost({ id: '1', durationSec: 'long', height: -1 })).not.toHaveProperty('durationSec');
+  });
+
+  it('UI helpers: sections, counts, summary, badges', () => {
+    const sec = sectionsFor({ sorts: ['relevance', 'newest'], quality: true }, { length: true, height: false }, false);
+    expect(sec).toMatchObject({ sorts: ['newest'], length: true, quality: true, within: false });
+    expect(fitTo({ sort: 'relevance', within: 'day', minHeight: 720, minMinutes: 5 }, sec)).toEqual({ minHeight: 720, minMinutes: 5 });
+    expect(activeCount({ sort: 'newest', minMinutes: 20, maxMinutes: 40, type: 'all' })).toBe(2);
+    expect(summary({ type: 'video', minHeight: 1080, minMinutes: 20, maxMinutes: 40, sort: 'newest' })).toBe('Videos · Full HD · 20–40 min · Newest');
+    expect(formatDuration(754)).toBe('12:34');
+    expect(formatDuration(3723)).toBe('1:02:03');
+    expect(qualityLabel(2160)).toBe('4K');
+    expect(qualityLabel(1080)).toBe('1080p');
+    expect(qualityLabel(480)).toBeNull();
+  });
+});
+
+describe('genre merging', () => {
+  it('ignores filler words, plurals, "&" and word order', () => {
+    expect(genreKey('Asian Videos')).toBe(genreKey('asian'));
+    expect(genreKey('Cosplay-Porn')).toBe(genreKey('Cosplays'));
+    expect(genreKey('Stories & Tales')).toBe(genreKey('tale story'));
+    expect(genreKey('Big Glass')).toBe(genreKey('glass big'));
+    expect(genreKey('Videos')).toBe('video'); // a name that is only filler keeps its words
+    expect(genreKey('Bus')).toBe('bus');
+  });
+
+  it('follows the user\'s merges without looping', () => {
+    expect(mergedKey('a', { a: 'b', b: 'c' })).toBe('c');
+    expect(mergedKey('a', { a: 'b', b: 'a' })).toBe('b');
+    expect(mergedKey('z', { a: 'b' })).toBe('z');
+  });
+
+  it('makes slugs and shouting readable', () => {
+    expect(tidyGenreName('big-tits')).toBe('Big Tits');
+    expect(tidyGenreName('HD VIDEOS')).toBe('HD Videos');
+    expect(tidyGenreName('pov')).toBe('POV');
+    expect(tidyGenreName('McKenzie Style')).toBe('McKenzie Style');
+  });
+});
+
 describe('player helpers', () => {
   it('formats times', () => {
     expect(clock(0)).toBe('0:00');
@@ -258,7 +340,8 @@ describe('Galleries inside the personal core', () => {
     tmp = mkdtempSync(path.join(tmpdir(), 'tn-media-'));
     writeFileSync(path.join(tmp, 'test-media.js'), ADAPTER);
     writeFileSync(path.join(tmp, 'not-a-source.js'), 'module.exports = { format: "nope" };');
-    const posts = (n: number, video: boolean) => JSON.stringify(Array.from({ length: n }, (_, i) => ({ id: i + 1, title: `Post ${i + 1}`, cover: `https://media.test/c/${i + 1}.webp`, video })));
+    const posts = (n: number, video: boolean) =>
+      JSON.stringify(Array.from({ length: n }, (_, i) => ({ id: i + 1, title: `Post ${i + 1}`, cover: `https://media.test/c/${i + 1}.webp`, video, ...(video ? { dur: (i + 1) * 300, h: i === 2 ? 2160 : 720 } : {}) })));
     core = startCoreInVm({
       wwwDir: www,
       picks: [path.join(tmp, 'not-a-source.js'), path.join(tmp, 'test-media.js')],
@@ -364,6 +447,39 @@ describe('Galleries inside the personal core', () => {
     expect(synced.filter((f) => f.endsWith('state.json'))).toEqual([]);
   });
 
+  it('applies filters on top of the adapter and reports video facts', async () => {
+    type Page = { items: { id: string; durationSec?: number; height?: number }[] };
+    const all = await core.call<Page>('media.latest', { sourceId: 'test-media', page: 1, filter: 'all' });
+    expect(all.items.map((x) => [x.durationSec, x.height])).toEqual([
+      [300, 720],
+      [600, 720],
+      [900, 2160],
+    ]);
+    const long = await core.call<Page>('media.latest', { sourceId: 'test-media', page: 1, filter: 'all', filters: { minMinutes: 10 } });
+    expect(long.items.map((x) => x.id)).toEqual(['2', '3']);
+    const uhd = await core.call<Page>('media.search', { sourceId: 'test-media', query: 'x', page: 1, filters: { minHeight: 2160, sort: 'longest' } });
+    expect(uhd.items.map((x) => x.id)).toEqual(['3']);
+    const group = await core.call<Page>('media.groupPosts', { sourceId: 'test-media', group: { kind: 'person', id: 'p1', name: 'Ann' }, page: 1, filter: 'all', filters: { maxMinutes: 5 } });
+    expect(group.items.map((x) => x.id)).toEqual(['1']);
+  });
+
+  it('asks for Sign In before a source that needs an account is used', async () => {
+    const code = `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) { return {
+      id: 'acct-media', name: 'Account Media', site: 'https://acct.test', version: '1.0.0',
+      signIn: { url: 'https://acct.test/login', cookie: 'auth_token' }, filters: { sorts: ['newest', 'bogus'], type: true },
+      async latest() { return { items: [{ id: '1', title: ctx.cookie('https://acct.test', 'ct0') + ctx.crypto.sha256Hex('abc').slice(0, 8), hasVideo: true }], hasNext: false }; },
+      async search() { return { items: [], hasNext: false }; }, async groups() { return { items: [], hasNext: false }; },
+      async groupPosts() { return { items: [], hasNext: false }; }, async post() { throw new Error('x'); }, async resolveVideo() { throw new Error('x'); },
+    }; } };`;
+    const info = await core.call<{ signIn?: unknown; filters?: unknown }>('media.add', { code });
+    expect(info).toMatchObject({ signIn: { url: 'https://acct.test/login', cookie: 'auth_token' }, filters: { sorts: ['newest'], type: true } });
+    const list = await core.call<{ id: string; signedIn?: boolean }[]>('media.sources');
+    expect(list.find((s) => s.id === 'acct-media')?.signedIn).toBe(false);
+    const res = await core.callRaw('media.latest', { sourceId: 'acct-media', page: 1, filter: 'all' });
+    expect(res.error).toMatchObject({ code: 'PLUGIN', reason: 'needs-account' });
+    await core.call('media.remove', { sourceId: 'acct-media' });
+  });
+
   it('validates arguments and removes a source with its state', async () => {
     const bad = await core.callRaw('media.groupPosts', { sourceId: 'test-media', group: { kind: 'planet', id: 'x' } });
     expect(bad.error?.code).toBe('INVALID_ARGS');
@@ -376,6 +492,31 @@ describe('Galleries inside the personal core', () => {
     expect(await core.call('media.sources')).toEqual([]);
     expect(await core.call('media.follows')).toEqual([]);
     expect(await core.call('media.history')).toEqual([]);
+  });
+});
+
+describe('gallery sources baked into the app file', () => {
+  let core: CoreHarness;
+  let www: string;
+  beforeAll(async () => {
+    www = path.join(root, '.cache', 'test-www-personal-bundled');
+    await buildAll({ flavor: 'personal', ads: false, dev: false, outDir: www });
+    const dir = path.join(www, 'core', 'media-sources');
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'index.json'), JSON.stringify(['test-media.js', '../escape.js', 'broken.js']));
+    writeFileSync(path.join(dir, 'test-media.js'), ADAPTER);
+    writeFileSync(path.join(dir, 'broken.js'), 'module.exports = 1;');
+    core = startCoreInVm({ wwwDir: www, router: () => undefined });
+  });
+  afterAll(() => core?.dispose());
+
+  it('installs them on first use without asking, once per app file', async () => {
+    const list = await core.call<{ id: string }[]>('media.sources');
+    expect(list.map((s) => s.id)).toEqual(['test-media']);
+    expect(await core.call('media.remove', { sourceId: 'test-media' })).toEqual({ removed: true });
+    // Same app file: a source removed by hand stays removed.
+    expect(await core.call('media.sources')).toEqual([]);
   });
 });
 

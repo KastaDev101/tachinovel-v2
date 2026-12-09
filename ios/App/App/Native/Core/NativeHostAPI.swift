@@ -18,6 +18,7 @@ import ImageIO
 @preconcurrency import JavaScriptCore
 import os // Logger interpolation (`privacy:`) used through host.log
 import UIKit
+import WebKit
 import UniformTypeIdentifiers
 
 typealias JSVal = JavaScriptCore.JSValue
@@ -102,6 +103,31 @@ final class NativeHostAPI {
             }
         }
         set(obj, "browserFetch", fn(browserFetch))
+
+        // Browse › Galleries sources Kasta signed in to (in the visible site sheet): read one of that site's cookies
+        // (e.g. a CSRF token the site wants echoed in a header), or sign out by clearing the site's cookies.
+        let cookie: @convention(block) (String, String) -> String = { urlString, name in
+            guard let url = URL(string: urlString), url.scheme == "https" else { return "" }
+            return HTTPCookieStorage.shared.cookies(for: url)?.first(where: { $0.name == name })?.value ?? ""
+        }
+        set(obj, "cookie", fn(cookie))
+        let clearCookies: @convention(block) (String, JSVal) -> Void = { [self] host, cb in
+            let jar = HTTPCookieStorage.shared
+            for c in jar.cookies ?? [] where cookieDomainMatches(host: host, domain: c.domain) { jar.deleteCookie(c) }
+            DispatchQueue.main.async {
+                let store = WKWebsiteDataStore.default().httpCookieStore
+                store.getAllCookies { all in
+                    let mine = all.filter { cookieDomainMatches(host: host, domain: $0.domain) }
+                    let group = DispatchGroup()
+                    for c in mine {
+                        group.enter()
+                        store.delete(c) { group.leave() }
+                    }
+                    group.notify(queue: .main) { self.reply(cb, error: nil, result: mine.count) }
+                }
+            }
+        }
+        set(obj, "clearCookies", fn(clearCookies))
 
         // Core log lines can name sources, novels and URLs. In the system log they are readable only in
         // Debug builds (the CI smoke test reads them); Release builds keep them <private>. The app's own
@@ -283,6 +309,10 @@ final class NativeHostAPI {
     /// core/ of the web bundle this launch runs (the app's, or a web update: WebBundle.swift).
     private static func bundled(_ rel: String) -> URL? {
         guard !rel.contains(".."), !rel.hasPrefix("/") else { return nil }
+        // Gallery sources packed into the app file on the PC: always the shipped copy (a web update doesn't carry them).
+        if rel.hasPrefix("media-sources/") {
+            return WebBundle.embeddedRoot.appendingPathComponent(rel)
+        }
         return WebBundle.current.root.appendingPathComponent("core", isDirectory: true).appendingPathComponent(rel)
     }
 

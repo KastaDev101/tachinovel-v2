@@ -35,6 +35,10 @@ export interface MediaHostDeps {
   loadHtml(html: string): MediaDocument;
   wrapHtml(el: unknown): MediaSelection;
   aesCbcDecrypt(key: Uint8Array, iv: Uint8Array, data: Uint8Array): Uint8Array;
+  /** SHA-256 hex of UTF-8 text (missing: adapters get an error when they call it). */
+  sha256Hex?(text: string): string;
+  /** A cookie of an https URL's site ('' when none or unavailable). */
+  cookie?(url: string, name: string): string;
   log(level: LogLevel, message: string): void;
   /** Requests in flight per adapter (default 4). */
   maxConcurrent?: number;
@@ -209,7 +213,20 @@ export function createMediaContext(deps: MediaHostDeps, label: string): MediaCon
       },
     },
     html: { load: (html) => deps.loadHtml(html), wrap: (el) => deps.wrapHtml(el) },
-    crypto: { base64ToBytes, utf8Encode, utf8Decode, aesCbcDecrypt: (k, iv, d) => deps.aesCbcDecrypt(k, iv, d) },
+    crypto: {
+      base64ToBytes,
+      utf8Encode,
+      utf8Decode,
+      aesCbcDecrypt: (k, iv, d) => deps.aesCbcDecrypt(k, iv, d),
+      sha256Hex: (text) => {
+        if (!deps.sha256Hex) throw new MediaAdapterError(`${label}: SHA-256 is not available in this app version`);
+        return deps.sha256Hex(String(text));
+      },
+    },
+    cookie: (url, name) => {
+      if (typeof url !== 'string' || !/^https:\/\//i.test(url) || typeof name !== 'string' || !name) return '';
+      return deps.cookie ? String(deps.cookie(url, name) ?? '') : '';
+    },
     log: (message) => deps.log('info', `[${label}] ${String(message)}`),
   };
 }

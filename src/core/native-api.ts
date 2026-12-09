@@ -134,6 +134,10 @@ export interface NativeHost {
    * inside a page on the URL's origin with credentials included. Callback: JSON NativeHttpResponse.
    */
   browserFetch(requestJson: string, cb: NativeCallback<string>): void;
+  /** A cookie of an https URL's site from the shared jar ('' if none). Missing in builds before Galleries sign-in. */
+  cookie?(url: string, name: string): string;
+  /** Delete every cookie of a host (shared jar + web views); callback: how many web cookies went. */
+  clearCookies?(host: string, cb: NativeCallback<number>): void;
   readonly timers: {
     set(ms: number, cb: () => void): number;
     clear(id: number): void;

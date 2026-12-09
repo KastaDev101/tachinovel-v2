@@ -60,7 +60,8 @@ const BUDGETS_KB: Record<string, number> = {
   // screen, stubbed in tools/v1.ts): personal 820.3 → 784.4 KB, store 812.4 → 782.9 KB. The budget stays for the audio
   // download screens next.
   // 825 → 850 (2026-12-09): Browse › Galleries (media/media-ui.ts: grids, preview, player, photo viewer, ~25 KB).
-  'index.html': 850,
+  // 850 → 880 (2026-12-09): Galleries filters sheet, universal search, genre merge/split, Sign In (~11 KB).
+  'index.html': 880,
   'core/core.js': 900,
   'core/lib/declarative-host.js': 700,
   'core/lib/plugin-host.js': 1200,

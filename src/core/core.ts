@@ -26,7 +26,7 @@ import { htmlEmphasis, narrationScript, type NarrationParagraph } from './narrat
 import { createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { type CheckResult, Ota } from './ota/ota.ts';
-import type { GroupKind, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
+import type { GroupKind, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
 import { type FollowEntry, type GenreEntry, type HistoryEntry, type MediaHostLib, MediaService, type MediaSourceInfo } from './media/service.ts';
 
 /** v2-only methods (not in v1's BridgeMethods). Same envelope format. */
@@ -82,10 +82,14 @@ export interface V2Methods {
   /** Add a media source from Files (or `code`); null when cancelled. */
   'media.add': { args: { code?: string } | undefined; result: MediaSourceInfo | null };
   'media.remove': { args: { sourceId: string }; result: { removed: boolean } };
-  'media.latest': { args: { sourceId: string; page?: number; filter?: PostFilter }; result: MediaPage<MediaPost> };
-  'media.search': { args: { sourceId: string; query: string; page?: number }; result: MediaPage<MediaPost> };
+  'media.latest': { args: { sourceId: string; page?: number; filter?: PostFilter; filters?: MediaFilters }; result: MediaPage<MediaPost> };
+  'media.search': { args: { sourceId: string; query: string; page?: number; filters?: MediaFilters }; result: MediaPage<MediaPost> };
   'media.groups': { args: { sourceId: string; kind: GroupKind; page?: number; query?: string }; result: MediaPage<MediaGroupRef & { count?: number; cover?: string }> };
-  'media.groupPosts': { args: { sourceId: string; group: MediaGroupRef; page?: number; filter?: PostFilter }; result: MediaPage<MediaPost> };
+  'media.groupPosts': { args: { sourceId: string; group: MediaGroupRef; page?: number; filter?: PostFilter; filters?: MediaFilters }; result: MediaPage<MediaPost> };
+  'media.signIn': { args: { sourceId: string }; result: { signedIn: boolean } };
+  'media.genreMerge': { args: { from: string; into: string | null }; result: { ok: true } };
+  'media.genreMerged': { args: { key: string }; result: string[] };
+  'media.signOut': { args: { sourceId: string }; result: void };
   'media.groupCover': { args: { sourceId: string; group: MediaGroupRef }; result: { cover: string | null } };
   /** A post's photos and videos (also records it in history); `position` = saved video resume point. */
   'media.post': { args: { sourceId: string; postId: string; peek?: boolean }; result: MediaPostDetail & { position?: number; duration?: number; following: string[] } };
@@ -216,6 +220,10 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     confirm: async (title, message, action) => (await platform.native.alert({ title, message, actions: [{ title: action }], cancel: 'Cancel' })) === 0,
     log: (level, message) => platform.log(level, message),
     now: () => platform.now(),
+    sha256Hex: (t) => host.crypto.sha256Hex(t),
+    cookie: (u, n) => platform.cookie(u, n),
+    // Personal app files packed on Kasta's PC carry his gallery sources (public/media-sources/, never in this repo).
+    readBundled: (rel) => host.bundle.read(`media-sources/${rel}`),
   });
   const personal = (): void => {
     if (__FLAVOR__ !== 'personal') throw Object.assign(new Error('Galleries are not part of this build'), { code: 'UNKNOWN_METHOD' });
@@ -361,10 +369,23 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.sources': () => (personal(), media.sources()),
     'media.add': (args) => (personal(), media.add(args)),
     'media.remove': (args) => media.remove(sid(args)),
-    'media.latest': (args) => media.latest(sid(args), args.page, args.filter),
-    'media.search': (args) => media.search(sid(args), text(args.query, 'query'), args.page),
+    'media.latest': (args) => media.latest(sid(args), args.page, args.filter, args.filters),
+    'media.search': (args) => media.search(sid(args), text(args.query, 'query'), args.page, args.filters),
     'media.groups': (args) => media.groups(sid(args), args.kind, args.page, args.query),
-    'media.groupPosts': (args) => media.groupPosts(sid(args), args.group, args.page, args.filter),
+    'media.groupPosts': (args) => media.groupPosts(sid(args), args.group, args.page, args.filter, args.filters),
+    // The user signs in themself in the visible site sheet; the app only checks the session cookie afterwards.
+    'media.signIn': async (args) => {
+      const s = await media.signInOf(sid(args));
+      if (!s) throw Object.assign(new Error('This source needs no account'), { code: 'INVALID_ARGS' });
+      await platform.solveChallenge(s.url);
+      return { signedIn: media.isSignedIn(s) };
+    },
+    'media.signOut': async (args) => {
+      const s = await media.signInOf(sid(args));
+      if (!s) return;
+      const host = /^https?:\/\/([^/:?#]+)/i.exec(s.site)?.[1];
+      if (host) await platform.clearCookies(host.replace(/^www\./, ''));
+    },
     'media.groupCover': (args) => media.groupCover(sid(args), args.group),
     'media.post': (args) => media.post(sid(args), text(args.postId, 'postId'), args.peek === true),
     'media.video': (args) => media.video(sid(args), text(args.ref, 'ref')),
@@ -373,6 +394,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.history.clear': (args) => (personal(), media.clearHistory(typeof args?.sourceId === 'string' ? args.sourceId : undefined, typeof args?.postId === 'string' ? args.postId : undefined)),
     'media.follows': () => (personal(), media.follows()),
     'media.genres': (args) => (personal(), media.genres(args?.refresh === true)),
+    'media.genreMerge': (args) => (personal(), media.genreMerge(args?.from, args?.into ?? null)),
+    'media.genreMerged': (args) => (personal(), media.genreMergedInto(args?.key)),
     'media.image': (args) => media.image(sid(args), args.url),
     // The bot check a gallery request just hit (else the source's site), in the visible check screen.
     'media.verify': async (args) => {
