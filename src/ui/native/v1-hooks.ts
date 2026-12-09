@@ -18,6 +18,7 @@ import { DEVELOPER_CHANGED, isDeveloper, noteDeveloper, setDeveloper } from './d
 import { openDeveloperScreen } from './developer-ui.ts';
 import { addCrashReportsRow } from './diagnostics-overlay.ts';
 import { addAudioCard } from './audio-ui.tsx';
+import { addGalleriesBlock, MEDIA_SOURCES_CHANGED } from '../media/media-ui.ts';
 import { Narration } from './narration.ts';
 import { openListenPlayer } from './narration-overlay.ts';
 import { openVoiceSpeedTest } from './voice-speed.ts';
@@ -171,6 +172,7 @@ export function installV1Hooks(): void {
       addAboutDeveloperSwitch();
       addDiagnosticsRow();
       addAudioCard();
+      if (__FLAVOR__ === 'personal') addGalleriesBlock();
     } catch (err) {
       console.warn('v1 hooks', err);
     }
@@ -190,6 +192,7 @@ export function installV1Hooks(): void {
       .catch(() => undefined);
   window.addEventListener(VOICE_SETTINGS_CHANGED, refresh);
   window.addEventListener(DEVELOPER_CHANGED, schedule);
+  window.addEventListener(MEDIA_SOURCES_CHANGED, schedule);
   refresh();
   schedule();
 }

@@ -1,0 +1,294 @@
+/**
+ * Browse › Galleries: the media adapter host (sandbox, helpers, crypto), the core service's input cleaning, the player's
+ * pure helpers, and the whole path inside the personal core (vm + native mock) against a synthetic site.
+ */
+import { createCipheriv, randomBytes } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { cbc } from '@noble/ciphers/aes.js';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { MEDIA_FORMAT } from '../src/core/media/contract.ts';
+import { adapterProblems, base64ToBytes, createMediaAdapter, evaluateMediaModule, limiter, MediaAdapterError, utf8Decode, utf8Encode } from '../src/core/media/host.ts';
+import { cleanDetail, cleanPost, cleanStream } from '../src/core/media/service.ts';
+import { clock, peekStart, resumeAt } from '../src/ui/media/media-time.ts';
+import { buildAll } from '../tools/build.ts';
+import { type CoreHarness, type Route, startCoreInVm } from './helpers/native-mock.ts';
+
+const root = path.resolve(import.meta.dirname, '..');
+const KEY = 'k3y-for-tests-0123456789abcdefgh'; // 32 bytes → AES-256
+const STREAM = 'https://cdn.media.test/v/abc/index.m3u8?t=1';
+
+function encrypt(text: string): string {
+  const iv = randomBytes(16);
+  const c = createCipheriv('aes-256-cbc', Buffer.from(KEY, 'utf8'), iv);
+  return Buffer.concat([iv, c.update(text, 'utf8'), c.final()]).toString('base64');
+}
+
+/** A synthetic adapter exercising every context helper (JSON, HTML parsing, AES). */
+const ADAPTER = `
+module.exports = {
+  format: '${MEDIA_FORMAT}',
+  create(ctx) {
+    const api = 'https://media.test/api';
+    const post = (p) => ({ id: String(p.id), title: p.title, cover: p.cover, hasVideo: !!p.video, groups: [{ kind: 'person', id: 'p1', name: 'Ann' }] });
+    return {
+      id: 'test-media', name: 'Test Media', site: 'https://media.test', version: '1.2.0', icon: 'https://media.test/i.png',
+      groupLabels: { person: 'Creators' },
+      async latest(page, filter) {
+        const { data, headers } = await ctx.http.json(api + '/posts?page=' + page + '&f=' + filter);
+        return { items: data.map(post), hasNext: page < Number(headers['x-pages']), total: Number(headers['x-total']) };
+      },
+      async search(q, page) { const { data } = await ctx.http.json(api + '/posts?q=' + encodeURIComponent(q)); return { items: data.map(post), hasNext: false }; },
+      async groups(kind, page, q) {
+        return { items: [{ kind, id: 'p1', name: 'Ann', count: 3 }, { kind, id: 'p2', name: 'Bea' }].filter((g) => !q || g.name.includes(q)), hasNext: false };
+      },
+      async groupPosts(group, page, filter) { const { data } = await ctx.http.json(api + '/posts?group=' + group.id + '&f=' + filter); return { items: data.map(post), hasNext: false }; },
+      async post(id) {
+        const r = await ctx.http.get(api + '/post/' + id);
+        const $ = ctx.html.load(r.text);
+        const photos = [];
+        $('img').each((_, el) => photos.push({ url: ctx.html.wrap(el).attr('src'), width: 600, height: 900 }));
+        const videos = [];
+        $('iframe').each((_, el) => videos.push({ ref: ctx.html.wrap(el).attr('src') }));
+        return { id, title: $('h1').text(), hasVideo: videos.length > 0, photos, videos, groups: [{ kind: 'person', id: 'p1', name: 'Ann' }], url: 'https://media.test/p/' + id };
+      },
+      async resolveVideo(ref) {
+        const page = await ctx.http.get(ref, { headers: { Referer: 'https://media.test/' } });
+        if (page.status !== 200) throw new Error('blocked ' + page.status);
+        const raw = ctx.crypto.base64ToBytes(/data-v="([^"]+)"/.exec(page.text)[1]);
+        const url = ctx.crypto.utf8Decode(ctx.crypto.aesCbcDecrypt(ctx.crypto.utf8Encode('${KEY}'), raw.subarray(0, 16), raw.subarray(16)));
+        return { url, type: 'hls' };
+      },
+    };
+  },
+};`;
+
+describe('media host helpers', () => {
+  it('decodes base64 and base64url like Buffer', () => {
+    for (let n = 0; n < 40; n++) {
+      const b = randomBytes(n);
+      expect(Buffer.from(base64ToBytes(b.toString('base64')))).toEqual(b);
+      expect(Buffer.from(base64ToBytes(b.toString('base64url')))).toEqual(b);
+    }
+    expect(() => base64ToBytes('ab$d')).toThrow();
+  });
+
+  it('encodes and decodes UTF-8 like Buffer (incl. astral and broken bytes)', () => {
+    for (const s of ['', 'abc', 'café', '咬一口', 'emoji 😀 ok', '\u0000x']) {
+      expect(Buffer.from(utf8Encode(s))).toEqual(Buffer.from(s, 'utf8'));
+      expect(utf8Decode(Buffer.from(s, 'utf8'))).toBe(s);
+    }
+    expect(utf8Decode(Uint8Array.from([0x61, 0xc3]))).toBe('a�');
+  });
+
+  it('AES-CBC from the bundle (@noble/ciphers) matches node:crypto, PKCS#7 padding stripped', () => {
+    const text = STREAM;
+    const raw = Buffer.from(encrypt(text), 'base64');
+    const out = cbc(Buffer.from(KEY, 'utf8'), raw.subarray(0, 16)).decrypt(raw.subarray(16));
+    expect(Buffer.from(out).toString('utf8')).toBe(text);
+  });
+
+  it('limits concurrent tasks and keeps their order', async () => {
+    const run = limiter(2);
+    let active = 0;
+    let peak = 0;
+    const order: number[] = [];
+    await Promise.all(
+      [1, 2, 3, 4, 5].map((i) =>
+        run(async () => {
+          active++;
+          peak = Math.max(peak, active);
+          await new Promise((r) => setTimeout(r, 5));
+          order.push(i);
+          active--;
+        }),
+      ),
+    );
+    expect(peak).toBe(2);
+    expect(order).toEqual([1, 2, 3, 4, 5]);
+  });
+});
+
+describe('media adapter sandbox', () => {
+  const deps = {
+    get: () => Promise.resolve({ status: 200, url: '', text: '', headers: {} }),
+    loadHtml: () => {
+      throw new Error('unused');
+    },
+    wrapHtml: () => {
+      throw new Error('unused');
+    },
+    aesCbcDecrypt: () => new Uint8Array(),
+    log: () => undefined,
+  };
+
+  it('blocks native and Scriptable globals and require', () => {
+    const out = evaluateMediaModule('module.exports = [typeof __native, typeof require, typeof FileManager, typeof URL, typeof console.log];', 't', () => undefined);
+    expect(out).toEqual(['undefined', 'undefined', 'undefined', 'function', 'function']);
+  });
+
+  it('rejects files that are not media sources, with a readable reason', () => {
+    expect(() => createMediaAdapter('', deps)).toThrow(/empty/);
+    expect(() => createMediaAdapter('module.exports = {', deps)).toThrow(/not valid JavaScript/);
+    expect(() => createMediaAdapter('throw new Error("x")', deps)).toThrow(/threw while loading/);
+    expect(() => createMediaAdapter('module.exports = { format: "lnreader" }', deps)).toThrow(/not a TachiNovel media source/);
+    expect(() => createMediaAdapter(`module.exports = { format: '${MEDIA_FORMAT}', create() { return { id: 'Bad Id' }; } }`, deps)).toThrow(MediaAdapterError);
+  });
+
+  it('lists every missing piece of an adapter', () => {
+    const p = adapterProblems({ id: 'ok', name: 'n', site: 'ftp://x', version: '1' });
+    expect(p).toContain('site must be an http(s) origin');
+    expect(p).toContain('missing resolveVideo()');
+    expect(adapterProblems(null)).toEqual(['create() did not return an object']);
+  });
+
+  it('refuses non-http fetches from an adapter', async () => {
+    const a = createMediaAdapter(
+      `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) { return { id: 'x', name: 'x', site: 'https://x.test', version: '1', latest: () => ctx.http.get('file:///etc/passwd'), search(){}, groups(){}, groupPosts(){}, post(){}, resolveVideo(){} }; } }`,
+      deps,
+    );
+    await expect(a.latest(1, 'all')).rejects.toThrow(/only http/);
+  });
+});
+
+describe('media output cleaning', () => {
+  it('keeps only http(s) URLs and well-formed fields', () => {
+    expect(cleanPost({ id: '1', title: 'T', cover: 'javascript:alert(1)', hasVideo: 'yes', groups: [{ kind: 'x', id: 'a' }, { kind: 'person', id: 'p', name: 'P' }] })).toEqual({
+      id: '1',
+      title: 'T',
+      hasVideo: false,
+      groups: [{ kind: 'person', id: 'p', name: 'P' }],
+    });
+    expect(cleanPost({ title: 'no id' })).toBeNull();
+    const d = cleanDetail({ id: '2', title: 'D', photos: [{ url: 'https://a/1.webp', width: 10 }, { url: 'data:x' }], videos: [{ ref: 'r1', poster: 'http://p' }, {}], groups: [] });
+    expect(d.photos).toEqual([{ url: 'https://a/1.webp', width: 10 }]);
+    expect(d.videos).toEqual([{ ref: 'r1', poster: 'http://p' }]);
+    expect(d.photoCount).toBe(1);
+    expect(d.hasVideo).toBe(true);
+    expect(cleanStream({ url: 'https://x/a.mp4' })).toEqual({ url: 'https://x/a.mp4', type: 'mp4' });
+    expect(() => cleanStream({ url: 'blob:x' })).toThrow(/no playable video/);
+  });
+});
+
+describe('player helpers', () => {
+  it('formats times', () => {
+    expect(clock(0)).toBe('0:00');
+    expect(clock(65)).toBe('1:05');
+    expect(clock(3723)).toBe('1:02:03');
+  });
+  it('resumes unless finished or barely started', () => {
+    expect(resumeAt(undefined, 100)).toBe(0);
+    expect(resumeAt(3, 100)).toBe(0);
+    expect(resumeAt(40, 100)).toBe(40);
+    expect(resumeAt(90, 100)).toBe(0);
+    expect(resumeAt(600, undefined)).toBe(600);
+  });
+  it('previews from a quarter in, never in the last 10 s', () => {
+    expect(peekStart(400)).toBe(100);
+    expect(peekStart(12)).toBe(2);
+    expect(peekStart(Number.NaN)).toBe(0);
+  });
+});
+
+describe('Galleries inside the personal core', () => {
+  let core: CoreHarness;
+  let tmp: string;
+  let www: string;
+  const encrypted = encrypt(STREAM);
+
+  beforeAll(async () => {
+    www = path.join(root, '.cache', 'test-www-personal-media');
+    await buildAll({ flavor: 'personal', ads: false, dev: false, outDir: www });
+    tmp = mkdtempSync(path.join(tmpdir(), 'tn-media-'));
+    writeFileSync(path.join(tmp, 'test-media.js'), ADAPTER);
+    writeFileSync(path.join(tmp, 'not-a-source.js'), 'module.exports = { format: "nope" };');
+    const posts = (n: number, video: boolean) => JSON.stringify(Array.from({ length: n }, (_, i) => ({ id: i + 1, title: `Post ${i + 1}`, cover: `https://media.test/c/${i + 1}.webp`, video })));
+    core = startCoreInVm({
+      wwwDir: www,
+      picks: [path.join(tmp, 'not-a-source.js'), path.join(tmp, 'test-media.js')],
+      router: (req): Route | undefined => {
+        const u = new URL(req.url);
+        if (u.host === 'media.test' && u.pathname === '/api/posts') {
+          return { body: posts(3, u.searchParams.get('f') !== 'photo'), headers: { 'content-type': 'application/json', 'x-pages': '2', 'x-total': '6' } };
+        }
+        if (u.host === 'media.test' && u.pathname.startsWith('/api/post/')) {
+          return { body: '<h1>Set &amp; Video</h1><p><img src="https://media.test/u/1.webp"><img src="https://media.test/u/2.webp"></p><iframe src="https://player.test/embed/xyz"></iframe>', headers: { 'content-type': 'text/html' } };
+        }
+        if (u.host === 'player.test') {
+          const ref = (req.headers ?? {})['Referer'] ?? (req.headers ?? {})['referer'];
+          return ref ? { body: `<div data-v="${encrypted}"></div>`, headers: { 'content-type': 'text/html' } } : { status: 404, body: '' };
+        }
+        return undefined;
+      },
+    });
+  });
+
+  afterAll(() => {
+    core?.dispose();
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('allows https video in the personal CSP', () => {
+    const html = readFileSync(path.join(www, 'index.html'), 'utf8');
+    expect(html).toContain('media-src https: blob:');
+    expect(html).not.toContain("media-src 'none'");
+  });
+
+  it('refuses a file that is not a media source, then adds one from Files', async () => {
+    const bad = await core.callRaw('media.add');
+    expect(bad.ok).toBe(false);
+    expect(bad.error?.message).toMatch(/not a TachiNovel media source/);
+    const info = await core.call<{ id: string; name: string; groupLabels: Record<string, string> }>('media.add');
+    expect(info).toMatchObject({ id: 'test-media', name: 'Test Media', groupLabels: { person: 'Creators', series: 'Series' } });
+    expect(await core.call<{ id: string }[]>('media.sources')).toHaveLength(1);
+  });
+
+  it('lists, searches and pages posts and groups', async () => {
+    const latest = await core.call<{ items: { id: string; cover?: string; hasVideo: boolean }[]; hasNext: boolean; total: number }>('media.latest', { sourceId: 'test-media', page: 1, filter: 'all' });
+    expect(latest.items).toHaveLength(3);
+    expect(latest).toMatchObject({ hasNext: true, total: 6 });
+    expect(latest.items[0]).toMatchObject({ id: '1', cover: 'https://media.test/c/1.webp', hasVideo: true });
+    const photos = await core.call<{ items: { hasVideo: boolean }[] }>('media.latest', { sourceId: 'test-media', page: 1, filter: 'photo' });
+    expect(photos.items.every((p) => !p.hasVideo)).toBe(true);
+    const groups = await core.call<{ items: { name: string }[] }>('media.groups', { sourceId: 'test-media', kind: 'person', page: 1, query: 'Be' });
+    expect(groups.items.map((g) => g.name)).toEqual(['Bea']);
+    const cover = await core.call<{ cover: string | null }>('media.groupCover', { sourceId: 'test-media', group: { kind: 'person', id: 'p2', name: 'Bea' } });
+    expect(cover.cover).toBe('https://media.test/c/1.webp');
+    expect((await core.call<{ items: unknown[] }>('media.search', { sourceId: 'test-media', query: 'x' })).items).toHaveLength(3);
+  });
+
+  it('opens a post (photos + video) and plays its stream through the AES helper', async () => {
+    const post = await core.call<{ title: string; photos: { url: string }[]; videos: { ref: string }[]; following: string[] }>('media.post', { sourceId: 'test-media', postId: '7' });
+    expect(post.title).toBe('Set & Video');
+    expect(post.photos.map((p) => p.url)).toEqual(['https://media.test/u/1.webp', 'https://media.test/u/2.webp']);
+    const stream = await core.call<{ url: string; type: string }>('media.video', { sourceId: 'test-media', ref: post.videos[0]?.ref });
+    expect(stream).toEqual({ url: STREAM, type: 'hls' });
+    const embedReq = core.requests.find((r) => r.url.startsWith('https://player.test/'));
+    expect(Object.entries(embedReq?.headers ?? {}).some(([k, v]) => k.toLowerCase() === 'referer' && v === 'https://media.test/')).toBe(true);
+  });
+
+  it('remembers history, video position and follows; a peek leaves no history', async () => {
+    await core.call('media.post', { sourceId: 'test-media', postId: '8', peek: true });
+    await core.call('media.progress', { sourceId: 'test-media', postId: '7', position: 61.4, duration: 300 });
+    const hist = await core.call<{ post: { id: string }; position?: number; duration?: number }[]>('media.history');
+    expect(hist.map((h) => h.post.id)).toEqual(['7']);
+    expect(hist[0]).toMatchObject({ position: 61, duration: 300 });
+    const again = await core.call<{ position?: number }>('media.post', { sourceId: 'test-media', postId: '7' });
+    expect(again.position).toBe(61);
+    await core.call('media.follow', { sourceId: 'test-media', group: { kind: 'person', id: 'p1', name: 'Ann' }, on: true });
+    expect((await core.call<{ group: { id: string } }[]>('media.follows')).map((f) => f.group.id)).toEqual(['p1']);
+    expect((await core.call<{ following: string[] }>('media.post', { sourceId: 'test-media', postId: '7' })).following).toEqual(['p1']);
+  });
+
+  it('validates arguments and removes a source with its state', async () => {
+    const bad = await core.callRaw('media.groupPosts', { sourceId: 'test-media', group: { kind: 'planet', id: 'x' } });
+    expect(bad.error?.code).toBe('INVALID_ARGS');
+    const missing = await core.callRaw('media.latest', { sourceId: 'nope' });
+    expect(missing.error?.code).toBe('NOT_FOUND');
+    expect(await core.call('media.remove', { sourceId: 'test-media' })).toEqual({ removed: true });
+    expect(await core.call('media.sources')).toEqual([]);
+    expect(await core.call('media.follows')).toEqual([]);
+    expect(await core.call('media.history')).toEqual([]);
+  });
+});

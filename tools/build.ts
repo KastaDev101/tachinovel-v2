@@ -5,6 +5,7 @@
  *   www/core/core.js                   core entry for the native JSContext (IIFE, no imports)
  *   www/core/lib/declarative-host.js   lazy: declarative source engine (both flavors)
  *   www/core/lib/plugin-host.js        lazy: v1 LNReader JS plugin host (personal flavor ONLY)
+ *   www/core/lib/media-host.js         lazy: Browse › Galleries media adapter host (personal flavor ONLY)
  *   www/core/app/plugins/*.js          built-in plugins (personal flavor ONLY) + app/manifest.json
  *   www/build-info.json
  *
@@ -58,10 +59,12 @@ const BUDGETS_KB: Record<string, number> = {
   // Removals (2026-10-16: Nano/NeuTTS, .tnvoice import, the Kokoro Voice Lab, the PC narrator and v1's Listen in the Car
   // screen, stubbed in tools/v1.ts): personal 820.3 → 784.4 KB, store 812.4 → 782.9 KB. The budget stays for the audio
   // download screens next.
-  'index.html': 825,
+  // 825 → 850 (2026-12-09): Browse › Galleries (media/media-ui.ts: grids, preview, player, photo viewer, ~25 KB).
+  'index.html': 850,
   'core/core.js': 900,
   'core/lib/declarative-host.js': 700,
   'core/lib/plugin-host.js': 1200,
+  'core/lib/media-host.js': 700,
 };
 
 export interface BuildInfo {
@@ -156,7 +159,8 @@ export async function buildUi(info: BuildInfo, opts: BuildOptions, packages?: Se
     "img-src 'self' data: blob: https: http: capacitor:",
     'font-src data:',
     "connect-src 'none'",
-    "media-src 'none'",
+    // Browse › Galleries plays https video (HLS/MP4) in <video> (personal flavor only); the store flavor plays none.
+    opts.flavor === 'personal' ? 'media-src https: blob:' : "media-src 'none'",
     "frame-src 'none'",
     "object-src 'none'",
     "base-uri 'none'",
@@ -269,6 +273,7 @@ export async function buildAll(opts: BuildOptions): Promise<{ info: BuildInfo; s
 
   if (opts.flavor === 'personal') {
     write('core/lib/plugin-host.js', await buildLazy(path.join(v1Src(), 'script', 'lazy', 'plugin-host.ts'), info, opts, packages));
+    write('core/lib/media-host.js', await buildLazy(path.join(root, 'src', 'core', 'lazy', 'media-host.ts'), info, opts, packages));
     const pluginsDir = path.join(v1Root(), 'plugins');
     const names: string[] = [];
     if (existsSync(pluginsDir)) {

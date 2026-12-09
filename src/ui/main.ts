@@ -25,6 +25,7 @@ import { installNativeStorage } from './native/storage-native.ts';
 import { runSmokeTour } from './native/smoke.ts';
 import { ensureNephis } from './native/voices-ui.ts';
 import { installV1Hooks } from './native/v1-hooks.ts';
+import { installGalleries } from './media/media-ui.ts';
 
 installCarHelp(HELP);
 installNarrationOverlay();
@@ -43,6 +44,7 @@ runSmokeTour();
 if (__FLAVOR__ === 'personal') {
   installOtaUi();
   installVoiceImports();
+  installGalleries(); // Browse › Galleries: photo & video sources (media/media-ui.ts)
 }
 
 if (__ADS__) {

@@ -1,0 +1,218 @@
+/**
+ * Media adapter host (portable: the core's lazy media-host bundle and the PC tests). Evaluates an adapter file
+ * (contract.ts, format tachinovel-media/1) in v1's plugin scope (sandbox.ts: free names resolve to our values, Scriptable
+ * and native globals blocked) and hands it a MediaContext built from injected dependencies.
+ *
+ * Like v1's plugin host this is defense in depth, not a sandbox: adapters are files the user adds themself.
+ */
+import { createPluginScope, SCOPE_PARAM } from '@v1/plugin-host/sandbox.ts';
+import { createConsole } from '@v1/plugin-host/polyfills/console.ts';
+import { URL, URLSearchParams } from '@v1/plugin-host/polyfills/url.ts';
+import type { LogLevel } from '@v1/shared/contracts/platform.ts';
+import { MEDIA_FORMAT, type MediaAdapter, type MediaContext, type MediaDocument, type MediaHttpResponse, type MediaModule, type MediaSelection } from './contract.ts';
+
+/** Native and Scriptable globals an adapter has no business touching. */
+export const MEDIA_BLOCKED_GLOBALS: readonly string[] = [
+  '__native',
+  '__core',
+  'FileManager',
+  'Keychain',
+  'Pasteboard',
+  'Request',
+  'WebView',
+  'importModule',
+  'Safari',
+  'Device',
+  'require',
+];
+
+const REQUIRED: readonly (keyof MediaAdapter)[] = ['latest', 'search', 'groups', 'groupPosts', 'post', 'resolveVideo'];
+
+export interface MediaHostDeps {
+  /** HTTP GET without CORS (the core's URLSession). Headers come back lower-cased. */
+  get(url: string, headers: Record<string, string>): Promise<MediaHttpResponse>;
+  loadHtml(html: string): MediaDocument;
+  wrapHtml(el: unknown): MediaSelection;
+  aesCbcDecrypt(key: Uint8Array, iv: Uint8Array, data: Uint8Array): Uint8Array;
+  log(level: LogLevel, message: string): void;
+  /** Requests in flight per adapter (default 4). */
+  maxConcurrent?: number;
+}
+
+export class MediaAdapterError extends Error {
+  readonly code = 'MEDIA_ADAPTER';
+}
+
+function describe(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Runs adapter code and returns module.exports. */
+export function evaluateMediaModule(code: string, label: string, log: (level: LogLevel, message: string) => void): unknown {
+  if (typeof code !== 'string' || code.trim() === '') throw new MediaAdapterError(`${label}: the file is empty`);
+  const module: { exports: unknown } = { exports: {} };
+  const scope = createPluginScope(
+    { URL, URLSearchParams, console: createConsole(log, () => label) },
+    MEDIA_BLOCKED_GLOBALS,
+  );
+  const body = `with (${SCOPE_PARAM}) { return (function (module, exports) {\n${code}\n}).call(this, module, exports); }`;
+  let fn: (...args: unknown[]) => unknown;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval -- evaluating the user's adapter file is this module's job
+    fn = new Function(SCOPE_PARAM, 'module', 'exports', body) as (...args: unknown[]) => unknown;
+  } catch (err) {
+    throw new MediaAdapterError(`${label}: the file is not valid JavaScript (${describe(err)})`);
+  }
+  try {
+    fn.apply(module.exports, [scope, module, module.exports]);
+  } catch (err) {
+    throw new MediaAdapterError(`${label}: the file threw while loading (${describe(err)})`);
+  }
+  return module.exports;
+}
+
+/** Problems with an adapter object (empty = usable). */
+export function adapterProblems(a: unknown): string[] {
+  if (!a || typeof a !== 'object') return ['create() did not return an object'];
+  const o = a as Record<string, unknown>;
+  const out: string[] = [];
+  for (const k of ['id', 'name', 'site', 'version'] as const) if (typeof o[k] !== 'string' || !o[k]) out.push(`missing ${k}`);
+  if (typeof o.id === 'string' && !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(o.id)) out.push('id must be lower-case letters, digits, . _ - (max 64)');
+  if (typeof o.site === 'string' && !/^https?:\/\/[^/]+/.test(o.site)) out.push('site must be an http(s) origin');
+  for (const m of REQUIRED) if (typeof o[m] !== 'function') out.push(`missing ${m}()`);
+  return out;
+}
+
+const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const B64_INDEX = (() => {
+  const t = new Int16Array(128).fill(-1);
+  for (let i = 0; i < B64.length; i++) t[B64.charCodeAt(i)] = i;
+  t['-'.charCodeAt(0)] = 62; // base64url
+  t['_'.charCodeAt(0)] = 63;
+  return t;
+})();
+
+/** Base64 (or base64url) → bytes; whitespace and padding ignored. Throws on other characters. */
+export function base64ToBytes(b64: string): Uint8Array {
+  const s = b64.replace(/[\s=]/g, '');
+  const out = new Uint8Array(Math.floor((s.length * 3) / 4));
+  let buf = 0;
+  let bits = 0;
+  let o = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    const v = c < 128 ? (B64_INDEX[c] ?? -1) : -1;
+    if (v < 0) throw new Error('invalid base64');
+    buf = (buf << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out[o++] = (buf >> bits) & 0xff;
+    }
+  }
+  return out.subarray(0, o);
+}
+
+export function utf8Encode(s: string): Uint8Array {
+  const out: number[] = [];
+  for (const ch of s) {
+    let c = ch.codePointAt(0) ?? 0;
+    if (c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+    else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    else {
+      c = Math.min(c, 0x10ffff);
+      out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+    }
+  }
+  return Uint8Array.from(out);
+}
+
+export function utf8Decode(b: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < b.length; ) {
+    const c = b[i] ?? 0;
+    let cp: number;
+    let n: number;
+    if (c < 0x80) [cp, n] = [c, 1];
+    else if (c >> 5 === 6) [cp, n] = [c & 31, 2];
+    else if (c >> 4 === 14) [cp, n] = [c & 15, 3];
+    else if (c >> 3 === 30) [cp, n] = [c & 7, 4];
+    else [cp, n] = [0xfffd, 1];
+    if (n > 1) {
+      for (let k = 1; k < n; k++) {
+        const cc = b[i + k];
+        if (cc === undefined || cc >> 6 !== 2) {
+          cp = 0xfffd;
+          n = k;
+          break;
+        }
+        cp = (cp << 6) | (cc & 63);
+      }
+    }
+    s += String.fromCodePoint(cp > 0x10ffff ? 0xfffd : cp);
+    i += n;
+  }
+  return s;
+}
+
+/** A counting semaphore: at most `max` tasks run at once, the rest wait in order. */
+export function limiter(max: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  const next = (): void => {
+    active--;
+    queue.shift()?.();
+  };
+  return <T>(task: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const run = (): void => {
+        active++;
+        task().then(resolve, reject).finally(next);
+      };
+      if (active < max) run();
+      else queue.push(run);
+    });
+}
+
+export function createMediaContext(deps: MediaHostDeps, label: string): MediaContext {
+  const limit = limiter(Math.max(1, deps.maxConcurrent ?? 4));
+  const get = (url: string, headers: Record<string, string> = {}): Promise<MediaHttpResponse> => {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return Promise.reject(new MediaAdapterError(`${label}: only http(s) URLs can be fetched`));
+    return limit(() => deps.get(url, headers));
+  };
+  return {
+    http: {
+      get: (url, opts) => get(url, opts?.headers ?? {}),
+      async json<T>(url: string, opts?: { headers?: Record<string, string> }) {
+        const r = await get(url, { Accept: 'application/json', ...(opts?.headers ?? {}) });
+        if (r.status < 200 || r.status >= 300) throw new MediaAdapterError(`The site answered ${r.status}`);
+        try {
+          return { data: JSON.parse(r.text) as T, headers: r.headers };
+        } catch {
+          throw new MediaAdapterError('The site sent something that is not JSON');
+        }
+      },
+    },
+    html: { load: (html) => deps.loadHtml(html), wrap: (el) => deps.wrapHtml(el) },
+    crypto: { base64ToBytes, utf8Encode, utf8Decode, aesCbcDecrypt: (k, iv, d) => deps.aesCbcDecrypt(k, iv, d) },
+    log: (message) => deps.log('info', `[${label}] ${String(message)}`),
+  };
+}
+
+/** Evaluates an adapter file and creates its adapter; throws MediaAdapterError with a readable reason. */
+export function createMediaAdapter(code: string, deps: MediaHostDeps, label = 'media source'): MediaAdapter {
+  const mod = evaluateMediaModule(code, label, (level, message) => deps.log(level, message)) as Partial<MediaModule> | null;
+  if (!mod || typeof mod !== 'object') throw new MediaAdapterError(`${label}: the file exports nothing`);
+  if (mod.format !== MEDIA_FORMAT) throw new MediaAdapterError(`${label}: not a TachiNovel media source (format "${String(mod.format)}", expected "${MEDIA_FORMAT}")`);
+  if (typeof mod.create !== 'function') throw new MediaAdapterError(`${label}: missing create()`);
+  let adapter: unknown;
+  try {
+    adapter = mod.create(createMediaContext(deps, label));
+  } catch (err) {
+    throw new MediaAdapterError(`${label}: create() threw (${describe(err)})`);
+  }
+  const problems = adapterProblems(adapter);
+  if (problems.length > 0) throw new MediaAdapterError(`${label}: ${problems.join('; ')}`);
+  return adapter as MediaAdapter;
+}

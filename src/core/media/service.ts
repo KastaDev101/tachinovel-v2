@@ -1,0 +1,427 @@
+/**
+ * Browse › Galleries, core side (personal flavor only): installed media sources, their adapters (lazy media-host bundle),
+ * follows, recently viewed and video resume points, and the `media.*` bridge methods (core.ts V2Methods).
+ *
+ * Files:
+ *   local  media/sources/index.json   [{ id, name, site, version, icon, groupLabels, file, addedAt }]
+ *   local  media/sources/<id>.js      the adapter file as added (device only, never synced or bundled)
+ *   synced media/state.json           follows, history, resume points (small)
+ *   local  media/covers.json          group → cover URL cache (the newest post's cover)
+ */
+import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
+import type { GroupKind, MediaAdapter, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './contract.ts';
+import { GROUP_KINDS } from './contract.ts';
+import type { MediaHttpResponse } from './contract.ts';
+
+export interface MediaSourceInfo {
+  id: string;
+  name: string;
+  site: string;
+  version: string;
+  icon?: string;
+  groupLabels: Record<GroupKind, string>;
+  addedAt: number;
+}
+
+interface IndexEntry extends MediaSourceInfo {
+  file: string;
+}
+
+export interface FollowEntry {
+  sourceId: string;
+  group: MediaGroupRef;
+  cover?: string;
+  at: number;
+}
+
+export interface HistoryEntry {
+  sourceId: string;
+  post: Pick<MediaPost, 'id' | 'title' | 'cover' | 'hasVideo'>;
+  at: number;
+  /** Seconds into the post's first video (resume), and its length. */
+  position?: number;
+  duration?: number;
+}
+
+export interface MediaState {
+  schemaVersion: 1;
+  follows: FollowEntry[];
+  history: HistoryEntry[];
+}
+
+export const MAX_HISTORY = 300;
+const INDEX = 'media/sources/index.json';
+const STATE = 'media/state.json';
+const COVERS = 'media/covers.json';
+const MAX_ADAPTER_BYTES = 512 * 1024;
+
+export interface MediaHostLib {
+  createMediaAdapter(
+    code: string,
+    deps: { get(url: string, headers: Record<string, string>): Promise<MediaHttpResponse>; log(level: LogLevel, message: string): void },
+    label?: string,
+  ): MediaAdapter;
+}
+
+export interface MediaServiceDeps {
+  local: FileStore;
+  synced: FileStore;
+  loadLib(): Promise<MediaHostLib>;
+  get(url: string, headers: Record<string, string>): Promise<MediaHttpResponse>;
+  /** Native file picker → absolute path of the picked copy, or null. */
+  pickFile(types: string[]): Promise<string | null>;
+  readAbsolute(abs: string): string | null;
+  confirm(title: string, message: string, action: string): Promise<boolean>;
+  log(level: LogLevel, message: string): void;
+  now(): number;
+}
+
+function invalid(message: string): Error {
+  return Object.assign(new Error(message), { code: 'INVALID_ARGS' });
+}
+
+function str(v: unknown, name: string): string {
+  if (typeof v !== 'string' || v === '') throw invalid(`${name} is required`);
+  return v;
+}
+
+function page(v: unknown): number {
+  const n = typeof v === 'number' ? Math.floor(v) : 1;
+  return n >= 1 && n <= 10_000 ? n : 1;
+}
+
+function filterOf(v: unknown): PostFilter {
+  return v === 'video' || v === 'photo' ? v : 'all';
+}
+
+function groupRef(v: unknown): MediaGroupRef {
+  const g = v as Partial<MediaGroupRef> | null;
+  if (!g || typeof g !== 'object' || !GROUP_KINDS.includes(g.kind as GroupKind)) throw invalid('group is required');
+  return { kind: g.kind as GroupKind, id: str(g.id, 'group.id'), name: typeof g.name === 'string' ? g.name : '' };
+}
+
+function safeUrl(u: unknown): string | undefined {
+  return typeof u === 'string' && /^https?:\/\//i.test(u) ? u : undefined;
+}
+
+/** Adapter output is untrusted: keep only well-formed fields (the UI escapes text and only loads http(s) URLs). */
+export function cleanPost(p: unknown): MediaPost | null {
+  const o = p as Partial<MediaPost> | null;
+  if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !o.id) return null;
+  const cover = safeUrl(o.cover);
+  return {
+    id: o.id,
+    title: typeof o.title === 'string' ? o.title.slice(0, 300) : '',
+    ...(cover ? { cover } : {}),
+    ...(typeof o.date === 'string' ? { date: o.date } : {}),
+    hasVideo: o.hasVideo === true,
+    ...(typeof o.photoCount === 'number' && o.photoCount >= 0 ? { photoCount: Math.floor(o.photoCount) } : {}),
+    groups: Array.isArray(o.groups) ? o.groups.flatMap((g) => cleanGroup(g) ?? []) : [],
+  };
+}
+
+function cleanGroup(g: unknown): (MediaGroupRef & { count?: number; cover?: string }) | null {
+  const o = g as Partial<MediaGroupRef & { count: number; cover: string }> | null;
+  if (!o || typeof o !== 'object' || !GROUP_KINDS.includes(o.kind as GroupKind) || typeof o.id !== 'string' || !o.id) return null;
+  const cover = safeUrl(o.cover);
+  return {
+    kind: o.kind as GroupKind,
+    id: o.id,
+    name: typeof o.name === 'string' ? o.name.slice(0, 200) : o.id,
+    ...(typeof o.count === 'number' ? { count: o.count } : {}),
+    ...(cover ? { cover } : {}),
+  };
+}
+
+function cleanPage<T>(p: unknown, clean: (x: unknown) => T | null): MediaPage<T> {
+  const o = p as Partial<MediaPage<unknown>> | null;
+  if (!o || typeof o !== 'object' || !Array.isArray(o.items)) throw new Error('The source returned no list');
+  return {
+    items: o.items.flatMap((x) => clean(x) ?? []),
+    hasNext: o.hasNext === true,
+    ...(typeof o.total === 'number' ? { total: o.total } : {}),
+  };
+}
+
+export function cleanDetail(p: unknown): MediaPostDetail {
+  const base = cleanPost(p);
+  if (!base) throw new Error('The source returned no post');
+  const o = p as Partial<MediaPostDetail>;
+  const photos = (Array.isArray(o.photos) ? o.photos : []).flatMap((ph) => {
+    const url = safeUrl(ph?.url);
+    if (!url) return [];
+    return [{ url, ...(typeof ph.width === 'number' && ph.width > 0 ? { width: ph.width } : {}), ...(typeof ph.height === 'number' && ph.height > 0 ? { height: ph.height } : {}) }];
+  });
+  const videos = (Array.isArray(o.videos) ? o.videos : []).flatMap((v) => {
+    if (!v || typeof v.ref !== 'string' || !v.ref) return [];
+    const poster = safeUrl(v.poster);
+    return [{ ref: v.ref, ...(typeof v.title === 'string' ? { title: v.title } : {}), ...(poster ? { poster } : {}) }];
+  });
+  const url = safeUrl(o.url);
+  return { ...base, groups: base.groups ?? [], photos, videos, photoCount: photos.length, hasVideo: videos.length > 0, ...(url ? { url } : {}) };
+}
+
+export function cleanStream(s: unknown): MediaStream {
+  const o = s as Partial<MediaStream> | null;
+  const url = safeUrl(o?.url);
+  if (!url) throw new Error('The source found no playable video');
+  const poster = safeUrl(o?.poster);
+  return { url, type: o?.type === 'mp4' ? 'mp4' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : 'hls', ...(poster ? { poster } : {}) };
+}
+
+function emptyState(): MediaState {
+  return { schemaVersion: 1, follows: [], history: [] };
+}
+
+export class MediaService {
+  private adapters = new Map<string, Promise<MediaAdapter>>();
+  private lib: Promise<MediaHostLib> | null = null;
+  private state: MediaState | null = null;
+  private covers: Record<string, string> | null = null;
+
+  private readonly d: MediaServiceDeps;
+
+  constructor(deps: MediaServiceDeps) {
+    this.d = deps;
+  }
+
+  private readJson<T>(store: FileStore, path: string, fallback: T): Promise<T> {
+    return store
+      .readText(path)
+      .then((t) => (t ? (JSON.parse(t) as T) : fallback))
+      .catch(() => fallback);
+  }
+
+  private async index(): Promise<IndexEntry[]> {
+    const list = await this.readJson<IndexEntry[]>(this.d.local, INDEX, []);
+    return Array.isArray(list) ? list.filter((e) => e && typeof e.id === 'string' && typeof e.file === 'string') : [];
+  }
+
+  private library(): Promise<MediaHostLib> {
+    this.lib ??= this.d.loadLib().catch((err: unknown) => {
+      this.lib = null;
+      throw err;
+    });
+    return this.lib;
+  }
+
+  private build(lib: MediaHostLib, code: string, label: string): MediaAdapter {
+    return lib.createMediaAdapter(code, { get: (u, h) => this.d.get(u, h), log: (l, m) => this.d.log(l, m) }, label);
+  }
+
+  private adapter(sourceId: string): Promise<MediaAdapter> {
+    let a = this.adapters.get(sourceId);
+    if (!a) {
+      a = (async () => {
+        const entry = (await this.index()).find((e) => e.id === sourceId);
+        if (!entry) throw Object.assign(new Error('This gallery source is not installed'), { code: 'NOT_FOUND' });
+        const code = await this.d.local.readText(entry.file);
+        if (!code) throw Object.assign(new Error('This gallery source file is missing; add it again'), { code: 'NOT_FOUND' });
+        return this.build(await this.library(), code, entry.name);
+      })();
+      a.catch(() => this.adapters.delete(sourceId));
+      this.adapters.set(sourceId, a);
+    }
+    return a;
+  }
+
+  async sources(): Promise<MediaSourceInfo[]> {
+    return (await this.index()).map(({ file: _file, ...info }) => info);
+  }
+
+  /** Adds (or updates) a source from adapter code: from the file picker, or `code` directly (tests, paste). */
+  async add(args: { code?: string } | undefined): Promise<MediaSourceInfo | null> {
+    let code = typeof args?.code === 'string' ? args.code : null;
+    if (code === null) {
+      const abs = await this.d.pickFile(['public.javascript', 'public.plain-text', 'public.data']);
+      if (!abs) return null;
+      code = this.d.readAbsolute(abs);
+      if (code === null) throw new Error('That file could not be read');
+    }
+    if (code.length > MAX_ADAPTER_BYTES) throw invalid('That file is too big to be a gallery source');
+    const adapter = this.build(await this.library(), code, 'new gallery source');
+    const list = await this.index();
+    const existing = list.find((e) => e.id === adapter.id);
+    if (existing && !(await this.d.confirm(`Replace ${existing.name}?`, `Version ${existing.version} is installed. The file you picked is version ${adapter.version}.`, 'Replace'))) {
+      return null;
+    }
+    const icon = safeUrl(adapter.icon);
+    const info: MediaSourceInfo = {
+      id: adapter.id,
+      name: adapter.name.slice(0, 80),
+      site: adapter.site,
+      version: adapter.version.slice(0, 40),
+      ...(icon ? { icon } : {}),
+      groupLabels: {
+        person: typeof adapter.groupLabels?.person === 'string' ? adapter.groupLabels.person.slice(0, 30) : 'People',
+        series: typeof adapter.groupLabels?.series === 'string' ? adapter.groupLabels.series.slice(0, 30) : 'Series',
+      },
+      addedAt: existing?.addedAt ?? this.d.now(),
+    };
+    const file = `media/sources/${adapter.id}.js`;
+    this.d.local.mkdirp('media/sources');
+    await this.d.local.writeText(file, code);
+    const next = [...list.filter((e) => e.id !== adapter.id), { ...info, file }];
+    await this.d.local.writeText(INDEX, JSON.stringify(next, null, 1));
+    this.adapters.set(adapter.id, Promise.resolve(adapter));
+    this.d.log('info', `Gallery source added: ${adapter.id} ${adapter.version}`);
+    return info;
+  }
+
+  async remove(sourceId: string): Promise<{ removed: boolean }> {
+    const list = await this.index();
+    const entry = list.find((e) => e.id === sourceId);
+    if (!entry) return { removed: false };
+    await this.d.local.writeText(INDEX, JSON.stringify(list.filter((e) => e.id !== sourceId), null, 1));
+    try {
+      this.d.local.remove(entry.file);
+    } catch {
+      // already gone
+    }
+    this.adapters.delete(sourceId);
+    const s = await this.loadState();
+    s.follows = s.follows.filter((f) => f.sourceId !== sourceId);
+    s.history = s.history.filter((h) => h.sourceId !== sourceId);
+    await this.saveState();
+    return { removed: true };
+  }
+
+  async latest(sourceId: string, p: unknown, filter: unknown): Promise<MediaPage<MediaPost>> {
+    return cleanPage(await (await this.adapter(sourceId)).latest(page(p), filterOf(filter)), cleanPost);
+  }
+
+  async search(sourceId: string, query: string, p: unknown): Promise<MediaPage<MediaPost>> {
+    return cleanPage(await (await this.adapter(sourceId)).search(query.slice(0, 200), page(p)), cleanPost);
+  }
+
+  async groups(sourceId: string, kind: unknown, p: unknown, query: unknown): Promise<MediaPage<MediaGroupRef & { count?: number; cover?: string }>> {
+    if (!GROUP_KINDS.includes(kind as GroupKind)) throw invalid('kind must be person or series');
+    const q = typeof query === 'string' && query.trim() ? query.trim().slice(0, 100) : undefined;
+    const res = cleanPage(await (await this.adapter(sourceId)).groups(kind as GroupKind, page(p), q), cleanGroup);
+    const covers = await this.loadCovers();
+    return { ...res, items: res.items.map((g) => (g.cover || !covers[`${sourceId}|${g.id}`] ? g : { ...g, cover: covers[`${sourceId}|${g.id}`] })) };
+  }
+
+  async groupPosts(sourceId: string, group: unknown, p: unknown, filter: unknown): Promise<MediaPage<MediaPost>> {
+    const g = groupRef(group);
+    const res = cleanPage(await (await this.adapter(sourceId)).groupPosts(g, page(p), filterOf(filter)), cleanPost);
+    const cover = res.items.find((x) => x.cover)?.cover;
+    if (cover && page(p) === 1) await this.rememberCover(sourceId, g.id, cover);
+    return res;
+  }
+
+  /** A group card's picture: cached, else its newest post's cover (one page fetch). */
+  async groupCover(sourceId: string, group: unknown): Promise<{ cover: string | null }> {
+    const g = groupRef(group);
+    const covers = await this.loadCovers();
+    const known = covers[`${sourceId}|${g.id}`];
+    if (known) return { cover: known };
+    const res = await this.groupPosts(sourceId, g, 1, 'all');
+    return { cover: res.items.find((x) => x.cover)?.cover ?? null };
+  }
+
+  async post(sourceId: string, postId: string, peek = false): Promise<MediaPostDetail & { position?: number; duration?: number; following: string[] }> {
+    const detail = cleanDetail(await (await this.adapter(sourceId)).post(postId));
+    const s = await this.loadState();
+    const h = s.history.find((x) => x.sourceId === sourceId && x.post.id === postId);
+    if (!peek) {
+      this.touchHistory(sourceId, detail);
+      await this.saveState();
+    }
+    const following = s.follows.filter((f) => f.sourceId === sourceId).map((f) => f.group.id);
+    return { ...detail, ...(h?.position !== undefined ? { position: h.position } : {}), ...(h?.duration !== undefined ? { duration: h.duration } : {}), following };
+  }
+
+  async video(sourceId: string, ref: string): Promise<MediaStream> {
+    return cleanStream(await (await this.adapter(sourceId)).resolveVideo(ref));
+  }
+
+  private touchHistory(sourceId: string, post: MediaPost): void {
+    const s = this.state ?? emptyState();
+    const old = s.history.find((x) => x.sourceId === sourceId && x.post.id === post.id);
+    const entry: HistoryEntry = {
+      ...(old ?? {}),
+      sourceId,
+      post: { id: post.id, title: post.title, hasVideo: post.hasVideo, ...(post.cover ? { cover: post.cover } : {}) },
+      at: this.d.now(),
+    };
+    s.history = [entry, ...s.history.filter((x) => x !== old)].slice(0, MAX_HISTORY);
+  }
+
+  async progress(sourceId: string, postId: string, position: unknown, duration: unknown): Promise<void> {
+    const s = await this.loadState();
+    const h = s.history.find((x) => x.sourceId === sourceId && x.post.id === postId);
+    if (!h) return;
+    if (typeof position === 'number' && Number.isFinite(position) && position >= 0) h.position = Math.round(position);
+    if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0) h.duration = Math.round(duration);
+    h.at = this.d.now();
+    await this.saveState();
+  }
+
+  async history(): Promise<HistoryEntry[]> {
+    const s = await this.loadState();
+    const live = new Set((await this.index()).map((e) => e.id));
+    return s.history.filter((h) => live.has(h.sourceId));
+  }
+
+  async clearHistory(sourceId?: string, postId?: string): Promise<{ removed: number }> {
+    const s = await this.loadState();
+    const before = s.history.length;
+    s.history = s.history.filter((h) => (sourceId ? h.sourceId !== sourceId || (postId !== undefined && h.post.id !== postId) : false));
+    await this.saveState();
+    return { removed: before - s.history.length };
+  }
+
+  async follows(): Promise<FollowEntry[]> {
+    const s = await this.loadState();
+    const live = new Set((await this.index()).map((e) => e.id));
+    const covers = await this.loadCovers();
+    return s.follows.filter((f) => live.has(f.sourceId)).map((f) => (f.cover ? f : { ...f, ...(covers[`${f.sourceId}|${f.group.id}`] ? { cover: covers[`${f.sourceId}|${f.group.id}`] } : {}) }));
+  }
+
+  async follow(sourceId: string, group: unknown, on: unknown): Promise<{ following: boolean }> {
+    const g = groupRef(group);
+    const s = await this.loadState();
+    s.follows = s.follows.filter((f) => !(f.sourceId === sourceId && f.group.id === g.id));
+    if (on === true) {
+      const cover = (await this.loadCovers())[`${sourceId}|${g.id}`];
+      s.follows.unshift({ sourceId, group: g, at: this.d.now(), ...(cover ? { cover } : {}) });
+    }
+    await this.saveState();
+    return { following: on === true };
+  }
+
+  private async loadState(): Promise<MediaState> {
+    if (!this.state) {
+      const s = await this.readJson<Partial<MediaState>>(this.d.synced, STATE, emptyState());
+      this.state = {
+        schemaVersion: 1,
+        follows: Array.isArray(s.follows) ? s.follows : [],
+        history: Array.isArray(s.history) ? s.history : [],
+      };
+    }
+    return this.state;
+  }
+
+  private async saveState(): Promise<void> {
+    if (!this.state) return;
+    this.d.synced.mkdirp('media');
+    await this.d.synced.writeText(STATE, JSON.stringify(this.state));
+  }
+
+  private async loadCovers(): Promise<Record<string, string>> {
+    this.covers ??= await this.readJson<Record<string, string>>(this.d.local, COVERS, {});
+    return this.covers;
+  }
+
+  private async rememberCover(sourceId: string, groupId: string, cover: string): Promise<void> {
+    const c = await this.loadCovers();
+    const key = `${sourceId}|${groupId}`;
+    if (c[key] === cover) return;
+    c[key] = cover;
+    const keys = Object.keys(c);
+    if (keys.length > 3000) for (const k of keys.slice(0, keys.length - 3000)) delete c[k];
+    this.d.local.mkdirp('media');
+    await this.d.local.writeText(COVERS, JSON.stringify(c));
+  }
+}

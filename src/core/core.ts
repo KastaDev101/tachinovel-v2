@@ -24,6 +24,8 @@ import { htmlEmphasis, narrationScript, type NarrationParagraph } from './narrat
 import { createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { type CheckResult, Ota } from './ota/ota.ts';
+import type { GroupKind, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
+import { type FollowEntry, type HistoryEntry, type MediaHostLib, MediaService, type MediaSourceInfo } from './media/service.ts';
 
 /** v2-only methods (not in v1's BridgeMethods). Same envelope format. */
 export interface V2Methods {
@@ -73,6 +75,24 @@ export interface V2Methods {
   'ota.check': { args: { force?: boolean } | undefined; result: CheckResult };
   /** Restart Now: the app closes itself (the next launch opens the staged update); false when native can't. */
   'ota.restart': { args: void; result: { quitting: boolean } };
+  /** Browse › Galleries (personal flavor, media/service.ts): installed media sources. */
+  'media.sources': { args: void; result: MediaSourceInfo[] };
+  /** Add a media source from Files (or `code`); null when cancelled. */
+  'media.add': { args: { code?: string } | undefined; result: MediaSourceInfo | null };
+  'media.remove': { args: { sourceId: string }; result: { removed: boolean } };
+  'media.latest': { args: { sourceId: string; page?: number; filter?: PostFilter }; result: MediaPage<MediaPost> };
+  'media.search': { args: { sourceId: string; query: string; page?: number }; result: MediaPage<MediaPost> };
+  'media.groups': { args: { sourceId: string; kind: GroupKind; page?: number; query?: string }; result: MediaPage<MediaGroupRef & { count?: number; cover?: string }> };
+  'media.groupPosts': { args: { sourceId: string; group: MediaGroupRef; page?: number; filter?: PostFilter }; result: MediaPage<MediaPost> };
+  'media.groupCover': { args: { sourceId: string; group: MediaGroupRef }; result: { cover: string | null } };
+  /** A post's photos and videos (also records it in history); `position` = saved video resume point. */
+  'media.post': { args: { sourceId: string; postId: string; peek?: boolean }; result: MediaPostDetail & { position?: number; duration?: number; following: string[] } };
+  'media.video': { args: { sourceId: string; ref: string }; result: MediaStream };
+  'media.progress': { args: { sourceId: string; postId: string; position: number; duration?: number }; result: void };
+  'media.history': { args: void; result: HistoryEntry[] };
+  'media.history.clear': { args: { sourceId?: string; postId?: string } | undefined; result: { removed: number } };
+  'media.follows': { args: void; result: FollowEntry[] };
+  'media.follow': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: { following: boolean } };
 }
 
 /** iCloud (entitled builds), the app's Documents folder (free sideload, shown in Files), or device-only. */
@@ -152,6 +172,34 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   }
 
   const v1 = app.handlers as unknown as Record<string, AnyHandler>;
+
+  // Browse › Galleries: personal flavor only (the store flavor refuses every media.* call).
+  const media = new MediaService({
+    local: platform.local,
+    synced: platform.synced,
+    loadLib: () => platform.importLazyModule<MediaHostLib>('media-host'),
+    get: async (url, headers) => {
+      const r = await platform.http.request({ url, headers });
+      return { status: r.status, url: r.url, text: r.body, headers: r.headers };
+    },
+    pickFile: (types) => platform.native.pickFile(types),
+    readAbsolute: (abs) => host.fs.readText(abs),
+    confirm: async (title, message, action) => (await platform.native.alert({ title, message, actions: [{ title: action }], cancel: 'Cancel' })) === 0,
+    log: (level, message) => platform.log(level, message),
+    now: () => platform.now(),
+  });
+  const personal = (): void => {
+    if (__FLAVOR__ !== 'personal') throw Object.assign(new Error('Galleries are not part of this build'), { code: 'UNSUPPORTED' });
+  };
+  const sid = (a: { sourceId?: unknown } | undefined): string => {
+    personal();
+    if (!a || typeof a.sourceId !== 'string' || !a.sourceId) throw Object.assign(new Error('sourceId is required'), { code: 'INVALID_ARGS' });
+    return a.sourceId;
+  };
+  const text = (v: unknown, name: string): string => {
+    if (typeof v !== 'string' || !v) throw Object.assign(new Error(`${name} is required`), { code: 'INVALID_ARGS' });
+    return v;
+  };
 
   async function loadLexicons(): Promise<LexiconStore> {
     const text = await platform.synced.readText(LEXICON_FILE).catch(() => null);
@@ -281,6 +329,21 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       return { shared: reports.length };
     },
     'diagnostics.clearReports': () => Promise.resolve({ removed: clearReports(platform.local) }),
+    'media.sources': () => (personal(), media.sources()),
+    'media.add': (args) => (personal(), media.add(args)),
+    'media.remove': (args) => media.remove(sid(args)),
+    'media.latest': (args) => media.latest(sid(args), args.page, args.filter),
+    'media.search': (args) => media.search(sid(args), text(args.query, 'query'), args.page),
+    'media.groups': (args) => media.groups(sid(args), args.kind, args.page, args.query),
+    'media.groupPosts': (args) => media.groupPosts(sid(args), args.group, args.page, args.filter),
+    'media.groupCover': (args) => media.groupCover(sid(args), args.group),
+    'media.post': (args) => media.post(sid(args), text(args.postId, 'postId'), args.peek === true),
+    'media.video': (args) => media.video(sid(args), text(args.ref, 'ref')),
+    'media.progress': (args) => media.progress(sid(args), text(args.postId, 'postId'), args.position, args.duration),
+    'media.history': () => (personal(), media.history()),
+    'media.history.clear': (args) => (personal(), media.clearHistory(typeof args?.sourceId === 'string' ? args.sourceId : undefined, typeof args?.postId === 'string' ? args.postId : undefined)),
+    'media.follows': () => (personal(), media.follows()),
+    'media.follow': (args) => media.follow(sid(args), args.group, args.on),
     'v2.storage': () => {
       const { synced, local } = platform;
       const kind: StorageKind = synced.isSynced ? 'icloud' : synced.root === local.root ? 'device' : 'documents';
