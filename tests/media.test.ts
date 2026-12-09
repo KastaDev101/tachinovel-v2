@@ -3,7 +3,7 @@
  * pure helpers, and the whole path inside the personal core (vm + native mock) against a synthetic site.
  */
 import { createCipheriv, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { cbc } from '@noble/ciphers/aes.js';
@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MEDIA_FORMAT } from '../src/core/media/contract.ts';
 import { adapterProblems, base64ToBytes, createMediaAdapter, evaluateMediaModule, limiter, MediaAdapterError, utf8Decode, utf8Encode } from '../src/core/media/host.ts';
 import { isBlockedHost, mediaUrl } from '../src/core/media/blocklist.ts';
-import { cleanDetail, cleanPost, cleanStream, genreKey } from '../src/core/media/service.ts';
+import { cleanDetail, cleanPost, cleanStream, genreKey, streamHeaders } from '../src/core/media/service.ts';
 import { clock, peekStart, resumeAt } from '../src/ui/media/media-time.ts';
 import { buildAll } from '../tools/build.ts';
 import { type CoreHarness, type Route, startCoreInVm } from './helpers/native-mock.ts';
@@ -37,6 +37,7 @@ module.exports = {
       id: 'test-media', name: 'Test Media', site: 'https://media.test', version: '1.2.0', icon: 'https://media.test/i.png',
       groupLabels: { person: 'Creators' },
       kinds: ['person', 'genre', 'bogus'],
+      imageHeaders: { Referer: 'https://media.test/', Cookie: 'sid=1' },
       async latest(page, filter) {
         const { data, headers } = await ctx.http.json(api + '/posts?page=' + page + '&f=' + filter);
         return { items: data.map(post), hasNext: page < Number(headers['x-pages']), total: Number(headers['x-total']) };
@@ -202,6 +203,13 @@ describe('images and videos only', () => {
     await expect(a.latest(1, 'all')).rejects.toThrow(/ad or tracking server/);
   });
 
+  it('passes only Referer/Origin/User-Agent stream headers, never cookies or line breaks', () => {
+    expect(streamHeaders({ referer: 'https://a.test/', Cookie: 'x=1', origin: 'javascript:alert(1)', 'User-Agent': 'UA', Host: 'evil' })).toEqual({ Referer: 'https://a.test/', 'User-Agent': 'UA' });
+    expect(streamHeaders({ Referer: 'https://a.test/\r\nX-Evil: 1' })).toBeUndefined();
+    expect(streamHeaders('nope')).toBeUndefined();
+    expect(cleanStream({ url: 'https://v.test/a.mp4', type: 'mp4', headers: { Referer: 'https://a.test/' } })).toMatchObject({ headers: { Referer: 'https://a.test/' } });
+  });
+
   it('matches genre names across sources', () => {
     expect(genreKey('Free Style')).toBe(genreKey('free-style'));
     expect(genreKey('Games')).toBe(genreKey('game'));
@@ -254,6 +262,11 @@ describe('Galleries inside the personal core', () => {
         if (u.host === 'media.test' && u.pathname.startsWith('/api/post/')) {
           return { body: '<h1>Set &amp; Video</h1><p><img src="https://media.test/u/1.webp"><img src="https://media.test/u/2.webp"></p><iframe src="https://player.test/embed/xyz"></iframe>', headers: { 'content-type': 'text/html' } };
         }
+        if (u.host === 'media.test' && u.pathname.startsWith('/u/')) {
+          const ref = (req.headers ?? {})['Referer'];
+          return ref === 'https://media.test/' ? { bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), headers: { 'content-type': 'image/jpeg' } } : { status: 403, body: '' };
+        }
+        if (u.host === 'media.test' && u.pathname === '/page.html') return { body: '<html></html>', headers: { 'content-type': 'text/html' } };
         if (u.host === 'player.test') {
           const ref = (req.headers ?? {})['Referer'] ?? (req.headers ?? {})['referer'];
           return ref ? { body: `<div data-v="${encrypted}"></div>`, headers: { 'content-type': 'text/html' } } : { status: 404, body: '' };
@@ -279,7 +292,8 @@ describe('Galleries inside the personal core', () => {
     expect(bad.ok).toBe(false);
     expect(bad.error?.message).toMatch(/not a TachiNovel media source/);
     const info = await core.call<{ id: string; name: string; groupLabels: Record<string, string> }>('media.add');
-    expect(info).toMatchObject({ id: 'test-media', name: 'Test Media', groupLabels: { person: 'Creators', series: 'Series', genre: 'Genres' }, kinds: ['person', 'genre'] });
+    expect(info).toMatchObject({ id: 'test-media', name: 'Test Media', groupLabels: { person: 'Creators', series: 'Series', genre: 'Genres' }, kinds: ['person', 'genre'], imageHeaders: { Referer: 'https://media.test/' } });
+    expect((info as { imageHeaders?: Record<string, string> }).imageHeaders).not.toHaveProperty('Cookie');
     expect(await core.call<{ id: string }[]>('media.sources')).toHaveLength(1);
   });
 
@@ -317,6 +331,14 @@ describe('Galleries inside the personal core', () => {
     expect(Object.entries(embedReq?.headers ?? {}).some(([k, v]) => k.toLowerCase() === 'referer' && v === 'https://media.test/')).toBe(true);
   });
 
+  it('loads images that need the site Referer through the core, and only images', async () => {
+    const im = await core.call<{ type: string; base64: string }>('media.image', { sourceId: 'test-media', url: 'https://media.test/u/1.webp' });
+    expect(im).toEqual({ type: 'image/jpeg', base64: Buffer.from([0xff, 0xd8, 0xff, 0xe0]).toString('base64') });
+    expect((await core.callRaw('media.image', { sourceId: 'test-media', url: 'https://media.test/page.html' })).ok).toBe(false);
+    expect((await core.callRaw('media.image', { sourceId: 'test-media', url: 'javascript:alert(1)' })).error?.code).toBe('INVALID_ARGS');
+    expect((await core.callRaw('media.image', { sourceId: 'test-media', url: 'https://doubleclick.net/a.jpg' })).error?.code).toBe('INVALID_ARGS');
+  });
+
   it('remembers history, video position and follows; a peek leaves no history', async () => {
     await core.call('media.post', { sourceId: 'test-media', postId: '8', peek: true });
     await core.call('media.progress', { sourceId: 'test-media', postId: '7', position: 61.4, duration: 300 });
@@ -328,6 +350,10 @@ describe('Galleries inside the personal core', () => {
     await core.call('media.follow', { sourceId: 'test-media', group: { kind: 'person', id: 'p1', name: 'Ann' }, on: true });
     expect((await core.call<{ group: { id: string } }[]>('media.follows')).map((f) => f.group.id)).toEqual(['p1']);
     expect((await core.call<{ following: string[] }>('media.post', { sourceId: 'test-media', postId: '7' })).following).toEqual(['person|p1']);
+    // Device only: never written to iCloud.
+    expect(existsSync(path.join(core.localAppDir, 'media', 'state.json'))).toBe(true);
+    const synced = readdirSync(path.join(core.dir, 'icloud'), { recursive: true }).map(String);
+    expect(synced.filter((f) => f.endsWith('state.json'))).toEqual([]);
   });
 
   it('validates arguments and removes a source with its state', async () => {

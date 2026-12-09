@@ -52,6 +52,8 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "setKeepAwake", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "consumeRecovery", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "playVideo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setPrivacyCover", returnType: CAPPluginReturnPromise),
     ]
 
     /// Navigation guard for the app's web view (defense in depth: chapter HTML is sanitized and the CSP
@@ -86,6 +88,53 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         let on = call.getBool("on", false)
         DispatchQueue.main.async {
             UIApplication.shared.isIdleTimerDisabled = on
+            call.resolve()
+        }
+    }
+
+    /// Browse › Galleries: plays an https stream that needs request headers in the native full-screen player
+    /// (GalleryVideo.swift). Resolves with { position, duration } in seconds when the player is closed.
+    @objc func playVideo(_ call: CAPPluginCall) {
+        guard let raw = call.getString("url"), let url = URL(string: raw), url.scheme?.lowercased() == "https" else {
+            call.reject("An https video address is required", "INVALID_ARGS")
+            return
+        }
+        var headers: [String: String] = [:]
+        for (key, value) in call.getObject("headers") ?? [:] {
+            if let text = value as? String { headers[key] = text }
+        }
+        let startAt = call.getDouble("startAt") ?? 0
+        let bridge = self.bridge
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard var presenter = bridge?.viewController else {
+                    call.reject("There is no screen to show the video on", "UNAVAILABLE")
+                    return
+                }
+                // Over whatever is already up (a site check sheet); never a second player.
+                while let top = presenter.presentedViewController {
+                    if top is GalleryVideoController {
+                        call.reject("A video is already playing", "BUSY")
+                        return
+                    }
+                    presenter = top
+                }
+                GalleryVideo.present(from: presenter, url: url, headers: headers, startAt: startAt, onProgress: { [weak self] position, duration in
+                    self?.notifyListeners("galleryVideoProgress", data: ["position": position, "duration": duration])
+                }, onClose: { position, duration in
+                    call.resolve(["position": position, "duration": duration])
+                })
+            }
+        }
+    }
+
+    /// Browse › Galleries: blur the app in the app switcher while a gallery screen is open (PrivacyShield.swift).
+    @objc func setPrivacyCover(_ call: CAPPluginCall) {
+        let on = call.getBool("on", false)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                PrivacyCover.shared.enabled = on
+            }
             call.resolve()
         }
     }

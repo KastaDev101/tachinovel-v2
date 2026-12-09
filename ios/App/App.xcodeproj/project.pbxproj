@@ -66,6 +66,8 @@
 		B920AF37BE5AD6BF2D7AC0F9 /* NarrationAudioStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2BE6D148EDF8456C96F70A8 /* NarrationAudioStore.swift */; };
 		D13BCCB170909D0E4426EECE /* NephisRenderPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F996ED1F378476418D87C16 /* NephisRenderPipeline.swift */; };
 		4A2B0C4D397CA44FE762D923 /* AudioReadyNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28D132E0C23E60F134353B9F /* AudioReadyNotice.swift */; };
+		A4D019AAC667BBAED3EEC5FE /* GalleryVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5FAA9752379779FD98C45A2 /* GalleryVideo.swift */; };
+		7C5FC7DC6BA870299D74E852 /* PrivacyShield.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BDAC0CD1E06167350198F0E /* PrivacyShield.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -139,6 +141,8 @@
 		F2BE6D148EDF8456C96F70A8 /* NarrationAudioStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Narration/NarrationAudioStore.swift"; sourceTree = "<group>"; };
 		7F996ED1F378476418D87C16 /* NephisRenderPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Voice/NephisRenderPipeline.swift"; sourceTree = "<group>"; };
 		28D132E0C23E60F134353B9F /* AudioReadyNotice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Narration/AudioReadyNotice.swift"; sourceTree = "<group>"; };
+		F5FAA9752379779FD98C45A2 /* GalleryVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryVideo.swift"; sourceTree = "<group>"; };
+		6BDAC0CD1E06167350198F0E /* PrivacyShield.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/PrivacyShield.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -249,6 +253,8 @@
 				F2BE6D148EDF8456C96F70A8 /* NarrationAudioStore.swift */,
 				7F996ED1F378476418D87C16 /* NephisRenderPipeline.swift */,
 				28D132E0C23E60F134353B9F /* AudioReadyNotice.swift */,
+				F5FAA9752379779FD98C45A2 /* GalleryVideo.swift */,
+				6BDAC0CD1E06167350198F0E /* PrivacyShield.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -425,6 +431,8 @@
 				B920AF37BE5AD6BF2D7AC0F9 /* NarrationAudioStore.swift in Sources */,
 				D13BCCB170909D0E4426EECE /* NephisRenderPipeline.swift in Sources */,
 				4A2B0C4D397CA44FE762D923 /* AudioReadyNotice.swift in Sources */,
+				A4D019AAC667BBAED3EEC5FE /* GalleryVideo.swift in Sources */,
+				7C5FC7DC6BA870299D74E852 /* PrivacyShield.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

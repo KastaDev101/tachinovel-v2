@@ -5,7 +5,8 @@
  * Files:
  *   local  media/sources/index.json   [{ id, name, site, version, icon, groupLabels, file, addedAt }]
  *   local  media/sources/<id>.js      the adapter file as added (device only, never synced or bundled)
- *   synced media/state.json           follows, history, resume points (small)
+ *   local  media/state.json           follows, history, resume points (device only: never synced to iCloud;
+ *                                     an older synced copy is moved here once and removed from iCloud)
  *   local  media/covers.json          group → cover URL cache (the newest post's cover)
  */
 import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
@@ -23,6 +24,8 @@ export interface MediaSourceInfo {
   groupLabels: Record<GroupKind, string>;
   /** The group kinds it lists, in tab order. */
   kinds: GroupKind[];
+  /** Set when its images only load with these headers: the UI loads them through media.image. */
+  imageHeaders?: Record<string, string>;
   addedAt: number;
 }
 
@@ -42,6 +45,8 @@ export function genreKey(name: string): string {
 const GENRE_TTL_MS = 24 * 3600_000;
 const GENRE_MAX_PAGES = 15;
 const GENRES = 'media/genres.json';
+/** ~15 MB images at most (base64). */
+const MAX_IMAGE_BASE64 = 20_000_000;
 
 interface IndexEntry extends MediaSourceInfo {
   file: string;
@@ -88,6 +93,8 @@ export interface MediaServiceDeps {
   synced: FileStore;
   loadLib(): Promise<MediaHostLib>;
   get(url: string, headers: Record<string, string>): Promise<MediaHttpResponse>;
+  /** Binary GET (images for sources with imageHeaders). */
+  getBytes(url: string, headers: Record<string, string>): Promise<{ status: number; headers: Record<string, string>; base64: string }>;
   /** Native file picker → absolute path of the picked copy, or null. */
   pickFile(types: string[]): Promise<string | null>;
   readAbsolute(abs: string): string | null;
@@ -186,7 +193,21 @@ export function cleanStream(s: unknown): MediaStream {
   // The page's CSP allows https video only (media-src https: blob:).
   if (!url || !/^https:\/\//i.test(url)) throw new Error('The source found no playable video');
   const poster = safeUrl(o?.poster);
-  return { url, type: o?.type === 'mp4' ? 'mp4' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : 'hls', ...(poster ? { poster } : {}) };
+  const headers = streamHeaders(o?.headers);
+  return { url, type: o?.type === 'mp4' ? 'mp4' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : 'hls', ...(poster ? { poster } : {}), ...(headers ? { headers } : {}) };
+}
+
+/** Headers a stream may need (played natively then): Referer/Origin (http(s)) and User-Agent only, no cookies. */
+export function streamHeaders(h: unknown): Record<string, string> | undefined {
+  if (!h || typeof h !== 'object') return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(h as Record<string, unknown>)) {
+    if (typeof v !== 'string' || v.length > 512 || v.includes('\r') || v.includes('\n')) continue;
+    const key = k.toLowerCase() === 'referer' ? 'Referer' : k.toLowerCase() === 'origin' ? 'Origin' : k.toLowerCase() === 'user-agent' ? 'User-Agent' : null;
+    if (!key || ((key === 'Referer' || key === 'Origin') && !/^https?:\/\//i.test(v))) continue;
+    out[key] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 function kindsOf(k: unknown): GroupKind[] {
@@ -289,6 +310,7 @@ export class MediaService {
         genre: typeof adapter.groupLabels?.genre === 'string' ? adapter.groupLabels.genre.slice(0, 30) : 'Genres',
       },
       kinds: kindsOf(adapter.kinds),
+      ...(streamHeaders(adapter.imageHeaders) ? { imageHeaders: streamHeaders(adapter.imageHeaders) } : {}),
       addedAt: existing?.addedAt ?? this.d.now(),
     };
     const file = `media/sources/${adapter.id}.js`;
@@ -357,6 +379,21 @@ export class MediaService {
       .sort((a, b) => b.sources.length - a.sources.length || b.total - a.total || a.name.localeCompare(b.name))
       .map(({ total: _t, ...g }) => g);
     return { genres, sources: list.map((s) => s.id), failed };
+  }
+
+  /** An image that needs the source's headers, as base64 (the UI turns it into a blob URL). */
+  async image(sourceId: string, url: unknown): Promise<{ type: string; base64: string }> {
+    const u = mediaUrl(url);
+    if (!u) throw invalid('That is not an image address');
+    const entry = (await this.index()).find((e) => e.id === sourceId);
+    if (!entry) throw Object.assign(new Error('This gallery source is not installed'), { code: 'NOT_FOUND' });
+    const r = await this.d.getBytes(u, entry.imageHeaders ?? {});
+    if (r.status < 200 || r.status >= 300) throw new Error(`The image answered ${r.status}`);
+    const ct = Object.entries(r.headers).find(([k]) => k.toLowerCase() === 'content-type')?.[1] ?? '';
+    const type = ct.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!/^image\/(?:jpeg|png|webp|gif|avif|heic|bmp)$/.test(type)) throw new Error('The site did not send an image');
+    if (r.base64.length > MAX_IMAGE_BASE64) throw new Error('That image is too big');
+    return { type, base64: r.base64 };
   }
 
   async remove(sourceId: string): Promise<{ removed: boolean }> {
@@ -495,16 +532,25 @@ export class MediaService {
   }
 
   /**
-   * Follows + history (synced). A missing file starts empty. A file that can't be read right now (iCloud
-   * offline or evicted) gives a temporary empty state that is NOT cached and never saved (saveState only
-   * writes this.state), so the real file is not overwritten; the next call tries again. A file that isn't
-   * valid JSON is kept aside as state.bad-<time>.json and replaced.
+   * Follows + history, kept on the device only (privacy: never in iCloud). A copy left in iCloud by an older
+   * build is moved here once and deleted there. A missing file starts empty. A file that can't be read right
+   * now gives a temporary empty state that is NOT cached and never saved (saveState only writes this.state),
+   * so the real file is not overwritten; the next call tries again. A file that isn't valid JSON is kept aside
+   * as state.bad-<time>.json and replaced.
    */
   private async loadState(): Promise<MediaState> {
     if (this.state) return this.state;
     let text: string | null;
     try {
-      text = await this.d.synced.readText(STATE);
+      text = await this.d.local.readText(STATE);
+      if (text === null && this.d.synced.isSynced && this.d.synced.exists(STATE)) {
+        text = await this.d.synced.readText(STATE);
+        if (text !== null) {
+          this.d.local.mkdirp('media');
+          await this.d.local.writeText(STATE, text);
+          this.d.synced.remove(STATE);
+        }
+      }
     } catch (err) {
       this.d.log('warn', `media: couldn't read ${STATE}, not saving until it can be read: ${String(err)}`);
       return emptyState();
@@ -516,7 +562,7 @@ export class MediaService {
       } catch {
         const aside = `media/state.bad-${this.d.now()}.json`;
         this.d.log('warn', `media: ${STATE} is not valid JSON; kept as ${aside}`);
-        await this.d.synced.writeText(aside, text);
+        await this.d.local.writeText(aside, text);
       }
     }
     this.state = {
@@ -529,8 +575,8 @@ export class MediaService {
 
   private async saveState(): Promise<void> {
     if (!this.state) return;
-    this.d.synced.mkdirp('media');
-    await this.d.synced.writeText(STATE, JSON.stringify(this.state));
+    this.d.local.mkdirp('media');
+    await this.d.local.writeText(STATE, JSON.stringify(this.state));
   }
 
   private async loadCovers(): Promise<Record<string, string>> {

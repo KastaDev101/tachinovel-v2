@@ -74,8 +74,11 @@ export async function installRecovery(): Promise<void> {
   const saved = readSaved();
   rememberScreens();
   const r = await TachiNative.consumeRecovery().catch(() => ({ terminations: 0 }));
-  if (!r.terminations || !saved) return;
+  if (!r.terminations) return;
   await whenLibraryVisible(20_000);
+  // Browse › Galleries reopens its own screens (media-ui.ts keeps their stack).
+  window.dispatchEvent(new Event('tn-web-recovered'));
+  if (!saved) return;
   restore(saved);
   // warn: rare and worth seeing in Diagnostics (and `log show`, which the simulator smoke run checks).
   void sharedClient()

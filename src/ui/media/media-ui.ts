@@ -13,7 +13,9 @@
  */
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import type { GroupKind, MediaGroupRef, MediaPage, MediaPhoto, MediaPost, MediaPostDetail, MediaStream, PostFilter } from '../../core/media/contract.ts';
+import { actionSheet } from '@v1/ui/state/actions.ts';
 import { callCore } from '../capacitor-client.ts';
+import { TachiNative } from '../native/prelude.ts';
 import { confirmStep, esc, icon, panel, type Panel, toast } from '../native/panel.ts';
 import { peekStart, resumeAt, shortDate } from './media-time.ts';
 
@@ -28,6 +30,13 @@ export interface MediaSourceInfo {
   groupLabels: Record<GroupKind, string>;
   /** Group kinds it lists, in tab order. */
   kinds: GroupKind[];
+  /** Its images need these headers: they load through the core (media.image), not straight from the site. */
+  imageHeaders?: Record<string, string>;
+}
+
+/** The source id when its images must go through the core, else undefined (plain <img>). */
+function relayOf(source: MediaSourceInfo): string | undefined {
+  return source.imageHeaders && Object.keys(source.imageHeaders).length ? source.id : undefined;
 }
 
 interface GenreEntry {
@@ -65,6 +74,8 @@ export const PEEK_MS = 420;
 export const PEEK_SLOP_PX = 10;
 /** Save the video position at most this often while it plays. */
 const PROGRESS_EVERY_MS = 5000;
+/** A post's photo grid adds this many at a time as you scroll. */
+const PHOTO_PAGE = 60;
 
 const CSS = `
 .tn-m-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
@@ -81,16 +92,21 @@ const CSS = `
 .tn-m-resume{position:absolute;left:0;bottom:0;height:3px;background:var(--tint)}
 .tn-m-gcard{display:flex;flex-direction:column;align-items:stretch;gap:6px;width:100%;text-align:center;-webkit-touch-callout:none}
 .tn-m-av{position:relative;display:block;width:100%;aspect-ratio:1;border-radius:18px;overflow:hidden;background:var(--fill-3)}
+.tn-m-av{transition:transform .15s var(--ease-ios)}
 .tn-m-gcard:active .tn-m-av{transform:scale(.96)}
 .tn-m-gname{font-size:var(--fs-footnote);line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tn-m-gcount{font-size:12px;color:var(--label-2);margin-top:-4px}
 .tn-m-chips{display:flex;gap:8px;overflow-x:auto;padding:12px 0 2px;margin:0 -16px;padding-left:16px;padding-right:16px;scrollbar-width:none}
 .tn-m-chips::-webkit-scrollbar{display:none}
 .tn-m-chip{flex:none;min-height:34px;padding:0 14px;border-radius:17px;background:var(--bg-grouped-2);color:var(--label);font-size:var(--fs-subhead,15px);white-space:nowrap}
+.tn-m-chip{transition:opacity .15s,transform .15s var(--ease-ios)}
+.tn-m-chip:active{opacity:.6;transform:scale(.96)}
 .tn-m-chip.on{background:var(--tint);color:var(--on-tint);font-weight:600}
 .tn-m-shelf{display:flex;gap:10px;overflow-x:auto;margin:0 -16px;padding:4px 16px 2px;scrollbar-width:none;scroll-snap-type:x proximity}
 .tn-m-shelf::-webkit-scrollbar{display:none}
-.tn-m-shelf>*{flex:none;width:31%;scroll-snap-align:start}
+.tn-m-shelf>*{flex:none;scroll-snap-align:start}
+.tn-m-shelf>.tn-m-tile{width:31%}
+.tn-m-shelf>[data-err],.tn-m-shelf>.note{width:100%;white-space:normal}
 .tn-m-shelf .tn-m-gcard{width:22%}
 .tn-m-search{display:flex;gap:8px;align-items:center;margin-top:10px}
 .tn-m-search input{flex:1}
@@ -106,6 +122,8 @@ const CSS = `
 .tn-m-meta{margin-top:4px;color:var(--label-2);font-size:var(--fs-footnote)}
 .tn-m-vids{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 .tn-m-ph{position:relative;display:block;width:100%;aspect-ratio:2/3;border-radius:8px;overflow:hidden;background:var(--fill-3);-webkit-touch-callout:none}
+.tn-m-ph{transition:opacity .15s}
+.tn-m-ph:active{opacity:.7}
 .tn-m-ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s;pointer-events:none}
 .tn-m-viewer{position:fixed;inset:0;z-index:120;background:#000;color:#fff;touch-action:none;opacity:0;transition:opacity .2s}
 .tn-m-viewer.is-open{opacity:1}
@@ -116,7 +134,7 @@ const CSS = `
 .tn-m-zoom.is-zoomed{overflow:auto;display:block}
 .tn-m-zoom img{max-width:100%;max-height:100%;object-fit:contain;-webkit-user-drag:none;user-select:none;-webkit-touch-callout:none;transition:opacity .2s}
 .tn-m-zoom.is-zoomed img{max-width:none;max-height:none}
-.tn-m-vbar{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;justify-content:space-between;padding:calc(var(--safe-top) + 4px) 8px 10px;
+.tn-m-vbar{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;justify-content:space-between;padding:calc(var(--safe-top) + 4px) max(8px,var(--safe-right)) 10px max(8px,var(--safe-left));
   background:linear-gradient(rgba(0,0,0,.55),transparent);transition:opacity .2s;z-index:2}
 .tn-m-viewer.chrome-off .tn-m-vbar{opacity:0;pointer-events:none}
 .tn-m-vbar button{min-width:44px;min-height:44px;display:flex;align-items:center;justify-content:center;color:#fff;background:transparent;border:0}
@@ -133,6 +151,9 @@ const CSS = `
 .tn-m-srcicon{position:relative;display:inline-flex;width:42px;height:42px;border-radius:10px;overflow:hidden;background:var(--fill-3);align-items:center;justify-content:center;color:var(--tint);flex:none}
 .tn-m-srcicon img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}
 .tn-m-srcicon img.is-in{opacity:1}
+.tn-m-errbox{margin-top:12px}
+.tn-m-errbox .acts{display:flex;gap:8px;align-items:center}
+.tn-m-errbox .acts .btn{flex:1;margin:0}
 `;
 
 let styled = false;
@@ -144,7 +165,203 @@ function ensureStyle(): void {
   document.head.append(s);
 }
 
+// Images of sources that need headers: fetched by the core when they near the screen, shown as blob URLs.
+const relayCache = new Map<string, string>();
+const RELAY_CACHE_MAX = 250;
+const RELAY_PARALLEL = 4;
+let relayActive = 0;
+const relayWaiting: (() => void)[] = [];
+
+async function relayUrl(sourceId: string, url: string, alive: () => boolean = () => true): Promise<string> {
+  const hit = relayCache.get(url);
+  if (hit) {
+    relayCache.delete(url);
+    relayCache.set(url, hit);
+    return hit;
+  }
+  if (relayActive >= RELAY_PARALLEL) await new Promise<void>((resolve) => relayWaiting.push(resolve));
+  if (!alive()) {
+    relayWaiting.shift()?.(); // pass the turn on: this picture left the screen while it waited
+    throw new Error('gone');
+  }
+  relayActive++;
+  try {
+    const r = await callCore<{ type: string; base64: string }>('media.image', { sourceId, url });
+    const bin = atob(r.base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const obj = URL.createObjectURL(new Blob([bytes], { type: r.type }));
+    relayCache.set(url, obj);
+    if (relayCache.size > RELAY_CACHE_MAX) {
+      const [oldUrl, oldObj] = relayCache.entries().next().value as [string, string];
+      relayCache.delete(oldUrl);
+      URL.revokeObjectURL(oldObj);
+    }
+    return obj;
+  } finally {
+    relayActive--;
+    relayWaiting.shift()?.();
+  }
+}
+
+/** Points `el` at `url`: straight from the site, or through the core for sources that need headers. */
+function setImage(el: HTMLImageElement, url: string, sourceId: string | undefined): void {
+  if (!sourceId) {
+    el.src = url;
+    return;
+  }
+  void relayUrl(sourceId, url, () => el.isConnected)
+    .then((u) => {
+      if (el.isConnected) el.src = u;
+    })
+    .catch(() => {
+      if (el.isConnected) el.remove();
+    });
+}
+
+let relayIO: IntersectionObserver | null = null;
+function watchRelayed(root: HTMLElement): void {
+  relayIO ??= new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        const el = e.target as HTMLImageElement;
+        relayIO?.unobserve(el);
+        const url = el.dataset.relay;
+        const sid = el.dataset.sid;
+        el.removeAttribute('data-relay');
+        if (url && sid) setImage(el, url, sid);
+      }
+    },
+    { rootMargin: '400px' },
+  );
+  for (const el of root.querySelectorAll<HTMLImageElement>('img[data-relay]')) relayIO.observe(el);
+}
+
+/** Gallery screens open: while any is, the app switcher shows a blur instead (PrivacyShield.swift). */
+let openScreens = 0;
+function mediaPanel(title: string, testId: string, screen?: SavedGallery): Panel {
+  const p = panel(title, testId);
+  if (openScreens++ === 0) void TachiNative.setPrivacyCover({ on: true }).catch(() => undefined);
+  if (screen) galleryStack.push(screen);
+  saveGalleryStack();
+  p.onClose(() => {
+    if (--openScreens === 0) void TachiNative.setPrivacyCover({ on: false }).catch(() => undefined);
+    if (screen) galleryStack.splice(galleryStack.lastIndexOf(screen), 1);
+    saveGalleryStack();
+  });
+  edgeSwipeBack(p);
+  return p;
+}
+
+/** Swipe from the left edge to go back, tracking the finger like the rest of the app (v1 navigator). */
+const EDGE_PX = 24;
+function edgeSwipeBack(p: Panel): void {
+  const root = p.root;
+  let x0 = 0;
+  let y0 = 0;
+  let t0 = 0;
+  let dx = 0;
+  let state: 'idle' | 'maybe' | 'drag' = 'idle';
+  root.addEventListener(
+    'touchstart',
+    (ev) => {
+      const t = ev.touches[0];
+      if (ev.touches.length !== 1 || !t || t.clientX > EDGE_PX) return;
+      x0 = t.clientX;
+      y0 = t.clientY;
+      t0 = Date.now();
+      dx = 0;
+      state = 'maybe';
+    },
+    { passive: true },
+  );
+  root.addEventListener(
+    'touchmove',
+    (ev) => {
+      const t = ev.touches[0];
+      if (state === 'idle' || !t) return;
+      dx = Math.max(0, t.clientX - x0);
+      if (state === 'maybe') {
+        if (Math.abs(t.clientY - y0) > 12 && Math.abs(t.clientY - y0) > dx) {
+          state = 'idle'; // a vertical scroll
+          return;
+        }
+        if (dx < 8) return;
+        state = 'drag';
+        root.style.transition = 'none';
+      }
+      ev.preventDefault();
+      root.style.transform = `translateX(${dx}px)`;
+    },
+    { passive: false },
+  );
+  const end = (cancelled: boolean): void => {
+    if (state !== 'drag') {
+      state = 'idle';
+      return;
+    }
+    state = 'idle';
+    const fast = dx / Math.max(1, Date.now() - t0) > 0.5;
+    root.style.transition = '';
+    root.style.transform = '';
+    if (!cancelled && (dx > root.clientWidth / 3 || (fast && dx > 40))) p.close();
+  };
+  root.addEventListener('touchend', () => end(false));
+  root.addEventListener('touchcancel', () => end(true));
+}
+
+// Gallery screens are remembered (device only) so a web view restart by iOS puts you back (recovery.ts).
+type SavedGallery =
+  | { t: 'source'; sourceId: string }
+  | { t: 'group'; sourceId: string; group: GroupCard }
+  | { t: 'post'; sourceId: string; post: MediaPost }
+  | { t: 'genres' }
+  | { t: 'genre'; genre: GenreEntry };
+const GALLERY_KEY = 'tachinovel.v2.galleries';
+const galleryStack: SavedGallery[] = [];
+let restoring = false;
+function saveGalleryStack(): void {
+  if (restoring) return;
+  try {
+    if (galleryStack.length) localStorage.setItem(GALLERY_KEY, JSON.stringify({ at: Date.now(), stack: galleryStack }));
+    else localStorage.removeItem(GALLERY_KEY);
+  } catch {
+    // storage unavailable: recovery lands on Browse
+  }
+}
+async function restoreGalleries(): Promise<void> {
+  type Saved = { at: number; stack: SavedGallery[] } | null;
+  let saved: Saved;
+  try {
+    saved = JSON.parse(localStorage.getItem(GALLERY_KEY) ?? 'null') as Saved;
+  } catch {
+    saved = null;
+  }
+  if (!saved || !Array.isArray(saved.stack) || Date.now() - saved.at > 30 * 60 * 1000) return;
+  await refreshMediaSources();
+  const find = (id: string): MediaSourceInfo | undefined => sources?.find((x) => x.id === id);
+  restoring = true;
+  try {
+    for (const e of saved.stack) {
+      if (e.t === 'genres') openGenres();
+      else if (e.t === 'genre') openGenre(e.genre);
+      else {
+        const src = find(e.sourceId);
+        if (!src) break;
+        if (e.t === 'source') openSource(src);
+        else if (e.t === 'group') openGroup(src, e.group);
+        else openPost(src, e.post);
+      }
+    }
+  } finally {
+    restoring = false;
+    saveGalleryStack();
+  }
+}
+
 function fadeIn(root: HTMLElement): void {
+  watchRelayed(root);
   for (const img of root.querySelectorAll<HTMLImageElement>('img[data-fade]')) {
     img.removeAttribute('data-fade');
     if (img.complete && img.naturalWidth > 0) img.classList.add('is-in');
@@ -155,16 +372,67 @@ function fadeIn(root: HTMLElement): void {
   }
 }
 
-function img(url: string | undefined, alt = ''): string {
-  return url ? `<img src="${esc(url)}" alt="${esc(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fade>` : '';
+function img(url: string | undefined, alt = '', relay?: string): string {
+  if (!url) return '';
+  if (relay) return `<img data-relay="${esc(url)}" data-sid="${esc(relay)}" alt="${esc(alt)}" decoding="async" data-fade>`;
+  return `<img src="${esc(url)}" alt="${esc(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fade>`;
 }
 
 function emptyHtml(title: string, message: string): string {
   return `<div class="tn-m-empty"><b>${esc(title)}</b>${esc(message)}</div>`;
 }
 
+/** A bot check (Cloudflare and the like) stopped the request: Kasta passes it once in the check screen. */
+function isSiteCheck(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'CLOUDFLARE';
+}
+
+/** "Verify Site" for a bot-check error (handled by installGalleries' listener, then the box's retry runs). */
+function verifyHtml(err: unknown, sourceId: string | undefined): string {
+  return sourceId && isSiteCheck(err) ? `<button type="button" class="btn" style="width:auto;margin:0 8px 0 0" data-verify="${esc(sourceId)}">Verify Site</button>` : '';
+}
+
 function errText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function errCode(err: unknown): string {
+  return typeof err === 'object' && err !== null && typeof (err as { code?: unknown }).code === 'string' ? (err as { code: string }).code : '';
+}
+
+/** The house wording (feedback.tsx ErrorState): offline / can't connect / verification / generic. */
+function errTitle(err: unknown): string {
+  if (!navigator.onLine) return 'You’re Offline';
+  if (isSiteCheck(err)) return 'Verification Needed';
+  if (errCode(err) === 'NETWORK' || errCode(err) === 'TIMEOUT') return 'Can’t Connect';
+  return 'Something Went Wrong';
+}
+
+/**
+ * An error card with Try Again (data-retry) and, for a bot check, Verify Site. Boxes still on screen retry by
+ * themselves when the connection comes back (installGalleries' "online" listener).
+ */
+function errBox(err: unknown, sourceId: string | undefined, compact = false): string {
+  const msg = !navigator.onLine ? 'Connect to the internet and try again.' : errText(err);
+  if (compact) {
+    return `<div data-err class="tn-m-errbox" style="display:flex;align-items:center;gap:8px;margin:0"><p class="note" style="padding-left:0;flex:1"><b>${esc(errTitle(err))}.</b> ${esc(msg)}</p>${verifyHtml(err, sourceId)}<button type="button" class="link" data-retry>Try Again</button></div>`;
+  }
+  return `<div data-err class="tn-m-errbox"><div class="card"><div class="row">${icon(navigator.onLine ? 'exclamationmark.triangle' : 'wifi.slash', 20, 'warn')}<div class="main"><b>${esc(errTitle(err))}</b><br>${esc(msg)}</div></div></div><div class="acts">${verifyHtml(err, sourceId)}<button type="button" class="btn alt" data-retry>Try Again</button></div></div>`;
+}
+
+/** One screen per tap: a fast double tap must not stack two copies of a screen (or two playing videos). */
+let openLockUntil = 0;
+function tapOk(): boolean {
+  const now = Date.now();
+  if (now < openLockUntil) return false;
+  openLockUntil = now + 500;
+  return true;
+}
+
+/** Follows or watch progress changed: open source screens refresh their shelves and resume bars. */
+const MEDIA_STATE_CHANGED = 'tn-media-state-changed';
+function stateChanged(): void {
+  window.dispatchEvent(new Event(MEDIA_STATE_CHANGED));
 }
 
 function haptic(): void {
@@ -175,16 +443,22 @@ function haptic(): void {
 // Browse › Galleries block
 
 let sources: MediaSourceInfo[] | null = null;
+let sourcesFailed = false;
 let loadingSources: Promise<void> | null = null;
 
 export function refreshMediaSources(): Promise<void> {
   loadingSources ??= callCore<MediaSourceInfo[]>('media.sources')
     .then((list) => {
       sources = Array.isArray(list) ? list : [];
-      window.dispatchEvent(new Event(MEDIA_SOURCES_CHANGED));
+      sourcesFailed = false;
     })
     .catch(() => {
+      // Keep what was listed; with nothing yet, Browse shows a retry row, not an empty "Add" list.
+      sourcesFailed = sources === null;
       sources = sources ?? [];
+    })
+    .then(() => {
+      window.dispatchEvent(new Event(MEDIA_SOURCES_CHANGED));
     })
     .finally(() => {
       loadingSources = null;
@@ -212,20 +486,28 @@ function sourceIcon(s: MediaSourceInfo): string {
 export function addGalleriesBlock(): void {
   const list = document.querySelector<HTMLElement>('[data-testid="screen-browse"] [data-testid="source-list"], [data-testid="source-list"]');
   if (!list) return;
-  if (sources === null) {
-    void refreshMediaSources();
-    return;
-  }
-  const key = JSON.stringify(sources.map((s) => [s.id, s.name, s.icon, s.kinds]));
   let block = list.querySelector<HTMLElement>(':scope > [data-testid="galleries"]');
-  if (block && block.dataset.key === key) return;
   ensureStyle();
   if (!block) {
     block = document.createElement('div');
     block.dataset.testid = 'galleries';
     list.prepend(block);
   }
+  if (sources === null) {
+    // Reserve the block's space while the list loads (no jump when it arrives).
+    if (block.dataset.key !== 'loading') {
+      block.dataset.key = 'loading';
+      block.innerHTML = `<h3 class="list-header">Galleries</h3><div class="src-row"><span class="src-main tap-row" aria-hidden="true"><span class="tn-m-srcicon skel"></span><span class="src-text"><span class="skel" style="display:block;width:50%;height:14px;border-radius:4px"></span></span></span></div>`;
+    }
+    void refreshMediaSources();
+    return;
+  }
+  const key = sourcesFailed ? 'failed' : JSON.stringify(sources.map((s) => [s.id, s.name, s.icon, s.kinds]));
+  if (block.dataset.key === key) return;
   block.dataset.key = key;
+  if (sourcesFailed) {
+    block.innerHTML = `<h3 class="list-header">Galleries</h3><div class="src-row"><button type="button" class="src-main tap tap-row" data-media-reload><span class="tn-m-srcicon" aria-hidden="true">${icon('arrow.clockwise', 20)}</span><span class="src-text"><span class="src-name ellipsis">Couldn’t Load Gallery Sources</span><span class="src-sub ellipsis">Tap to try again</span></span></button></div>`;
+  }
   const rows = sources
     .map(
       (s) =>
@@ -236,20 +518,26 @@ export function addGalleriesBlock(): void {
     ? `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-genres data-testid="gallery-genres"><span class="tn-m-srcicon" aria-hidden="true">${icon('tag', 20)}</span><span class="src-text"><span class="src-name ellipsis">Genres</span><span class="src-sub ellipsis">One genre across every gallery source</span></span></button></div>`
     : '';
   const add = `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-add data-testid="gallery-add"><span class="tn-m-srcicon" aria-hidden="true">${icon('plus', 20)}</span><span class="src-text"><span class="src-name ellipsis">${sources.length ? 'Add Gallery Source' : 'Add a Gallery Source'}</span><span class="src-sub ellipsis">A photo &amp; video source file from Files</span></span></button></div>`;
-  block.innerHTML = `<h3 class="list-header">Galleries</h3>${genres}${rows}${add}`;
+  if (!sourcesFailed) block.innerHTML = `<h3 class="list-header">Galleries</h3>${genres}${rows}${add}`;
   fadeIn(block);
   if (!block.dataset.wired) {
     block.dataset.wired = '1';
     block.addEventListener('click', (ev) => {
       const t = ev.target as Element;
+      if (t.closest('[data-media-reload]')) {
+        sources = null;
+        sourcesFailed = false;
+        void refreshMediaSources();
+        return;
+      }
       const src = t.closest<HTMLElement>('[data-media-src]');
       if (src) {
         const s = sources?.find((x) => x.id === src.dataset.mediaSrc);
-        if (s) openSource(s);
+        if (s && tapOk()) openSource(s);
         return;
       }
       if (t.closest('[data-media-genres]')) {
-        openGenres();
+        if (tapOk()) openGenres();
         return;
       }
       if (t.closest('[data-media-add]')) void addSource();
@@ -267,15 +555,15 @@ interface PostGridCtx {
   resume?: Map<string, number>;
 }
 
-function postTile(p: MediaPost, resume?: number): string {
+function postTile(p: MediaPost, resume?: number, relay?: string): string {
   const badge = p.hasVideo
     ? `<span class="tn-m-badge">${icon('play.fill', 11)}${p.photoCount ? ` ${p.photoCount}` : ''}</span>`
     : `<span class="tn-m-badge">${icon('photo.on.rectangle', 12)}${p.photoCount ? ` ${p.photoCount}` : ''}</span>`;
-  return `<button type="button" class="tn-m-tile" data-post="${esc(p.id)}" aria-label="${esc(p.title)}${p.hasVideo ? ', video' : ''}">${img(p.cover)}${badge}<span class="tn-m-cap">${esc(p.title)}</span>${resume ? `<span class="tn-m-resume" style="width:${Math.round(Math.min(1, resume) * 100)}%"></span>` : ''}</button>`;
+  return `<button type="button" class="tn-m-tile" data-post="${esc(p.id)}" aria-label="${esc(p.title)}${p.hasVideo ? ', video' : ''}">${img(p.cover, '', relay)}${badge}<span class="tn-m-cap">${esc(p.title)}</span>${resume ? `<span class="tn-m-resume" style="width:${Math.round(Math.min(1, resume) * 100)}%"></span>` : ''}</button>`;
 }
 
-function groupCard(g: GroupCard): string {
-  return `<button type="button" class="tn-m-gcard" data-group="${esc(g.kind)}|${esc(g.id)}" aria-label="${esc(g.name)}"><span class="tn-m-av">${img(g.cover)}</span><span class="tn-m-gname">${esc(g.name)}</span>${g.count !== undefined ? `<span class="tn-m-gcount">${g.count}</span>` : ''}</button>`;
+function groupCard(g: GroupCard, relay?: string): string {
+  return `<button type="button" class="tn-m-gcard" data-group="${esc(g.kind)}|${esc(g.id)}" aria-label="${esc(g.name)}"><span class="tn-m-av">${img(g.cover, '', relay)}</span><span class="tn-m-gname">${esc(g.name)}</span>${g.count !== undefined ? `<span class="tn-m-gcount">${g.count}</span>` : ''}</button>`;
 }
 
 /** Infinite paging into `grid`: loads page 1 now and the next page when the sentinel nears the screen. */
@@ -286,6 +574,7 @@ function pager<T>(
   render: (items: T[]) => string,
   empty: () => string,
   gridClass = 'tn-m-grid',
+  sourceId?: string,
 ): { stop: () => void } {
   let page = 1;
   let busy = false;
@@ -333,15 +622,15 @@ function pager<T>(
     } catch (err) {
       if (stopped) return;
       if (first) {
-        host.innerHTML = `<div class="card"><div class="row">${icon('exclamationmark.triangle', 20, 'warn')}<div class="main">${esc(errText(err))}</div></div></div><button type="button" class="btn alt" data-retry>Try Again</button>`;
+        host.innerHTML = errBox(err, sourceId);
         host.querySelector('[data-retry]')?.addEventListener('click', start);
         done = true;
         return;
       }
       // Wait for a tap: no automatic retries against a failing site.
       failed = true;
-      more.innerHTML = `<button type="button" class="link">Couldn't load more. Try Again</button>`;
-      more.querySelector('button')?.addEventListener('click', () => {
+      more.innerHTML = `<span data-err style="display:flex;align-items:center;gap:8px">${navigator.onLine ? '' : '<span>You’re offline.</span>'}${verifyHtml(err, sourceId)}<button type="button" class="link" data-retry>Couldn’t load more. Try Again</button></span>`;
+      more.querySelector('[data-retry]')?.addEventListener('click', () => {
         failed = false;
         void next();
       });
@@ -375,7 +664,7 @@ function lazyGroupCovers(scroller: HTMLElement, root: HTMLElement, source: Media
             g.cover = r.cover;
             const av = el.querySelector('.tn-m-av');
             if (av && !av.querySelector('img')) {
-              av.innerHTML = img(r.cover);
+              av.innerHTML = img(r.cover, '', relayOf(source));
               fadeIn(av as HTMLElement);
             }
           })
@@ -452,7 +741,7 @@ function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, Group
     suppressClick = true;
     setTimeout(() => (suppressClick = false), 400);
     const post = ctx.posts.get(tile?.dataset.post ?? '');
-    if (open && post) openPost(ctx.source, post, { autoplay: true, startAt: p.position() });
+    if (open && post && tapOk()) openPost(ctx.source, post, { autoplay: true, startAt: p.position() });
   };
   // Let go over the preview to open it; slide off it (or a system cancel) just closes it.
   root.addEventListener('pointerup', (ev) => release(peek?.contains(ev.clientX, ev.clientY) ?? false));
@@ -468,13 +757,13 @@ function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, Group
     const tile = t.closest<HTMLElement>('[data-post]');
     if (tile) {
       const post = ctx.posts.get(tile.dataset.post ?? '');
-      if (post) openPost(ctx.source, post, { autoplay: post.hasVideo });
+      if (post && tapOk()) openPost(ctx.source, post, { autoplay: post.hasVideo });
       return;
     }
     const g = t.closest<HTMLElement>('[data-group]');
     if (g) {
       const card = groups.get(g.dataset.group ?? '');
-      if (card) openGroup(ctx.source, card);
+      if (card && tapOk()) openGroup(ctx.source, card);
     }
   });
 }
@@ -495,8 +784,9 @@ function openPeek(source: MediaSourceInfo, post: MediaPost): Peek {
   const root = document.createElement('div');
   root.className = 'tn-m-peek';
   root.setAttribute('aria-hidden', 'true');
-  root.innerHTML = `<div class="card">${post.cover ? `<img src="${esc(post.cover)}" alt="" referrerpolicy="no-referrer">` : ''}</div><div class="t">${esc(post.title)}</div><div class="hint">Let go to open · slide off to cancel</div>`;
+  root.innerHTML = `<div class="card">${post.cover ? (relayOf(source) ? img(post.cover, '', relayOf(source)) : `<img src="${esc(post.cover)}" alt="" referrerpolicy="no-referrer">`) : ''}</div><div class="t">${esc(post.title)}</div><div class="hint">Let go to open · slide off to cancel</div>`;
   document.body.append(root);
+  fadeIn(root);
   requestAnimationFrame(() => root.classList.add('is-open'));
   const card = root.querySelector('.card') as HTMLElement;
   let closed = false;
@@ -509,7 +799,7 @@ function openPeek(source: MediaSourceInfo, post: MediaPost): Peek {
       const v = d.videos[0];
       if (v) {
         const s = await callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref });
-        if (closed) return;
+        if (closed || (s.headers && Object.keys(s.headers).length)) return; // needs the native player: cover stays
         video = document.createElement('video');
         video.muted = true;
         video.playsInline = true;
@@ -519,7 +809,9 @@ function openPeek(source: MediaSourceInfo, post: MediaPost): Peek {
         video.addEventListener('loadedmetadata', () => {
           if (!video) return;
           card.style.setProperty('--ar', `${video.videoWidth || 16}/${video.videoHeight || 9}`);
-          video.currentTime = peekStart(video.duration);
+          // Where you stopped watching, else a quarter in.
+          const saved = resumeAt(d.position, d.duration);
+          video.currentTime = saved > 0 && saved < video.duration ? saved : peekStart(video.duration);
           void video.play().catch(() => undefined);
         });
         video.src = s.url;
@@ -534,7 +826,7 @@ function openPeek(source: MediaSourceInfo, post: MediaPost): Peek {
         const el = card.querySelector('img') ?? card.appendChild(document.createElement('img'));
         const tick = (): void => {
           const p = photos[i % photos.length];
-          if (p) el.src = p.url;
+          if (p) setImage(el, p.url, relayOf(source));
           i++;
         };
         tick();
@@ -572,7 +864,7 @@ type SourceTab = 'latest' | GroupKind;
 
 export function openSource(source: MediaSourceInfo): Panel {
   ensureStyle();
-  const p = panel(source.name, 'media-source');
+  const p = mediaPanel(source.name, 'media-source', { t: 'source', sourceId: source.id });
   const posts = new Map<string, MediaPost>();
   const groups = new Map<string, GroupCard>();
   const resume = new Map<string, number>();
@@ -582,15 +874,34 @@ export function openSource(source: MediaSourceInfo): Panel {
   let query = '';
   let stopPager: (() => void) | null = null;
   const stopCovers = lazyGroupCovers(p.body, p.body, source, groups);
+  // Shelves (Continue Watching / Following / Recently Viewed) refresh when a screen above changed them.
+  const onState = (): void => {
+    const host = p.body.querySelector<HTMLElement>('[data-shelves]');
+    if (host && tab === 'latest' && !query) void renderShelves(host);
+  };
+  window.addEventListener(MEDIA_STATE_CHANGED, onState);
   p.onClose(() => {
     stopPager?.();
     stopCovers();
+    window.removeEventListener(MEDIA_STATE_CHANGED, onState);
   });
 
   p.right.innerHTML = `<button type="button" data-act="menu" aria-label="More">${icon('ellipsis.circle', 22)}</button>`;
   p.right.querySelector('[data-act="menu"]')?.addEventListener('click', () => {
-    void confirmStep(`Remove ${source.name}?`, 'Its follows and recently viewed list go too. You can add the file again later.', 'Remove').then(async (yes) => {
-      if (!yes) return;
+    void actionSheet({ title: source.name, actions: [{ title: 'Clear Recently Viewed' }, { title: 'Remove Source', destructive: true }], cancel: 'Cancel' }).then(async (choice) => {
+      if (choice === 0) {
+        if (!(await confirmStep('Clear Recently Viewed?', `Continue Watching and Recently Viewed for ${source.name} are emptied. Follows stay.`, 'Clear'))) return;
+        try {
+          await callCore('media.history.clear', { sourceId: source.id });
+          stateChanged();
+          toast('Recently viewed cleared');
+        } catch (err) {
+          toast(errText(err), true);
+        }
+        return;
+      }
+      if (choice !== 1) return;
+      if (!(await confirmStep(`Remove ${source.name}?`, 'Its follows and recently viewed list go too. You can add the file again later.', 'Remove'))) return;
       try {
         await callCore('media.remove', { sourceId: source.id });
         await refreshMediaSources();
@@ -604,16 +915,17 @@ export function openSource(source: MediaSourceInfo): Panel {
 
   const tabs: [SourceTab, string][] = [['latest', 'Latest'], ...(source.kinds ?? ['person', 'series']).map((k): [SourceTab, string] => [k, source.groupLabels[k] ?? k])];
 
+  /** The whole screen (tab change). Typing in search re-renders only the list (renderList). */
   const render = (): void => {
     stopPager?.();
     stopPager = null;
     const tabBar = `<div class="seg-bar"><div class="segmented" role="tablist" aria-label="Show" style="--n:${tabs.length};--i:${tabs.findIndex(([t]) => t === tab)}"><div class="segmented-thumb"></div>${tabs
       .map(([t, label]) => `<button type="button" role="tab" class="segmented-item${t === tab ? ' is-selected' : ''}" aria-selected="${t === tab}" data-tab="${t}">${esc(label)}</button>`)
       .join('')}</div></div>`;
-    const search = `<div class="tn-m-search"><input type="text" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="${tab === 'latest' ? `Search ${esc(source.name)}` : `Search ${esc(source.groupLabels[tab])}`}" value="${esc(query)}" data-search></div>`;
+    const search = `<div class="tn-m-search"><input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search" placeholder="${tab === 'latest' ? `Search ${esc(source.name)}` : `Search ${esc(source.groupLabels[tab])}`}" value="${esc(query)}" data-search></div>`;
     const chips =
-      tab === 'latest' && !query
-        ? `<div class="tn-m-chips" role="tablist">${(
+      tab === 'latest'
+        ? `<div class="tn-m-chips" role="tablist" data-chips${query ? ' hidden' : ''}>${(
             [
               ['all', 'All'],
               ['video', 'Videos'],
@@ -623,30 +935,58 @@ export function openSource(source: MediaSourceInfo): Panel {
             .map(([f, label]) => `<button type="button" class="tn-m-chip${f === filter ? ' on' : ''}" data-filter="${f}" role="tab" aria-selected="${f === filter}">${label}</button>`)
             .join('')}</div>`
         : '';
-    p.body.innerHTML = `${tabBar}${search}${chips}<div data-shelves></div><div data-list></div>`;
+    p.body.innerHTML = `${tabBar}${search}${chips}<div data-shelves>${tab === 'latest' && !query ? shelvesHtml : ''}</div><div data-list></div>`;
+    if (shelvesHtml) fadeIn(p.body.querySelector('[data-shelves]') as HTMLElement);
+    renderList(true);
+  };
+
+  /** Shelves first (local, a few ms) so the grid doesn't jump down when they arrive. */
+  const renderList = (fresh: boolean): void => {
+    stopPager?.();
+    stopPager = null;
     const list = p.body.querySelector('[data-list]') as HTMLElement;
+    const shelves = p.body.querySelector('[data-shelves]') as HTMLElement;
+    p.body.querySelector('[data-chips]')?.toggleAttribute('hidden', !!query);
     if (tab === 'latest') {
-      if (!query && filter === 'all') void renderShelves(p.body.querySelector('[data-shelves]') as HTMLElement);
-      stopPager = pager(
+      if (query) shelves.innerHTML = '';
+      const first = !query && (fresh || !shelves.innerHTML) ? renderShelves(shelves) : Promise.resolve();
+      void first.finally(() => {
+        if (!list.isConnected) return;
+        startLatest(list);
+      });
+    } else {
+      startGroups(list);
+    }
+  };
+
+  const startLatest = (list: HTMLElement): void => {
+    stopPager?.();
+    stopPager = pager(
         p.body,
         list,
         (page) => (query ? callCore<MediaPage<MediaPost>>('media.search', { sourceId: source.id, query, page }) : callCore<MediaPage<MediaPost>>('media.latest', { sourceId: source.id, page, filter })),
-        (items) => items.map((x) => (posts.set(x.id, x), postTile(x, resume.get(x.id)))).join(''),
+        (items) => items.map((x) => (posts.set(x.id, x), postTile(x, resume.get(x.id), relayOf(source)))).join(''),
         () => (query ? emptyHtml('No Results', `Nothing on ${source.name} matches "${query}".`) : emptyHtml('Nothing Here', 'This source has no posts of this kind.')),
+        'tn-m-grid',
+        source.id,
       ).stop;
-    } else {
-      const kind = tab;
+  };
+
+  const startGroups = (list: HTMLElement): void => {
+      const kind = tab as GroupKind;
+      stopPager?.();
       stopPager = pager(
         p.body,
         list,
         (page) => callCore<MediaPage<GroupCard>>('media.groups', { sourceId: source.id, kind, page, ...(query ? { query } : {}) }),
-        (items) => items.map((g) => (groups.set(`${g.kind}|${g.id}`, g), groupCard(g))).join(''),
+        (items) => items.map((g) => (groups.set(`${g.kind}|${g.id}`, g), groupCard(g, relayOf(source)))).join(''),
         () => emptyHtml('No Results', query ? `No ${source.groupLabels[kind].toLowerCase()} match "${query}".` : 'This source lists none.'),
         'tn-m-grid g3',
+        source.id,
       ).stop;
-    }
   };
 
+  let shelvesHtml = '';
   async function renderShelves(host: HTMLElement): Promise<void> {
     try {
       const [hist, follows] = await Promise.all([callCore<HistoryEntry[]>('media.history'), callCore<FollowEntry[]>('media.follows')]);
@@ -662,7 +1002,7 @@ export function openSource(source: MediaSourceInfo): Panel {
             posts.set(post.id, post);
             const frac = h.duration && h.position ? h.position / h.duration : 0;
             resume.set(post.id, frac);
-            return postTile(post, frac);
+            return postTile(post, frac, relayOf(source));
           })
           .join('')}</div>`;
       }
@@ -671,7 +1011,7 @@ export function openSource(source: MediaSourceInfo): Panel {
           .map((f) => {
             const g: GroupCard = { ...f.group, ...(f.cover ? { cover: f.cover } : {}) };
             groups.set(`${g.kind}|${g.id}`, g);
-            return groupCard(g);
+            return groupCard(g, relayOf(source));
           })
           .join('')}</div>`;
       }
@@ -680,13 +1020,20 @@ export function openSource(source: MediaSourceInfo): Panel {
           .map((h) => {
             const post: MediaPost = { ...h.post };
             posts.set(post.id, post);
-            return postTile(post);
+            return postTile(post, undefined, relayOf(source));
           })
           .join('')}</div>`;
       }
-      if (html && host.isConnected) {
-        host.innerHTML = `${html}<div class="sec">Latest</div>`;
+      shelvesHtml = html ? `${html}<div class="sec">Latest</div>` : '';
+      if (host.isConnected && host.innerHTML !== shelvesHtml) {
+        host.innerHTML = shelvesHtml;
         fadeIn(host);
+      }
+      // Resume bars on tiles already in the grid.
+      for (const t of p.body.querySelectorAll<HTMLElement>('[data-list] [data-post]')) {
+        const frac = resume.get(t.dataset.post ?? '');
+        const bar = t.querySelector<HTMLElement>('.tn-m-resume');
+        if (frac && bar) bar.style.width = `${Math.round(Math.min(1, frac) * 100)}%`;
       }
     } catch {
       // shelves are extras
@@ -712,7 +1059,11 @@ export function openSource(source: MediaSourceInfo): Panel {
       const next = f.dataset.filter as PostFilter;
       if (next !== filter) {
         filter = next;
-        render();
+        for (const c of p.body.querySelectorAll<HTMLElement>('[data-filter]')) {
+          c.classList.toggle('on', c === f);
+          c.setAttribute('aria-selected', String(c === f));
+        }
+        renderList(false);
       }
     }
   });
@@ -721,19 +1072,22 @@ export function openSource(source: MediaSourceInfo): Panel {
     const input = (ev.target as Element).closest<HTMLInputElement>('[data-search]');
     if (!input) return;
     clearTimeout(debounce);
-    const run = (): void => {
-      if (input.value.trim() === query) return;
-      query = input.value.trim();
-      render();
-      const again = p.body.querySelector<HTMLInputElement>('[data-search]');
-      again?.focus();
-      again?.setSelectionRange(again.value.length, again.value.length);
-    };
+    // Japanese/emoji input: wait until the word is committed.
+    if ((ev).isComposing) return;
     // Group names filter instantly (the core has them all); post search waits for a pause in typing.
-    debounce = window.setTimeout(run, tab === 'latest' ? 450 : 200);
+    debounce = window.setTimeout(() => runSearch(input), tab === 'latest' ? 450 : 200);
   });
+  const runSearch = (input: HTMLInputElement): void => {
+    clearTimeout(debounce);
+    if (input.value.trim() === query) return;
+    query = input.value.trim();
+    renderList(false);
+  };
   p.body.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') (ev.target as HTMLElement).blur?.();
+    const input = (ev.target as Element).closest<HTMLInputElement>('[data-search]');
+    if (ev.key !== 'Enter' || !input || ev.isComposing) return;
+    runSearch(input); // Search on the keyboard: now, no waiting
+    input.blur();
   });
   render();
   return p;
@@ -744,11 +1098,12 @@ export function openSource(source: MediaSourceInfo): Panel {
 
 export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
   ensureStyle();
-  const p = panel(group.name, 'media-group');
+  const p = mediaPanel(group.name, 'media-group', { t: 'group', sourceId: source.id, group: { kind: group.kind, id: group.id, name: group.name, ...(group.count !== undefined ? { count: group.count } : {}), ...(group.cover ? { cover: group.cover } : {}) } });
   const posts = new Map<string, MediaPost>();
   const ctx: PostGridCtx = { source, posts };
   let filter: PostFilter = 'all';
   let following = false;
+  let touched = false;
   let stopPager: (() => void) | null = null;
   p.onClose(() => stopPager?.());
 
@@ -758,17 +1113,22 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
   drawFollow();
   void callCore<FollowEntry[]>('media.follows')
     .then((list) => {
+      if (touched) return; // the heart was tapped before the list arrived: that wins
       following = list.some((f) => f.sourceId === source.id && f.group.kind === group.kind && f.group.id === group.id);
       drawFollow();
     })
     .catch(() => undefined);
   p.right.addEventListener('click', (ev) => {
     if (!(ev.target as Element).closest('[data-act="follow"]')) return;
+    touched = true;
     following = !following;
     drawFollow();
     haptic();
     void callCore('media.follow', { sourceId: source.id, group: { kind: group.kind, id: group.id, name: group.name }, on: following })
-      .then(() => toast(following ? `Following ${group.name}` : `Unfollowed ${group.name}`))
+      .then(() => {
+        toast(following ? `Following ${group.name}` : `Unfollowed ${group.name}`);
+        stateChanged();
+      })
       .catch((err: unknown) => {
         following = !following;
         drawFollow();
@@ -793,8 +1153,10 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
       p.body,
       p.body.querySelector('[data-list]') as HTMLElement,
       (page) => callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: source.id, group: { kind: group.kind, id: group.id, name: group.name }, page, filter }),
-      (items) => items.map((x) => (posts.set(x.id, x), postTile(x))).join(''),
+      (items) => items.map((x) => (posts.set(x.id, x), postTile(x, undefined, relayOf(source)))).join(''),
       () => emptyHtml(filter === 'video' ? 'No Videos' : filter === 'photo' ? 'No Photo Sets' : 'Nothing Here', `${group.name} has none on ${source.name}.`),
+      'tn-m-grid',
+      source.id,
     ).stop;
   };
   wireGrid(p.body, ctx, new Map());
@@ -805,6 +1167,7 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
     if (next === filter) return;
     filter = next;
     render();
+    p.body.scrollTop = 0;
   });
   render();
   return p;
@@ -815,36 +1178,79 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
 
 export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autoplay?: boolean; startAt?: number } = {}): Panel {
   ensureStyle();
-  const p = panel(post.title || source.name, 'media-post');
+  const p = mediaPanel(post.title || source.name, 'media-post', {
+    t: 'post',
+    sourceId: source.id,
+    post: { id: post.id, title: post.title, hasVideo: post.hasVideo, ...(post.cover ? { cover: post.cover } : {}), ...(post.date ? { date: post.date } : {}) },
+  });
   let detail: PostDetail | null = null;
   let video: HTMLVideoElement | null = null;
+  /** Which of the post's videos `video` is: only the first one's position is the post's resume point. */
+  let videoIndex = -1;
+  /** Where that video started: a few seconds must actually be watched before it counts as progress. */
+  let videoFrom = 0;
   let lastSave = 0;
   let current = 0;
   let playToken = 0;
+  let closed = false;
+  let photoIO: IntersectionObserver | null = null;
+  p.onClose(() => photoIO?.disconnect());
+  /** Seconds that must be watched past the start before a position is saved (a preview or a stray tap isn't). */
+  const WATCHED_S = 5;
 
+  const saveAt = (position: number, duration: number): void => {
+    void callCore('media.progress', { sourceId: source.id, postId: post.id, position, duration })
+      .then(() => stateChanged())
+      .catch(() => undefined);
+  };
   const save = (force = false): void => {
-    if (!video || !detail || !Number.isFinite(video.duration) || video.currentTime <= 0) return;
+    if (!video || videoIndex !== 0 || !detail || !Number.isFinite(video.duration) || video.currentTime <= 0) return;
+    if (Math.abs(video.currentTime - videoFrom) < WATCHED_S) return;
     const now = Date.now();
     if (!force && now - lastSave < PROGRESS_EVERY_MS) return;
     lastSave = now;
-    void callCore('media.progress', { sourceId: source.id, postId: post.id, position: video.currentTime, duration: video.duration }).catch(() => undefined);
+    saveAt(video.currentTime, video.duration);
   };
   p.onClose(() => {
+    closed = true;
+    playToken++;
     save(true);
-    if (video) {
-      video.pause();
-      video.removeAttribute('src');
-      video.load();
+    if (!video) return;
+    const v = video;
+    // Picture in picture keeps playing after Back: park the element outside the screen until PiP ends.
+    const pip = (v as HTMLVideoElement & { webkitPresentationMode?: string }).webkitPresentationMode === 'picture-in-picture' || document.pictureInPictureElement === v;
+    if (pip) {
+      const parked = document.createElement('div');
+      parked.style.cssText = 'position:fixed;width:1px;height:1px;left:-10px;top:0;opacity:0;pointer-events:none';
+      parked.append(v);
+      document.body.append(parked);
+      const end = (): void => {
+        save(true);
+        v.pause();
+        v.removeAttribute('src');
+        v.load();
+        parked.remove();
+      };
+      v.addEventListener('leavepictureinpicture', end, { once: true });
+      v.addEventListener('webkitpresentationmodechanged', () => {
+        if ((v as HTMLVideoElement & { webkitPresentationMode?: string }).webkitPresentationMode !== 'picture-in-picture') end();
+      });
+      v.addEventListener('timeupdate', () => save());
+      return;
     }
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
   });
 
   const playerHtml = (cover?: string): string =>
-    `<div class="tn-m-player" data-player>${cover ? `<img src="${esc(cover)}" alt="" referrerpolicy="no-referrer">` : ''}<div class="msg"><span class="spin"></span></div></div>`;
+    `<div class="tn-m-player" data-player>${cover ? (relayOf(source) ? img(cover, '', relayOf(source)) : `<img src="${esc(cover)}" alt="" referrerpolicy="no-referrer">`) : ''}<div class="msg"><span class="spin"></span></div></div>`;
 
   p.body.innerHTML = `${post.hasVideo ? playerHtml(post.cover) : ''}<h2 class="tn-m-title">${esc(post.title)}</h2><div class="tn-m-meta">${esc(shortDate(post.date))}</div><div data-detail>${'<div class="tn-m-grid g3">' + '<span class="tn-m-ph skel"></span>'.repeat(9) + '</div>'}</div>`;
+  watchRelayed(p.body);
 
   async function playVideo(index: number, autoplay: boolean, startAt?: number): Promise<void> {
-    if (!detail) return;
+    if (!detail || closed) return;
     const v = detail.videos[index];
     if (!v) return;
     current = index;
@@ -852,6 +1258,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     let box = p.body.querySelector<HTMLElement>('[data-player]');
     if (!box) {
       p.body.insertAdjacentHTML('afterbegin', playerHtml(v.poster ?? detail.cover));
+      watchRelayed(p.body);
       box = p.body.querySelector<HTMLElement>('[data-player]');
       if (!box) return;
     }
@@ -860,15 +1267,20 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       video.pause();
       video.remove();
       video = null;
+      videoIndex = -1;
     }
     const msg = box.querySelector('.msg') ?? box.appendChild(Object.assign(document.createElement('div'), { className: 'msg' }));
     msg.innerHTML = '<span class="spin"></span>';
     try {
       const s = await callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref });
-      if (!box.isConnected || token !== playToken) return; // a newer pick won
+      if (closed || !box.isConnected || token !== playToken) return; // left, or a newer pick won
       for (const old of box.querySelectorAll('video')) {
         old.pause();
         old.remove();
+      }
+      if (s.headers && Object.keys(s.headers).length) {
+        nativeVideo(box, msg, s, index, autoplay, startAt ?? (index === 0 ? resumeAt(detail.position, detail.duration) : 0));
+        return;
       }
       const el = document.createElement('video');
       el.controls = true;
@@ -886,9 +1298,9 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       );
       el.addEventListener('playing', () => msg.remove());
       el.addEventListener('canplay', () => msg.remove(), { once: true });
-      el.addEventListener('timeupdate', () => index === 0 && save());
-      el.addEventListener('pause', () => index === 0 && save(true));
-      el.addEventListener('ended', () => index === 0 && save(true));
+      el.addEventListener('timeupdate', () => save());
+      el.addEventListener('pause', () => save(true));
+      el.addEventListener('ended', () => save(true));
       el.addEventListener('error', () => {
         msg.innerHTML = `${icon('exclamationmark.triangle', 24)}<span>This video didn't load.</span><button type="button" class="btn alt" style="width:auto;margin:0" data-again>Try Again</button>`;
         box?.append(msg);
@@ -898,13 +1310,56 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       box.querySelector('img')?.remove();
       box.prepend(el);
       video = el;
+      videoIndex = index;
+      videoFrom = start;
       if (autoplay) void el.play().catch(() => msg.remove());
       else msg.remove();
     } catch (err) {
-      if (token !== playToken) return;
-      msg.innerHTML = `${icon('exclamationmark.triangle', 24)}<span>${esc(errText(err))}</span><button type="button" class="btn alt" style="width:auto;margin:0" data-again>Try Again</button>`;
+      if (closed || token !== playToken) return;
+      msg.setAttribute('data-err', '');
+      msg.innerHTML = `${icon(navigator.onLine ? 'exclamationmark.triangle' : 'wifi.slash', 24)}<b>${esc(errTitle(err))}</b><span>${esc(navigator.onLine ? errText(err) : 'Connect to the internet and try again.')}</span><div style="display:flex;gap:8px">${verifyHtml(err, source.id)}<button type="button" class="btn alt" style="width:auto;margin:0" data-again>Try Again</button></div>`;
       msg.querySelector('[data-again]')?.addEventListener('click', () => void playVideo(index, true));
     }
+  }
+
+  /**
+   * A stream that needs request headers (e.g. a Referer) can't play in the page's <video>: it opens in the
+   * native full-screen player (GalleryVideo.swift), which reports where it stopped for resume.
+   */
+  function nativeVideo(box: HTMLElement, msg: Element, s: MediaStream, index: number, autoplay: boolean, start: number): void {
+    const poster = s.poster ?? detail?.videos[index]?.poster ?? detail?.cover;
+    box.querySelector('img')?.remove();
+    if (poster) {
+      box.insertAdjacentHTML('afterbegin', relayOf(source) ? img(poster, '', relayOf(source)) : `<img src="${esc(poster)}" alt="" referrerpolicy="no-referrer">`);
+      watchRelayed(box);
+    }
+    msg.innerHTML = `<button type="button" class="btn" style="width:auto;margin:0;display:flex;gap:8px;align-items:center" data-native-play>${icon('play.fill', 16)} Play</button>`;
+    let from = start;
+    let playing = false;
+    const button = msg.querySelector<HTMLButtonElement>('[data-native-play]');
+    const record = (r: { position: number; duration: number }): void => {
+      if (index === 0 && r.position > 0 && Math.abs(r.position - start) >= WATCHED_S) saveAt(r.position, r.duration);
+    };
+    const play = (): void => {
+      if (playing || closed) return;
+      playing = true;
+      if (button) button.disabled = true;
+      // While it plays, the native player reports its position every few seconds (a kill mid-video keeps it).
+      const sub = TachiNative.addListener('galleryVideoProgress', record).catch(() => null);
+      void TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: from })
+        .then((r) => {
+          from = resumeAt(r.position, r.duration);
+          record(r);
+        })
+        .catch((err: unknown) => toast(/not implemented|unimplemented/i.test(errText(err)) ? 'Update the app to play this video.' : errText(err), true))
+        .finally(() => {
+          playing = false;
+          if (button) button.disabled = false;
+          void sub.then((h) => h?.remove());
+        });
+    };
+    button?.addEventListener('click', play);
+    if (autoplay && !closed) play();
   }
 
   const draw = (d: PostDetail): void => {
@@ -917,35 +1372,62 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         ? `<div class="tn-m-vids">${d.videos.map((v, i) => `<button type="button" class="tn-m-chip${i === current ? ' on' : ''}" data-video="${i}">${esc(v.title || `Video ${i + 1}`)}</button>`).join('')}</div>`
         : '';
     const photos = d.photos.length
-      ? `<div class="sec" style="padding-left:0">${d.photos.length} ${d.photos.length === 1 ? 'Photo' : 'Photos'}</div><div class="tn-m-grid g3">${d.photos
-          .map((ph, i) => `<button type="button" class="tn-m-ph" data-photo="${i}" aria-label="Photo ${i + 1}">${img(ph.url)}</button>`)
-          .join('')}</div>`
+      ? `<div class="sec" style="padding-left:0">${d.photos.length} ${d.photos.length === 1 ? 'Photo' : 'Photos'}</div><div class="tn-m-grid g3" data-photos></div><div class="tn-m-more" data-photos-more></div>`
       : d.videos.length
         ? ''
         : emptyHtml('Nothing to Show', 'This post has no photos or videos the app can open.');
     host.innerHTML = `${vids}${chips}${photos}`;
+    // Big sets: the grid grows as you scroll (a 400-photo post must not load every photo at once).
+    const grid = host.querySelector<HTMLElement>('[data-photos]');
+    const more = host.querySelector<HTMLElement>('[data-photos-more]');
+    if (grid && more) {
+      let shown = 0;
+      const addPhotos = (): void => {
+        const next = d.photos.slice(shown, shown + PHOTO_PAGE);
+        grid.insertAdjacentHTML('beforeend', next.map((ph, j) => `<button type="button" class="tn-m-ph" data-photo="${shown + j}" aria-label="Photo ${shown + j + 1}">${img(ph.url, '', relayOf(source))}</button>`).join(''));
+        shown += next.length;
+        fadeIn(grid);
+        if (shown >= d.photos.length) {
+          photoIO?.disconnect();
+          more.remove();
+        }
+      };
+      photoIO?.disconnect();
+      photoIO = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && addPhotos(), { root: p.body, rootMargin: '0px 0px 800px 0px' });
+      addPhotos();
+      if (more.isConnected) photoIO.observe(more);
+    }
     fadeIn(host);
   };
 
-  void (async () => {
+  const loadPost = async (): Promise<void> => {
     try {
       const d = await callCore<PostDetail>('media.post', { sourceId: source.id, postId: post.id });
+      if (closed) return;
       detail = d;
       if (!d.videos.length) p.body.querySelector('[data-player]')?.remove();
       draw(d);
       if (d.videos.length) void playVideo(0, opts.autoplay === true, opts.startAt);
     } catch (err) {
+      if (closed) return;
       p.body.querySelector('[data-player]')?.remove();
-      (p.body.querySelector('[data-detail]') as HTMLElement).innerHTML = `<div class="card" style="margin-top:16px"><div class="row">${icon('exclamationmark.triangle', 20, 'warn')}<div class="main">${esc(errText(err))}</div></div></div>`;
+      const box = p.body.querySelector('[data-detail]') as HTMLElement;
+      box.innerHTML = errBox(err, source.id);
+      box.querySelector('[data-retry]')?.addEventListener('click', () => {
+        box.innerHTML = '<div class="tn-m-grid g3">' + '<span class="tn-m-ph skel"></span>'.repeat(9) + '</div>';
+        void loadPost();
+      });
     }
-  })();
+  };
+  void loadPost();
 
   p.body.addEventListener('click', (ev) => {
     const t = ev.target as Element;
     const ph = t.closest<HTMLElement>('[data-photo]');
     if (ph && detail) {
+      if (!tapOk()) return;
       video?.pause();
-      openViewer(detail.photos, Number(ph.dataset.photo));
+      openViewer(detail.photos, Number(ph.dataset.photo), relayOf(source));
       return;
     }
     const vb = t.closest<HTMLElement>('[data-video]');
@@ -957,7 +1439,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     const g = t.closest<HTMLElement>('[data-group]');
     if (g && detail) {
       const ref = detail.groups.find((x) => `${x.kind}|${x.id}` === g.dataset.group);
-      if (ref) {
+      if (ref && tapOk()) {
         video?.pause();
         openGroup(source, ref);
       }
@@ -971,7 +1453,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
 
 export const MAX_ZOOM = 4;
 
-export function openViewer(photos: MediaPhoto[], start: number): void {
+export function openViewer(photos: MediaPhoto[], start: number, relay?: string): void {
   ensureStyle();
   const root = document.createElement('div');
   root.className = 'tn-m-viewer';
@@ -980,7 +1462,7 @@ export function openViewer(photos: MediaPhoto[], start: number): void {
   root.setAttribute('aria-label', 'Photos');
   root.innerHTML = `<div class="tn-m-track">${photos
     .map((ph, i) => `<div class="tn-m-slide" data-i="${i}"><div class="tn-m-zoom"><img data-src="${esc(ph.url)}" alt="Photo ${i + 1}" decoding="async" referrerpolicy="no-referrer"></div></div>`)
-    .join('')}</div><div class="tn-m-vbar"><button type="button" data-close aria-label="Close">${icon('xmark', 22)}</button><span class="n"></span><span style="width:44px"></span></div>`;
+    .join('')}</div><div class="tn-m-vbar"><button type="button" data-close aria-label="Close">${icon('xmark', 22)}</button><span class="n" aria-live="polite"></span><span style="width:44px"></span></div>`;
   document.body.append(root);
   const track = root.querySelector('.tn-m-track') as HTMLElement;
   const counter = root.querySelector('.n') as HTMLElement;
@@ -989,18 +1471,45 @@ export function openViewer(photos: MediaPhoto[], start: number): void {
   const load = (i: number): void => {
     const im = track.querySelector<HTMLImageElement>(`.tn-m-slide[data-i="${i}"] img[data-src]`);
     if (!im) return;
-    im.src = im.dataset.src as string;
+    const url = im.dataset.src as string;
     im.removeAttribute('data-src');
+    setImage(im, url, relay);
   };
+  /** Photos more than this far away are unloaded again: a 400-photo set must not stay decoded in memory. */
+  const KEEP = 5;
+  const loaded = new Set<number>();
   const near = (): void => {
-    for (let i = index - 2; i <= index + 3; i++) if (i >= 0 && i < photos.length) load(i);
+    for (let i = index - 2; i <= index + 3; i++) {
+      if (i >= 0 && i < photos.length && !loaded.has(i)) {
+        loaded.add(i);
+        load(i);
+      }
+    }
+    for (const i of [...loaded]) {
+      if (Math.abs(i - index) <= KEEP) continue;
+      const im = track.querySelector<HTMLImageElement>(`.tn-m-slide[data-i="${i}"] img`);
+      const ph = photos[i];
+      if (im && ph) {
+        unzoom(i);
+        im.removeAttribute('src');
+        im.dataset.src = ph.url;
+      }
+      loaded.delete(i);
+    }
     counter.textContent = `${index + 1} / ${photos.length}`;
   };
   requestAnimationFrame(() => {
     track.scrollLeft = index * track.clientWidth;
     near();
     root.classList.add('is-open');
+    root.querySelector<HTMLElement>('[data-close]')?.focus({ preventScroll: true });
   });
+  // Rotation: stay on the same photo.
+  const onResize = (): void => {
+    unzoom(index);
+    track.scrollLeft = index * track.clientWidth;
+  };
+  window.addEventListener('resize', onResize);
   let scrollTimer = 0;
   track.addEventListener('scroll', () => {
     clearTimeout(scrollTimer);
@@ -1019,6 +1528,7 @@ export function openViewer(photos: MediaPhoto[], start: number): void {
     root.inert = true;
     setTimeout(() => root.remove(), 200);
     document.removeEventListener('keydown', onKey);
+    window.removeEventListener('resize', onResize);
   };
   const onKey = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') close();
@@ -1142,7 +1652,7 @@ export function openViewer(photos: MediaPhoto[], start: number): void {
 
 export function openGenres(): Panel {
   ensureStyle();
-  const p = panel('Genres', 'media-genres');
+  const p = mediaPanel('Genres', 'media-genres', { t: 'genres' });
   let all: GenreEntry[] = [];
   let failedNames: string[] = [];
   let query = '';
@@ -1163,7 +1673,7 @@ export function openGenres(): Panel {
   };
 
   const load = async (refresh: boolean): Promise<void> => {
-    p.body.innerHTML = `<div class="tn-m-search"><input type="text" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Search genres" value="${esc(query)}" data-search></div><p class="note" style="padding-left:0" data-failed></p><div data-genres><div class="tn-m-chips" style="flex-wrap:wrap">${'<span class="tn-m-chip skel" style="width:90px"></span>'.repeat(12)}</div></div>`;
+    p.body.innerHTML = `<div class="tn-m-search"><input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search genres" placeholder="Search genres" value="${esc(query)}" data-search></div><p class="note" style="padding-left:0" data-failed></p><div data-genres><div class="tn-m-chips" style="flex-wrap:wrap">${'<span class="tn-m-chip skel" style="width:90px"></span>'.repeat(12)}</div></div>`;
     try {
       if (sources === null) await refreshMediaSources();
       const r = await callCore<{ genres: GenreEntry[]; failed: string[] }>('media.genres', refresh ? { refresh: true } : undefined);
@@ -1171,7 +1681,9 @@ export function openGenres(): Panel {
       failedNames = r.failed.map((id) => sources?.find((s) => s.id === id)?.name ?? id);
       draw();
     } catch (err) {
-      (p.body.querySelector('[data-genres]') as HTMLElement).innerHTML = `<div class="card"><div class="row">${icon('exclamationmark.triangle', 20, 'warn')}<div class="main">${esc(errText(err))}</div></div></div>`;
+      const host = p.body.querySelector('[data-genres]') as HTMLElement;
+      host.innerHTML = errBox(err, undefined);
+      host.querySelector('[data-retry]')?.addEventListener('click', () => void load(false));
     }
   };
 
@@ -1187,7 +1699,7 @@ export function openGenres(): Panel {
   p.body.addEventListener('click', (ev) => {
     const b = (ev.target as Element).closest<HTMLElement>('[data-genre]');
     const g = b && all.find((x) => x.key === b.dataset.genre);
-    if (g) openGenre(g);
+    if (g && tapOk()) openGenre(g);
   });
   void load(false);
   return p;
@@ -1195,7 +1707,7 @@ export function openGenres(): Panel {
 
 export function openGenre(genre: GenreEntry): Panel {
   ensureStyle();
-  const p = panel(genre.name, 'media-genre');
+  const p = mediaPanel(genre.name, 'media-genre', { t: 'genre', genre });
   let filter: PostFilter = 'all';
   let gen = 0;
 
@@ -1225,18 +1737,21 @@ export function openGenre(genre: GenreEntry): Panel {
       const shelf = section.querySelector('.tn-m-shelf') as HTMLElement;
       const posts = new Map<string, MediaPost>();
       wireGrid(section, { source: x.source, posts }, new Map());
-      section.querySelector('[data-all]')?.addEventListener('click', () => openGroup(x.source, { ...x.group, ...(x.count !== undefined ? { count: x.count } : {}) }));
+      section.querySelector('[data-all]')?.addEventListener('click', () => {
+        if (tapOk()) openGroup(x.source, { ...x.group, ...(x.count !== undefined ? { count: x.count } : {}) });
+      });
       void callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: x.source.id, group: x.group, page: 1, filter })
         .then((res) => {
           if (gen !== mine) return;
           shelf.innerHTML = res.items.length
-            ? res.items.map((post) => (posts.set(post.id, post), postTile(post))).join('')
+            ? res.items.map((post) => (posts.set(post.id, post), postTile(post, undefined, relayOf(x.source)))).join('')
             : `<p class="note" style="padding-left:0">None here${filter === 'all' ? '' : ' of this kind'}.</p>`;
           fadeIn(shelf);
         })
         .catch((err: unknown) => {
           if (gen !== mine) return;
-          shelf.innerHTML = `<p class="note" style="padding-left:0">${esc(errText(err))}</p>`;
+          shelf.innerHTML = errBox(err, x.source.id, true);
+          shelf.querySelector('[data-retry]')?.addEventListener('click', render);
         });
     });
   };
@@ -1254,4 +1769,23 @@ export function openGenre(genre: GenreEntry): Panel {
 /** Install: Browse rows (v1-hooks calls addGalleriesBlock), and refresh the list when sources change. */
 export function installGalleries(): void {
   void refreshMediaSources();
+  // Back online: every error box still on screen tries again by itself.
+  window.addEventListener('online', () => {
+    for (const b of document.querySelectorAll<HTMLElement>('[data-err] [data-retry], [data-err] [data-again]')) b.click();
+  });
+  // After iOS restarted the web view (recovery.ts), reopen the gallery screens that were open.
+  window.addEventListener('tn-web-recovered', () => void restoreGalleries());
+  // "Verify Site": the visible check screen, then the error box's own retry.
+  document.addEventListener('click', (ev) => {
+    const b = (ev.target as Element).closest<HTMLButtonElement>('[data-verify]');
+    if (!b || b.disabled) return;
+    b.disabled = true;
+    void callCore<{ passed: boolean }>('media.verify', { sourceId: b.dataset.verify })
+      .then((r) => {
+        if (!r.passed) toast('The site check is still showing. Try again in a moment.', true);
+        b.closest('[data-err]')?.querySelector<HTMLElement>('[data-retry],[data-again]')?.click();
+      })
+      .catch((err: unknown) => toast(errText(err), true))
+      .finally(() => (b.disabled = false));
+  });
 }

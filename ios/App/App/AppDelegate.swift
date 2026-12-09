@@ -13,6 +13,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // queued natively until the core registers its handler).
         // A launch straight into the background is a BGAppRefreshTask (or CarPlay/audio relaunch); the
         // first start() wins, so pass the reason here (logged and reported by v2.info).
+        // Encrypted DNS for the app's own connections, before the core's first request (PrivacyShield.swift).
+        PrivacyShield.startEncryptedDNS()
         CoreHost.shared.start(launchReason: application.applicationState == .background ? "background-refresh" : "ui")
         // Voice defaults made automatic (once; DeveloperOptions.swift).
         DeveloperOptions.migrateOnce()

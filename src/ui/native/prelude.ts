@@ -19,8 +19,14 @@ interface TachiNativePlugin {
   setKeepAwake(opts: { on: boolean }): Promise<void>;
   /** Web content process terminations since the last call (WebContentRecovery.swift). */
   consumeRecovery(): Promise<{ terminations: number }>;
+  /** Browse › Galleries: a stream that needs request headers, in the native full-screen player (GalleryVideo.swift). */
+  /** Browse › Galleries: blur the app in the app switcher while a gallery screen is open (PrivacyShield.swift). */
+  setPrivacyCover(opts: { on: boolean }): Promise<void>;
+  playVideo(opts: { url: string; headers: Record<string, string>; startAt?: number }): Promise<{ position: number; duration: number }>;
   /** The app icon's quick action ("Voice Speed Test", DeveloperOptions.swift), kept natively until listened to. */
   addListener(event: 'launchAction', fn: (e: { action?: string }) => void): Promise<PluginListenerHandle>;
+  /** Browse › Galleries: the native player's position every few seconds while it plays (GalleryVideo.swift). */
+  addListener(event: 'galleryVideoProgress', fn: (e: { position: number; duration: number }) => void): Promise<PluginListenerHandle>;
 }
 
 export const TachiNative = registerPlugin<TachiNativePlugin>('TachiNative');

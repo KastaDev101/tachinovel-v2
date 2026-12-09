@@ -31,6 +31,15 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
         SceneDelegateProxy.shared.scene(scene, continue: userActivity)
     }
+
+    /// While a gallery screen is open, the app switcher shows a blur (PrivacyShield.swift).
+    func sceneWillResignActive(_ scene: UIScene) {
+        PrivacyCover.shared.show(in: window)
+    }
+
+    func sceneDidBecomeActive(_ scene: UIScene) {
+        PrivacyCover.shared.hide()
+    }
 }
 
 /// tachinovel://open?plugin=<id>&novel=<path>[&chapter=<path>] (widget, Shortcuts, notifications) →

@@ -97,6 +97,8 @@ export interface MediaAdapter {
   groupLabels?: Partial<Record<GroupKind, string>>;
   /** The group kinds groups() can list, in tab order (default person, series). Add 'genre' to join the universal genre search. */
   kinds?: GroupKind[];
+  /** Headers the site's images need (Referer/Origin/User-Agent only); the app then loads them through the core. */
+  imageHeaders?: Record<string, string>;
   latest(page: number, filter: PostFilter): Promise<MediaPage<MediaPost>>;
   search(query: string, page: number): Promise<MediaPage<MediaPost>>;
   groups(kind: GroupKind, page: number, query?: string): Promise<MediaPage<MediaGroup>>;

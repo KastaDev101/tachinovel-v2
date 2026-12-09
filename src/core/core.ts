@@ -10,6 +10,8 @@
  *    why the core lives in a native-owned JSContext instead of the WebView (docs/architecture.md).
  */
 import { type App, createApp } from '@v1/script/app.ts';
+import { challengeProvider } from '@v1/plugin-host/cloudflare.ts';
+import { IPHONE_SAFARI_UA } from '@v1/plugin-host/net.ts';
 import { errorMessage, toBridgeError } from '@v1/script/lib/errors.ts';
 import { novelKeyString, type ChapterMeta } from '@v1/shared/contracts/domain.ts';
 import type { MethodHandlers, RequestEnvelope, ResponseEnvelope } from '@v1/shared/contracts/protocol.ts';
@@ -92,6 +94,8 @@ export interface V2Methods {
   'media.history': { args: void; result: HistoryEntry[] };
   'media.history.clear': { args: { sourceId?: string; postId?: string } | undefined; result: { removed: number } };
   'media.follows': { args: void; result: FollowEntry[] };
+  'media.verify': { args: { sourceId: string }; result: { passed: boolean } };
+  'media.image': { args: { sourceId: string; url: string }; result: { type: string; base64: string } };
   'media.genres': { args: { refresh?: boolean } | undefined; result: { genres: GenreEntry[]; sources: string[]; failed: string[] } };
   'media.follow': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: { following: boolean } };
 }
@@ -175,13 +179,36 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   const v1 = app.handlers as unknown as Record<string, AnyHandler>;
 
   // Browse › Galleries: personal flavor only (the store flavor refuses every media.* call).
+  let mediaChallenge: { url: string; at: number } | null = null;
   const media = new MediaService({
     local: platform.local,
     synced: platform.synced,
     loadLib: () => platform.importLazyModule<MediaHostLib>('media-host'),
+    // Sites behind a bot check: the hidden browser passes automatic checks (and copies its cookies so later
+    // requests pass directly); a check that needs a person throws CLOUDFLARE and media.verify shows it.
     get: async (url, headers) => {
-      const r = await platform.http.request({ url, headers });
+      const req = { url, headers: { 'User-Agent': IPHONE_SAFARI_UA, ...headers } };
+      let r = await platform.http.request(req);
+      let provider = challengeProvider({ status: r.status, headers: r.headers, body: r.body });
+      if (provider) {
+        try {
+          if (!platform.browserFetch) throw new Error('no browser fetch');
+          const b = await platform.browserFetch(url);
+          r = { ...r, status: b.status, url: b.url, headers: b.headers, body: b.body };
+          provider = challengeProvider({ status: b.status, headers: b.headers, body: b.body });
+        } catch (err) {
+          platform.log('warn', `media: browser fetch failed: ${errorMessage(err)}`);
+        }
+      }
+      if (provider) {
+        mediaChallenge = { url, at: Date.now() };
+        throw Object.assign(new Error(`${provider} check: open the site once in the app to continue`), { code: 'CLOUDFLARE', retryable: true });
+      }
       return { status: r.status, url: r.url, text: r.body, headers: r.headers };
+    },
+    getBytes: async (url, headers) => {
+      const r = await platform.http.requestBytes({ url, headers: { 'User-Agent': IPHONE_SAFARI_UA, ...headers } });
+      return { status: r.status, headers: r.headers, base64: r.base64 };
     },
     pickFile: (types) => platform.native.pickFile(types),
     readAbsolute: (abs) => host.fs.readText(abs),
@@ -345,6 +372,18 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.history.clear': (args) => (personal(), media.clearHistory(typeof args?.sourceId === 'string' ? args.sourceId : undefined, typeof args?.postId === 'string' ? args.postId : undefined)),
     'media.follows': () => (personal(), media.follows()),
     'media.genres': (args) => (personal(), media.genres(args?.refresh === true)),
+    'media.image': (args) => media.image(sid(args), args.url),
+    // The bot check a gallery request just hit (else the source's site), in the visible check screen.
+    'media.verify': async (args) => {
+      const id = sid(args);
+      const site = (await media.sources()).find((s) => s.id === id)?.site;
+      const recent = mediaChallenge && Date.now() - mediaChallenge.at < 10 * 60_000 ? mediaChallenge.url : null;
+      const url = recent ?? site;
+      if (!url) throw Object.assign(new Error('This gallery source is not installed'), { code: 'NOT_FOUND' });
+      const passed = await platform.solveChallenge(url);
+      if (passed) mediaChallenge = null;
+      return { passed };
+    },
     'media.follow': (args) => media.follow(sid(args), args.group, args.on),
     'v2.storage': () => {
       const { synced, local } = platform;
