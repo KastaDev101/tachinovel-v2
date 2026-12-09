@@ -168,6 +168,7 @@ describe('media output cleaning', () => {
     expect(d.hasVideo).toBe(true);
     expect(cleanStream({ url: 'https://x/a.mp4' })).toEqual({ url: 'https://x/a.mp4', type: 'mp4' });
     expect(() => cleanStream({ url: 'blob:x' })).toThrow(/no playable video/);
+    expect(() => cleanStream({ url: 'http://x/a.m3u8' })).toThrow(/no playable video/);
   });
 });
 
@@ -278,17 +279,35 @@ describe('Galleries inside the personal core', () => {
     expect(again.position).toBe(61);
     await core.call('media.follow', { sourceId: 'test-media', group: { kind: 'person', id: 'p1', name: 'Ann' }, on: true });
     expect((await core.call<{ group: { id: string } }[]>('media.follows')).map((f) => f.group.id)).toEqual(['p1']);
-    expect((await core.call<{ following: string[] }>('media.post', { sourceId: 'test-media', postId: '7' })).following).toEqual(['p1']);
+    expect((await core.call<{ following: string[] }>('media.post', { sourceId: 'test-media', postId: '7' })).following).toEqual(['person|p1']);
   });
 
   it('validates arguments and removes a source with its state', async () => {
     const bad = await core.callRaw('media.groupPosts', { sourceId: 'test-media', group: { kind: 'planet', id: 'x' } });
     expect(bad.error?.code).toBe('INVALID_ARGS');
+    expect((await core.callRaw('media.history.clear', { postId: '7' })).error?.code).toBe('INVALID_ARGS');
+    await core.call('media.follow', { sourceId: 'test-media', group: { kind: 'series', id: 'p1', name: 'Same id' }, on: true });
+    expect((await core.call<{ group: { kind: string } }[]>('media.follows')).map((f) => f.group.kind).sort()).toEqual(['person', 'series']);
     const missing = await core.callRaw('media.latest', { sourceId: 'nope' });
     expect(missing.error?.code).toBe('NOT_FOUND');
     expect(await core.call('media.remove', { sourceId: 'test-media' })).toEqual({ removed: true });
     expect(await core.call('media.sources')).toEqual([]);
     expect(await core.call('media.follows')).toEqual([]);
     expect(await core.call('media.history')).toEqual([]);
+  });
+});
+
+describe('Galleries in the store flavor', () => {
+  let core: CoreHarness;
+  beforeAll(async () => {
+    const www = path.join(root, '.cache', 'test-www-store-media');
+    await buildAll({ flavor: 'store', ads: false, dev: false, outDir: www });
+    core = startCoreInVm({ wwwDir: www });
+  });
+  afterAll(() => core?.dispose());
+
+  it('refuses every media call and keeps video blocked by the CSP', async () => {
+    for (const m of ['media.sources', 'media.add', 'media.history', 'media.follows']) expect((await core.callRaw(m)).error?.code, m).toBe('UNKNOWN_METHOD');
+    expect((await core.callRaw('media.latest', { sourceId: 'x' })).error?.code).toBe('UNKNOWN_METHOD');
   });
 });

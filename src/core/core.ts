@@ -189,7 +189,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     now: () => platform.now(),
   });
   const personal = (): void => {
-    if (__FLAVOR__ !== 'personal') throw Object.assign(new Error('Galleries are not part of this build'), { code: 'UNSUPPORTED' });
+    if (__FLAVOR__ !== 'personal') throw Object.assign(new Error('Galleries are not part of this build'), { code: 'UNKNOWN_METHOD' });
   };
   const sid = (a: { sourceId?: unknown } | undefined): string => {
     personal();

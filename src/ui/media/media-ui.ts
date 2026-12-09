@@ -47,6 +47,7 @@ interface FollowEntry {
   cover?: string;
 }
 
+/** following: "<kind>|<id>" of the post's groups that are followed. */
 type PostDetail = MediaPostDetail & { position?: number; duration?: number; following: string[] };
 
 export const MEDIA_SOURCES_CHANGED = 'tn-media-sources-changed';
@@ -122,7 +123,8 @@ const CSS = `
 .tn-m-peek .t{max-width:min(86vw,520px);color:#fff;font-size:var(--fs-subhead,15px);font-weight:600;text-align:center;text-shadow:0 1px 6px rgba(0,0,0,.5)}
 .tn-m-peek .hint{color:rgba(255,255,255,.75);font-size:12px}
 .tn-m-srcicon{position:relative;display:inline-flex;width:42px;height:42px;border-radius:10px;overflow:hidden;background:var(--fill-3);align-items:center;justify-content:center;color:var(--tint);flex:none}
-.tn-m-srcicon img{width:100%;height:100%;object-fit:cover}
+.tn-m-srcicon img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}
+.tn-m-srcicon img.is-in{opacity:1}
 `;
 
 let styled = false;
@@ -195,7 +197,7 @@ async function addSource(): Promise<void> {
 }
 
 function sourceIcon(s: MediaSourceInfo): string {
-  return `<span class="tn-m-srcicon" aria-hidden="true">${icon('photo.on.rectangle', 22)}${s.icon ? `<img src="${esc(s.icon)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}</span>`;
+  return `<span class="tn-m-srcicon" aria-hidden="true">${icon('photo.on.rectangle', 22)}${s.icon ? `<img src="${esc(s.icon)}" alt="" referrerpolicy="no-referrer" data-fade>` : ''}</span>`;
 }
 
 /** Called from v1-hooks on every Browse re-render: keeps the Galleries block above the novel sources. */
@@ -224,6 +226,7 @@ export function addGalleriesBlock(): void {
     .join('');
   const add = `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-add data-testid="gallery-add"><span class="tn-m-srcicon" aria-hidden="true">${icon('plus', 20)}</span><span class="src-text"><span class="src-name ellipsis">${sources.length ? 'Add Gallery Source' : 'Add a Gallery Source'}</span><span class="src-sub ellipsis">A photo &amp; video source file from Files</span></span></button></div>`;
   block.innerHTML = `<h3 class="list-header">Galleries</h3>${rows}${add}`;
+  fadeIn(block);
   if (!block.dataset.wired) {
     block.dataset.wired = '1';
     block.addEventListener('click', (ev) => {
@@ -274,12 +277,14 @@ function pager<T>(
   let done = false;
   let stopped = false;
   let first = true;
+  let failed = false;
   let grid: HTMLElement;
   let more: HTMLElement;
   const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && void next(), { root: scroller, rootMargin: '0px 0px 900px 0px' });
   const start = (): void => {
     page = 1;
     done = false;
+    failed = false;
     first = true;
     host.innerHTML = `<div class="${gridClass}" aria-busy="true">${Array.from({ length: 6 }, () => '<span class="tn-m-tile skel"></span>').join('')}</div><div class="tn-m-more"></div>`;
     grid = host.firstElementChild as HTMLElement;
@@ -289,7 +294,7 @@ function pager<T>(
     void next();
   };
   const next = async (): Promise<void> => {
-    if (busy || done || stopped) return;
+    if (busy || done || stopped || failed) return;
     busy = true;
     more.textContent = first ? '' : 'Loading…';
     try {
@@ -318,13 +323,18 @@ function pager<T>(
         done = true;
         return;
       }
+      // Wait for a tap: no automatic retries against a failing site.
+      failed = true;
       more.innerHTML = `<button type="button" class="link">Couldn't load more. Try Again</button>`;
-      more.querySelector('button')?.addEventListener('click', () => void next());
+      more.querySelector('button')?.addEventListener('click', () => {
+        failed = false;
+        void next();
+      });
     } finally {
       busy = false;
     }
     // Short pages: keep filling until the sentinel is off screen.
-    if (!done && !stopped && more.getBoundingClientRect().top < scroller.getBoundingClientRect().bottom + 600) void next();
+    if (!done && !stopped && !failed && more.getBoundingClientRect().top < scroller.getBoundingClientRect().bottom + 600) void next();
   };
   start();
   const stop = (): void => {
@@ -392,7 +402,7 @@ function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, Group
 
   root.addEventListener('pointerdown', (ev) => {
     const tile = (ev.target as Element).closest<HTMLElement>('[data-post]');
-    if (!tile || ev.button !== 0) return;
+    if (!tile || ev.button !== 0 || !ev.isPrimary || peek) return;
     cancel();
     held = tile;
     startX = ev.clientX;
@@ -409,6 +419,14 @@ function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, Group
   root.addEventListener('pointermove', (ev) => {
     if (timer && (Math.abs(ev.clientX - startX) > PEEK_SLOP_PX || Math.abs(ev.clientY - startY) > PEEK_SLOP_PX)) cancel();
   });
+  // While a preview is open the page must not scroll (a pan would cancel the pointer).
+  root.addEventListener(
+    'touchmove',
+    (ev) => {
+      if (peek) ev.preventDefault();
+    },
+    { passive: false },
+  );
   const release = (open: boolean): void => {
     const p = peek;
     const tile = held;
@@ -421,8 +439,9 @@ function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, Group
     const post = ctx.posts.get(tile?.dataset.post ?? '');
     if (open && post) openPost(ctx.source, post, { autoplay: true, startAt: p.position() });
   };
-  root.addEventListener('pointerup', () => release(true));
-  root.addEventListener('pointercancel', () => release(true));
+  // Let go over the preview to open it; slide off it (or a system cancel) just closes it.
+  root.addEventListener('pointerup', (ev) => release(peek?.contains(ev.clientX, ev.clientY) ?? false));
+  root.addEventListener('pointercancel', () => release(false));
   root.addEventListener('contextmenu', (ev) => ev.preventDefault());
 
   root.addEventListener('click', (ev) => {
@@ -450,6 +469,8 @@ function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, Group
 
 interface Peek {
   close(): void;
+  /** Whether a screen point is over the preview card. */
+  contains(x: number, y: number): boolean;
   /** Where the preview video was (so opening continues from there), or undefined. */
   position(): number | undefined;
 }
@@ -459,7 +480,7 @@ function openPeek(source: MediaSourceInfo, post: MediaPost): Peek {
   const root = document.createElement('div');
   root.className = 'tn-m-peek';
   root.setAttribute('aria-hidden', 'true');
-  root.innerHTML = `<div class="card">${post.cover ? `<img src="${esc(post.cover)}" alt="" referrerpolicy="no-referrer">` : ''}</div><div class="t">${esc(post.title)}</div><div class="hint">Let go to open</div>`;
+  root.innerHTML = `<div class="card">${post.cover ? `<img src="${esc(post.cover)}" alt="" referrerpolicy="no-referrer">` : ''}</div><div class="t">${esc(post.title)}</div><div class="hint">Let go to open · slide off to cancel</div>`;
   document.body.append(root);
   requestAnimationFrame(() => root.classList.add('is-open'));
   const card = root.querySelector('.card') as HTMLElement;
@@ -521,6 +542,11 @@ function openPeek(source: MediaSourceInfo, post: MediaPost): Peek {
       setTimeout(() => root.remove(), 200);
     },
     position: () => (video && video.currentTime > 0 ? video.currentTime : undefined),
+    contains(x, y) {
+      const r = card.getBoundingClientRect();
+      const pad = 24;
+      return x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+    },
   };
 }
 
@@ -721,7 +747,7 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
   drawFollow();
   void callCore<FollowEntry[]>('media.follows')
     .then((list) => {
-      following = list.some((f) => f.sourceId === source.id && f.group.id === group.id);
+      following = list.some((f) => f.sourceId === source.id && f.group.kind === group.kind && f.group.id === group.id);
       drawFollow();
     })
     .catch(() => undefined);
@@ -783,6 +809,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
   let video: HTMLVideoElement | null = null;
   let lastSave = 0;
   let current = 0;
+  let playToken = 0;
 
   const save = (force = false): void => {
     if (!video || !detail || !Number.isFinite(video.duration) || video.currentTime <= 0) return;
@@ -810,6 +837,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     const v = detail.videos[index];
     if (!v) return;
     current = index;
+    const token = ++playToken;
     let box = p.body.querySelector<HTMLElement>('[data-player]');
     if (!box) {
       p.body.insertAdjacentHTML('afterbegin', playerHtml(v.poster ?? detail.cover));
@@ -826,7 +854,11 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     msg.innerHTML = '<span class="spin"></span>';
     try {
       const s = await callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref });
-      if (!box.isConnected) return;
+      if (!box.isConnected || token !== playToken) return; // a newer pick won
+      for (const old of box.querySelectorAll('video')) {
+        old.pause();
+        old.remove();
+      }
       const el = document.createElement('video');
       el.controls = true;
       el.playsInline = true;
@@ -858,6 +890,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       if (autoplay) void el.play().catch(() => msg.remove());
       else msg.remove();
     } catch (err) {
+      if (token !== playToken) return;
       msg.innerHTML = `${icon('exclamationmark.triangle', 24)}<span>${esc(errText(err))}</span><button type="button" class="btn alt" style="width:auto;margin:0" data-again>Try Again</button>`;
       msg.querySelector('[data-again]')?.addEventListener('click', () => void playVideo(index, true));
     }
@@ -866,7 +899,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
   const draw = (d: PostDetail): void => {
     const host = p.body.querySelector('[data-detail]') as HTMLElement;
     const chips = d.groups.length
-      ? `<div class="tn-m-chips">${d.groups.map((g) => `<button type="button" class="tn-m-chip${d.following.includes(g.id) ? ' on' : ''}" data-group="${esc(g.kind)}|${esc(g.id)}">${esc(g.name)}</button>`).join('')}</div>`
+      ? `<div class="tn-m-chips">${d.groups.map((g) => `<button type="button" class="tn-m-chip${d.following.includes(`${g.kind}|${g.id}`) ? ' on' : ''}" data-group="${esc(g.kind)}|${esc(g.id)}">${esc(g.name)}</button>`).join('')}</div>`
       : '';
     const vids =
       d.videos.length > 1
@@ -1072,18 +1105,24 @@ export function openViewer(photos: MediaPhoto[], start: number): void {
     },
     { passive: true },
   );
+  const snapBack = (): void => {
+    track.style.transition = 'transform .2s';
+    track.style.transform = '';
+    root.style.backgroundColor = '';
+    setTimeout(() => (track.style.transition = ''), 220);
+  };
   root.addEventListener('touchend', (ev) => {
     if (!dragging) return;
     dragging = false;
     const t = ev.changedTouches[0];
     const dy = t ? t.clientY - sy : 0;
     if (dy > 120) close();
-    else {
-      track.style.transition = 'transform .2s';
-      track.style.transform = '';
-      root.style.backgroundColor = '';
-      setTimeout(() => (track.style.transition = ''), 220);
-    }
+    else snapBack();
+  });
+  root.addEventListener('touchcancel', () => {
+    if (!dragging) return;
+    dragging = false;
+    snapBack();
   });
 }
 

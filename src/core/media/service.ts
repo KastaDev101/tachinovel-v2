@@ -164,9 +164,15 @@ export function cleanDetail(p: unknown): MediaPostDetail {
 export function cleanStream(s: unknown): MediaStream {
   const o = s as Partial<MediaStream> | null;
   const url = safeUrl(o?.url);
-  if (!url) throw new Error('The source found no playable video');
+  // The page's CSP allows https video only (media-src https: blob:).
+  if (!url || !/^https:\/\//i.test(url)) throw new Error('The source found no playable video');
   const poster = safeUrl(o?.poster);
   return { url, type: o?.type === 'mp4' ? 'mp4' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : 'hls', ...(poster ? { poster } : {}) };
+}
+
+/** People and series are numbered separately on many sites: the kind is part of every group key. */
+function coverKey(sourceId: string, g: Pick<MediaGroupRef, 'kind' | 'id'>): string {
+  return `${sourceId}|${g.kind}|${g.id}`;
 }
 
 function emptyState(): MediaState {
@@ -299,14 +305,20 @@ export class MediaService {
     const q = typeof query === 'string' && query.trim() ? query.trim().slice(0, 100) : undefined;
     const res = cleanPage(await (await this.adapter(sourceId)).groups(kind as GroupKind, page(p), q), cleanGroup);
     const covers = await this.loadCovers();
-    return { ...res, items: res.items.map((g) => (g.cover || !covers[`${sourceId}|${g.id}`] ? g : { ...g, cover: covers[`${sourceId}|${g.id}`] })) };
+    return {
+      ...res,
+      items: res.items.map((g) => {
+        const known = covers[coverKey(sourceId, g)];
+        return g.cover || !known ? g : { ...g, cover: known };
+      }),
+    };
   }
 
   async groupPosts(sourceId: string, group: unknown, p: unknown, filter: unknown): Promise<MediaPage<MediaPost>> {
     const g = groupRef(group);
     const res = cleanPage(await (await this.adapter(sourceId)).groupPosts(g, page(p), filterOf(filter)), cleanPost);
     const cover = res.items.find((x) => x.cover)?.cover;
-    if (cover && page(p) === 1) await this.rememberCover(sourceId, g.id, cover);
+    if (cover && page(p) === 1) await this.rememberCover(sourceId, g, cover);
     return res;
   }
 
@@ -314,7 +326,7 @@ export class MediaService {
   async groupCover(sourceId: string, group: unknown): Promise<{ cover: string | null }> {
     const g = groupRef(group);
     const covers = await this.loadCovers();
-    const known = covers[`${sourceId}|${g.id}`];
+    const known = covers[coverKey(sourceId, g)];
     if (known) return { cover: known };
     const res = await this.groupPosts(sourceId, g, 1, 'all');
     return { cover: res.items.find((x) => x.cover)?.cover ?? null };
@@ -328,7 +340,7 @@ export class MediaService {
       this.touchHistory(sourceId, detail);
       await this.saveState();
     }
-    const following = s.follows.filter((f) => f.sourceId === sourceId).map((f) => f.group.id);
+    const following = s.follows.filter((f) => f.sourceId === sourceId).map((f) => `${f.group.kind}|${f.group.id}`);
     return { ...detail, ...(h?.position !== undefined ? { position: h.position } : {}), ...(h?.duration !== undefined ? { duration: h.duration } : {}), following };
   }
 
@@ -365,6 +377,7 @@ export class MediaService {
   }
 
   async clearHistory(sourceId?: string, postId?: string): Promise<{ removed: number }> {
+    if (postId !== undefined && !sourceId) throw invalid('postId needs a sourceId');
     const s = await this.loadState();
     const before = s.history.length;
     s.history = s.history.filter((h) => (sourceId ? h.sourceId !== sourceId || (postId !== undefined && h.post.id !== postId) : false));
@@ -376,30 +389,56 @@ export class MediaService {
     const s = await this.loadState();
     const live = new Set((await this.index()).map((e) => e.id));
     const covers = await this.loadCovers();
-    return s.follows.filter((f) => live.has(f.sourceId)).map((f) => (f.cover ? f : { ...f, ...(covers[`${f.sourceId}|${f.group.id}`] ? { cover: covers[`${f.sourceId}|${f.group.id}`] } : {}) }));
+    return s.follows
+      .filter((f) => live.has(f.sourceId))
+      .map((f) => {
+        const known = covers[coverKey(f.sourceId, f.group)];
+        return f.cover || !known ? f : { ...f, cover: known };
+      });
   }
 
   async follow(sourceId: string, group: unknown, on: unknown): Promise<{ following: boolean }> {
     const g = groupRef(group);
     const s = await this.loadState();
-    s.follows = s.follows.filter((f) => !(f.sourceId === sourceId && f.group.id === g.id));
+    s.follows = s.follows.filter((f) => !(f.sourceId === sourceId && f.group.kind === g.kind && f.group.id === g.id));
     if (on === true) {
-      const cover = (await this.loadCovers())[`${sourceId}|${g.id}`];
+      const cover = (await this.loadCovers())[coverKey(sourceId, g)];
       s.follows.unshift({ sourceId, group: g, at: this.d.now(), ...(cover ? { cover } : {}) });
     }
     await this.saveState();
     return { following: on === true };
   }
 
+  /**
+   * Follows + history (synced). A missing file starts empty. A file that can't be read right now (iCloud
+   * offline or evicted) gives a temporary empty state that is NOT cached and never saved (saveState only
+   * writes this.state), so the real file is not overwritten; the next call tries again. A file that isn't
+   * valid JSON is kept aside as state.bad-<time>.json and replaced.
+   */
   private async loadState(): Promise<MediaState> {
-    if (!this.state) {
-      const s = await this.readJson<Partial<MediaState>>(this.d.synced, STATE, emptyState());
-      this.state = {
-        schemaVersion: 1,
-        follows: Array.isArray(s.follows) ? s.follows : [],
-        history: Array.isArray(s.history) ? s.history : [],
-      };
+    if (this.state) return this.state;
+    let text: string | null;
+    try {
+      text = await this.d.synced.readText(STATE);
+    } catch (err) {
+      this.d.log('warn', `media: couldn't read ${STATE}, not saving until it can be read: ${String(err)}`);
+      return emptyState();
     }
+    let s: Partial<MediaState> = emptyState();
+    if (text) {
+      try {
+        s = JSON.parse(text) as Partial<MediaState>;
+      } catch {
+        const aside = `media/state.bad-${this.d.now()}.json`;
+        this.d.log('warn', `media: ${STATE} is not valid JSON; kept as ${aside}`);
+        await this.d.synced.writeText(aside, text);
+      }
+    }
+    this.state = {
+      schemaVersion: 1,
+      follows: Array.isArray(s.follows) ? s.follows : [],
+      history: Array.isArray(s.history) ? s.history : [],
+    };
     return this.state;
   }
 
@@ -414,9 +453,9 @@ export class MediaService {
     return this.covers;
   }
 
-  private async rememberCover(sourceId: string, groupId: string, cover: string): Promise<void> {
+  private async rememberCover(sourceId: string, group: MediaGroupRef, cover: string): Promise<void> {
     const c = await this.loadCovers();
-    const key = `${sourceId}|${groupId}`;
+    const key = coverKey(sourceId, group);
     if (c[key] === cover) return;
     c[key] = cover;
     const keys = Object.keys(c);
