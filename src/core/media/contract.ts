@@ -150,6 +150,12 @@ export interface MediaAdapter {
    * sheet where the user signs in themself; `cookie` is a cookie the site sets only while signed in.
    */
   signIn?: { url: string; cookie: string };
+  /** The name of the latest() tab (default Latest), e.g. Following when latest() is the user's own feed. */
+  latestLabel?: string;
+  /** More post lists shown as their own tabs after latest (e.g. the user's bookmarks): id + tab name, at most 4. */
+  feeds?: { id: string; name: string }[];
+  /** One page of a declared feed (required when feeds is set). */
+  feed?(id: string, page: number, filter: PostFilter, filters?: MediaFilters): Promise<MediaPage<MediaPost>>;
   latest(page: number, filter: PostFilter, filters?: MediaFilters): Promise<MediaPage<MediaPost>>;
   search(query: string, page: number, filters?: MediaFilters): Promise<MediaPage<MediaPost>>;
   groups(kind: GroupKind, page: number, query?: string): Promise<MediaPage<MediaGroup>>;

@@ -30,6 +30,10 @@ export interface MediaSourceInfo {
   filters?: MediaFilterSupport;
   /** The site needs the user's own account (Sign In in the source menu). */
   signIn?: { url: string; cookie: string };
+  /** The latest tab's name when it isn't Latest (e.g. Following). */
+  latestLabel?: string;
+  /** More post tabs (media.feed), in order. */
+  feeds?: { id: string; name: string }[];
   /** Live: the sign-in cookie is present (sources() only). */
   signedIn?: boolean;
   addedAt: number;
@@ -90,6 +94,11 @@ const GENRES = 'media/genres.json';
 const GENRE_ALIASES = 'media/genre-aliases.json';
 /** Fingerprint of the sources baked into the app file, last installed. */
 const BUNDLED = 'media/bundled.json';
+/** Video lengths learned from post pages (sources whose lists don't show them), for the length filter. */
+const DURATIONS = 'media/durations.json';
+const MAX_DURATIONS = 5000;
+/** Post pages read per list page to learn lengths (3 at a time) while a length filter is on. */
+const DURATION_LOOKUPS = 24;
 /** ~15 MB images at most (base64). */
 const MAX_IMAGE_BASE64 = 20_000_000;
 
@@ -358,6 +367,20 @@ export function signInOf(v: unknown): { url: string; cookie: string } | undefine
   return { url: o.url.slice(0, 500), cookie: o.cookie };
 }
 
+/** Declared feeds: ids [A-Za-z0-9_-]{1,30}, names up to 30 characters, at most 4, no duplicates. */
+export function feedsOf(v: unknown): { id: string; name: string }[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const out: { id: string; name: string }[] = [];
+  for (const x of v as unknown[]) {
+    const o = x as { id?: unknown; name?: unknown } | null;
+    if (!o || typeof o.id !== 'string' || typeof o.name !== 'string' || !/^[A-Za-z0-9_-]{1,30}$/.test(o.id) || !o.name.trim()) continue;
+    if (out.some((f) => f.id === o.id)) continue;
+    out.push({ id: o.id, name: o.name.trim().slice(0, 30) });
+    if (out.length === 4) break;
+  }
+  return out.length ? out : undefined;
+}
+
 function kindsOf(k: unknown): GroupKind[] {
   const list = Array.isArray(k) ? k.filter((x): x is GroupKind => GROUP_KINDS.includes(x as GroupKind)) : [];
   return list.length ? [...new Set(list)] : [...DEFAULT_KINDS];
@@ -376,6 +399,8 @@ export class MediaService {
   private adapters = new Map<string, Promise<MediaAdapter>>();
   private lib: Promise<MediaHostLib> | null = null;
   private bundledSync: Promise<number> | null = null;
+  private durations: Map<string, number> | null = null;
+  private durationsDirty = false;
   private state: MediaState | null = null;
   private covers: Record<string, string> | null = null;
   private genreCache: Record<string, { at: number; version: string; items: { group: MediaGroupRef; count?: number }[] }> | null = null;
@@ -530,6 +555,8 @@ export class MediaService {
       ...(streamHeaders(adapter.imageHeaders) ? { imageHeaders: streamHeaders(adapter.imageHeaders) } : {}),
       ...(filterSupportOf(adapter.filters) ? { filters: filterSupportOf(adapter.filters) } : {}),
       ...(signInOf(adapter.signIn) ? { signIn: signInOf(adapter.signIn) } : {}),
+      ...(typeof adapter.latestLabel === 'string' && adapter.latestLabel.trim() ? { latestLabel: adapter.latestLabel.trim().slice(0, 30) } : {}),
+      ...(typeof adapter.feed === 'function' && feedsOf(adapter.feeds) ? { feeds: feedsOf(adapter.feeds) } : {}),
       addedAt: existing?.addedAt ?? this.d.now(),
     };
     const file = `media/sources/${adapter.id}.js`;
@@ -685,13 +712,92 @@ export class MediaService {
   async latest(sourceId: string, p: unknown, filter: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
-    const res = cleanPage(await (await this.adapter(sourceId)).latest(page(p), kind, f), cleanPost);
-    return applyFilters(res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }, this.d.now());
+    const a = await this.adapter(sourceId);
+    const res = cleanPage(await a.latest(page(p), kind, f), cleanPost);
+    return this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) });
+  }
+
+  /**
+   * The filters on a page. With a length filter on, videos the list shows no length for get it from their post page
+   * (remembered in media/durations.json; at most DURATION_LOOKUPS reads per page, 3 at a time). Once a page has known
+   * lengths, a video whose length stays unknown is left out, so the filter means what it says.
+   */
+  private async filtered(sourceId: string, a: MediaAdapter, res: MediaPage<MediaPost>, f: MediaFilters): Promise<MediaPage<MediaPost>> {
+    const wantsLength = f.minMinutes !== undefined || f.maxMinutes !== undefined || f.sort === 'longest';
+    const known = await this.knownDurations();
+    for (const x of res.items) {
+      if (x.durationSec !== undefined) this.rememberDuration(sourceId, x.id, x.durationSec);
+      else {
+        const d = known.get(`${sourceId}|${x.id}`);
+        if (d !== undefined) x.durationSec = d;
+      }
+    }
+    if (wantsLength) {
+      const todo = res.items.filter((x) => x.hasVideo && x.durationSec === undefined).slice(0, DURATION_LOOKUPS);
+      let i = 0;
+      const worker = async (): Promise<void> => {
+        while (i < todo.length) {
+          const x = todo[i++] as MediaPost;
+          try {
+            const d = cleanDetail(await a.post(x.id)).durationSec;
+            if (d !== undefined) {
+              x.durationSec = d;
+              this.rememberDuration(sourceId, x.id, d);
+            }
+          } catch (err) {
+            this.d.log('warn', `media: length of ${sourceId} post not found: ${String(err)}`);
+          }
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+      await this.saveDurations();
+      if ((f.minMinutes !== undefined || f.maxMinutes !== undefined) && res.items.some((x) => x.hasVideo && x.durationSec !== undefined)) {
+        res = { ...res, items: res.items.filter((x) => !x.hasVideo || x.durationSec !== undefined) };
+      }
+    } else if (this.durationsDirty) await this.saveDurations();
+    return applyFilters(res, f, this.d.now());
+  }
+
+  private async knownDurations(): Promise<Map<string, number>> {
+    if (!this.durations) {
+      const raw = await this.readJson<Record<string, number>>(this.d.local, DURATIONS, {});
+      this.durations = new Map(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter((e): e is [string, number] => typeof e[1] === 'number'));
+    }
+    return this.durations;
+  }
+
+  private rememberDuration(sourceId: string, postId: string, sec: number): void {
+    const m = this.durations;
+    if (!m) return;
+    const k = `${sourceId}|${postId}`;
+    if (m.get(k) === sec) return;
+    m.delete(k);
+    m.set(k, sec);
+    while (m.size > MAX_DURATIONS) m.delete(m.keys().next().value as string);
+    this.durationsDirty = true;
+  }
+
+  private async saveDurations(): Promise<void> {
+    if (!this.durationsDirty || !this.durations) return;
+    this.durationsDirty = false;
+    this.d.local.mkdirp('media');
+    await this.d.local.writeText(DURATIONS, JSON.stringify(Object.fromEntries(this.durations)));
+  }
+
+  /** One page of a feed the source declared (its own tab, e.g. the user's bookmarks). */
+  async feed(sourceId: string, feedId: string, p: unknown, filter: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
+    const a = await this.adapter(sourceId);
+    if (typeof a.feed !== 'function' || !feedsOf(a.feeds)?.some((x) => x.id === feedId)) throw invalid(`${a.name} has no list called ${feedId}`);
+    const f = filtersOf(filters);
+    const kind = f.type ?? filterOf(filter);
+    const res = cleanPage(await a.feed(feedId, page(p), kind, f), cleanPost);
+    return this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) });
   }
 
   async search(sourceId: string, query: string, p: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
     const f = filtersOf(filters);
-    return applyFilters(cleanPage(await (await this.adapter(sourceId)).search(query.slice(0, 200), page(p), f), cleanPost), f, this.d.now());
+    const a = await this.adapter(sourceId);
+    return this.filtered(sourceId, a, cleanPage(await a.search(query.slice(0, 200), page(p), f), cleanPost), f);
   }
 
   async groups(sourceId: string, kind: unknown, p: unknown, query: unknown): Promise<MediaPage<MediaGroupRef & { count?: number; cover?: string }>> {
@@ -712,10 +818,11 @@ export class MediaService {
     const g = groupRef(group);
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
-    const res = cleanPage(await (await this.adapter(sourceId)).groupPosts(g, page(p), kind, f), cleanPost);
+    const a = await this.adapter(sourceId);
+    const res = cleanPage(await a.groupPosts(g, page(p), kind, f), cleanPost);
     const cover = res.items.find((x) => x.cover)?.cover;
     if (cover && page(p) === 1 && Object.keys(f).length === 0) await this.rememberCover(sourceId, g, cover);
-    return applyFilters(res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }, this.d.now());
+    return this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) });
   }
 
   /** The source's sign-in page and cookie (null when it needs no account). */
@@ -741,6 +848,10 @@ export class MediaService {
 
   async post(sourceId: string, postId: string, peek = false): Promise<MediaPostDetail & { position?: number; duration?: number; following: string[] }> {
     const detail = cleanDetail(await (await this.adapter(sourceId)).post(postId));
+    if (detail.durationSec !== undefined && (await this.knownDurations())) {
+      this.rememberDuration(sourceId, postId, detail.durationSec);
+      await this.saveDurations();
+    }
     const s = await this.loadState();
     const h = s.history.find((x) => x.sourceId === sourceId && x.post.id === postId);
     if (!peek) {

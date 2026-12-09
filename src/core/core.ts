@@ -83,6 +83,7 @@ export interface V2Methods {
   'media.add': { args: { code?: string } | undefined; result: MediaSourceInfo | null };
   'media.remove': { args: { sourceId: string }; result: { removed: boolean } };
   'media.latest': { args: { sourceId: string; page?: number; filter?: PostFilter; filters?: MediaFilters }; result: MediaPage<MediaPost> };
+  'media.feed': { args: { sourceId: string; feedId: string; page?: number; filter?: PostFilter; filters?: MediaFilters }; result: MediaPage<MediaPost> };
   'media.search': { args: { sourceId: string; query: string; page?: number; filters?: MediaFilters }; result: MediaPage<MediaPost> };
   'media.groups': { args: { sourceId: string; kind: GroupKind; page?: number; query?: string }; result: MediaPage<MediaGroupRef & { count?: number; cover?: string }> };
   'media.groupPosts': { args: { sourceId: string; group: MediaGroupRef; page?: number; filter?: PostFilter; filters?: MediaFilters }; result: MediaPage<MediaPost> };
@@ -388,6 +389,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     },
     'media.groupCover': (args) => media.groupCover(sid(args), args.group),
     'media.post': (args) => media.post(sid(args), text(args.postId, 'postId'), args.peek === true),
+    'media.feed': (args) => media.feed(sid(args), text(args.feedId, 'feedId'), args.page, args.filter, args.filters),
     'media.video': (args) => media.video(sid(args), text(args.ref, 'ref')),
     'media.progress': (args) => media.progress(sid(args), text(args.postId, 'postId'), args.position, args.duration),
     'media.history': () => (personal(), media.history()),

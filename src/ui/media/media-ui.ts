@@ -39,6 +39,10 @@ export interface MediaSourceInfo {
   /** It needs the user's own account; signedIn = a session is present. */
   signIn?: { url: string; cookie: string };
   signedIn?: boolean;
+  /** The latest tab's name when it isn't Latest (e.g. Following). */
+  latestLabel?: string;
+  /** More post tabs (media.feed), e.g. the user's bookmarks. */
+  feeds?: { id: string; name: string }[];
 }
 
 /** The source id when its images must go through the core, else undefined (plain <img>). */
@@ -178,15 +182,16 @@ const CSS = `
 .tn-m-ph.tn-m-ph{transition:opacity .15s}
 .tn-m-ph.tn-m-ph:active{opacity:.7}
 .tn-m-ph.tn-m-ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s;pointer-events:none}
-.tn-m-viewer{position:fixed;inset:0;z-index:120;background:#000;color:#fff;touch-action:none;opacity:0;transition:opacity .2s}
+.tn-m-viewer{position:fixed;inset:0;z-index:120;background:#000;color:#fff;opacity:0;transition:opacity .2s}
+.tn-m-vlist{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.tn-m-vlist::-webkit-scrollbar{display:none}
+.tn-m-vcol{width:100%;padding:calc(var(--safe-top) + 52px) 0 calc(var(--safe-bottom) + 24px)}
+.tn-m-vcol.is-zoomed{width:200%}
+.tn-m-vph{position:relative;width:100%;background:#0b0b0d}
+.tn-m-vph+.tn-m-vph{margin-top:2px}
+.tn-m-vph img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .2s;-webkit-user-drag:none;user-select:none;-webkit-touch-callout:none}
+.tn-m-vph img.is-in{opacity:1}
 .tn-m-viewer.is-open{opacity:1}
-.tn-m-track{position:absolute;inset:0;display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior:contain}
-.tn-m-track::-webkit-scrollbar{display:none}
-.tn-m-slide{position:relative;flex:none;width:100vw;height:100%;scroll-snap-align:center;scroll-snap-stop:always;overflow:hidden}
-.tn-m-zoom{position:absolute;inset:0;overflow:hidden;display:flex;align-items:center;justify-content:center}
-.tn-m-zoom.is-zoomed{overflow:auto;display:block}
-.tn-m-zoom img{max-width:100%;max-height:100%;object-fit:contain;-webkit-user-drag:none;user-select:none;-webkit-touch-callout:none;transition:opacity .2s}
-.tn-m-zoom.is-zoomed img{max-width:none;max-height:none}
 .tn-m-vbar{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;justify-content:space-between;padding:calc(var(--safe-top) + 4px) max(8px,var(--safe-right)) 10px max(8px,var(--safe-left));
   background:linear-gradient(rgba(0,0,0,.55),transparent);transition:opacity .2s;z-index:2}
 .tn-m-viewer.chrome-off .tn-m-vbar{opacity:0;pointer-events:none}
@@ -643,9 +648,19 @@ export function addGalleriesBlock(): void {
 // ---------------------------------------------------------------------------------------------------------------
 // Grids, paging and hold-to-preview
 
+/** Where a tapped video's swipe feed continues: the list's own loader and its next page. */
+interface FeedContext {
+  title: string;
+  load: FeedLoader;
+  nextPage: number;
+  hasNext: boolean;
+}
+
 interface PostGridCtx {
   source: MediaSourceInfo;
   posts: Map<string, MediaPost>;
+  /** A tapped video opens the full-screen swipe feed of its list (null for a tile that isn't in one: shelves). */
+  feed?: (tile: HTMLElement) => FeedContext | null;
   /** Resume fractions by post id (Continue Watching bars). */
   resume?: Map<string, number>;
 }
@@ -673,7 +688,7 @@ function pager<T>(
   empty: () => string,
   gridClass = 'tn-m-grid',
   sourceId?: string,
-): { stop: () => void } {
+): { stop: () => void; state: () => { page: number; done: boolean } } {
   let page = 1;
   let busy = false;
   let done = false;
@@ -768,7 +783,7 @@ function pager<T>(
     stopped = true;
     io.disconnect();
   };
-  return { stop };
+  return { stop, state: () => ({ page, done }) };
 }
 
 /** Lazy group pictures: a card with no cover asks the core for its newest post's cover once it nears the screen. */
@@ -880,7 +895,19 @@ function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, Group
     const tile = t.closest<HTMLElement>('[data-post]');
     if (tile) {
       const post = ctx.posts.get(tile.dataset.post ?? '');
-      if (post && tapOk()) openPost(ctx.source, post, { autoplay: post.hasVideo });
+      if (!post || !tapOk()) return;
+      const fc = post.hasVideo ? (ctx.feed?.(tile) ?? null) : null;
+      if (fc) {
+        // The list's videos, in order, from the tapped one on; the feed keeps loading the list's next pages.
+        const scope = tile.closest<HTMLElement>('.tn-m-grid, .tn-m-shelf') ?? root;
+        const vids = [...scope.querySelectorAll<HTMLElement>('[data-post]')].flatMap((el) => {
+          const x = ctx.posts.get(el.dataset.post ?? '');
+          return x?.hasVideo ? [x] : [];
+        });
+        openFeed(ctx.source, fc.title, fc.load, { posts: vids, index: Math.max(0, vids.findIndex((x) => x.id === post.id)), nextPage: fc.nextPage, hasNext: fc.hasNext });
+        return;
+      }
+      openPost(ctx.source, post, { autoplay: post.hasVideo });
       return;
     }
     const g = t.closest<HTMLElement>('[data-group]');
@@ -983,7 +1010,7 @@ function openPeek(source: MediaSourceInfo, post: MediaPost): Peek {
 // ---------------------------------------------------------------------------------------------------------------
 // Source screen
 
-type SourceTab = 'latest' | GroupKind;
+type SourceTab = 'latest' | GroupKind | `feed:${string}`;
 
 export function openSource(source: MediaSourceInfo, opts?: { query?: string }): Panel {
   ensureStyle();
@@ -999,6 +1026,27 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
   /** Searches may also pick videos/photos in the sheet; Latest has the All/Videos/Photos chips for that. */
   const sections = (): FilterSections => ({ ...sectionsFor(source.filters, seenOf(source.id), !!query), type: !!query });
   let stopPager: (() => void) | null = null;
+  let pagerState: (() => { page: number; done: boolean }) | null = null;
+  const isPosts = (): boolean => tab === 'latest' || tab.startsWith('feed:');
+  const feedId = (): string | null => (tab.startsWith('feed:') ? tab.slice(5) : null);
+  const tabTitle = (): string => (tab === 'latest' ? (source.latestLabel ?? source.name) : (source.feeds?.find((x) => `feed:${x.id}` === tab)?.name ?? source.name));
+  /** The posts list on screen (Latest/search or a feed), page by page: the grid and a tapped video's feed share it. */
+  const listLoad = (): FeedLoader => {
+    const f = fitTo(filters, sections());
+    const q = query;
+    const fid = feedId();
+    const kind = filter;
+    if (fid) return (page) => callCore<MediaPage<MediaPost>>('media.feed', { sourceId: source.id, feedId: fid, page, filter: kind, filters: { ...f, type: undefined } });
+    return (page) =>
+      q
+        ? callCore<MediaPage<MediaPost>>('media.search', { sourceId: source.id, query: q, page, filters: f })
+        : callCore<MediaPage<MediaPost>>('media.latest', { sourceId: source.id, page, filter: kind, filters: { ...f, type: undefined } });
+  };
+  ctx.feed = (tile) => {
+    if (!tile.closest('[data-list]') || !isPosts()) return null;
+    const st = pagerState?.() ?? { page: 1, done: false };
+    return { title: query ? `“${query}”` : tabTitle(), load: listLoad(), nextPage: st.page, hasNext: !st.done };
+  };
   const stopCovers = lazyGroupCovers(p.body, p.body, source, groups);
   // Shelves (Continue Watching / Following / Recently Viewed) refresh when a screen above changed them.
   const onState = (): void => {
@@ -1061,7 +1109,11 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
     });
   });
 
-  const tabs: [SourceTab, string][] = [['latest', 'Latest'], ...(source.kinds ?? ['person', 'series']).map((k): [SourceTab, string] => [k, source.groupLabels[k] ?? k])];
+  const tabs: [SourceTab, string][] = [
+    ['latest', source.latestLabel ?? 'Latest'],
+    ...(source.feeds ?? []).map((x): [SourceTab, string] => [`feed:${x.id}`, x.name]),
+    ...(source.kinds ?? ['person', 'series']).map((k): [SourceTab, string] => [k, source.groupLabels[k] ?? k]),
+  ];
 
   /** The whole screen (tab change). Typing in search re-renders only the list (renderList). */
   const render = (): void => {
@@ -1070,9 +1122,12 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
     const tabBar = `<div class="seg-bar"><div class="segmented" role="tablist" aria-label="Show" style="--n:${tabs.length};--i:${tabs.findIndex(([t]) => t === tab)}"><div class="segmented-thumb"></div>${tabs
       .map(([t, label]) => `<button type="button" role="tab" class="segmented-item${t === tab ? ' is-selected' : ''}" aria-selected="${t === tab}" data-tab="${t}">${esc(label)}</button>`)
       .join('')}</div></div>`;
-    const search = `<div class="tn-m-search"><input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search" placeholder="${tab === 'latest' ? `Search ${esc(source.name)}` : `Search ${esc(source.groupLabels[tab])}`}" value="${esc(query)}" data-search>${tab === 'latest' ? `${filterButton(filters)}<button type="button" class="tn-m-wbtn" data-watch aria-label="Watch videos, swipe feed">${icon('play.fill', 14)}Watch</button>` : ''}</div>${tab === 'latest' ? filterSummary(filters) : ''}`;
+    const watchBtn = `<button type="button" class="tn-m-wbtn" data-watch aria-label="Watch videos, swipe feed">${icon('play.fill', 14)}Watch</button>`;
+    const search = feedId()
+      ? `<div class="tn-m-search" style="justify-content:flex-end">${filterButton(filters)}${watchBtn}</div>${filterSummary(filters)}`
+      : `<div class="tn-m-search"><input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search" placeholder="${tab === 'latest' ? `Search ${esc(source.name)}` : `Search ${esc(source.groupLabels[tab as GroupKind])}`}" value="${esc(query)}" data-search>${tab === 'latest' ? `${filterButton(filters)}${watchBtn}` : ''}</div>${tab === 'latest' ? filterSummary(filters) : ''}`;
     const chips =
-      tab === 'latest'
+      isPosts()
         ? `<div class="tn-m-chips" role="tablist" data-chips${query ? ' hidden' : ''}>${(
             [
               ['all', 'All'],
@@ -1095,7 +1150,10 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
     const list = p.body.querySelector('[data-list]') as HTMLElement;
     const shelves = p.body.querySelector('[data-shelves]') as HTMLElement;
     p.body.querySelector('[data-chips]')?.toggleAttribute('hidden', !!query);
-    if (tab === 'latest') {
+    if (feedId()) {
+      shelves.innerHTML = '';
+      startLatest(list);
+    } else if (tab === 'latest') {
       if (query) shelves.innerHTML = '';
       const first = !query && (fresh || !shelves.innerHTML) ? renderShelves(shelves) : Promise.resolve();
       void first.finally(() => {
@@ -1109,15 +1167,11 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
 
   const startLatest = (list: HTMLElement): void => {
     stopPager?.();
-    stopPager = pager(
+    const load = listLoad();
+    const pg = pager(
         p.body,
         list,
-        (page) => {
-          const f = fitTo(filters, sections());
-          return query
-            ? callCore<MediaPage<MediaPost>>('media.search', { sourceId: source.id, query, page, filters: f })
-            : callCore<MediaPage<MediaPost>>('media.latest', { sourceId: source.id, page, filter, filters: { ...f, type: undefined } });
-        },
+        load,
         (items) => (noteMeta(source.id, items), items.map((x) => (posts.set(x.id, x), postTile(x, resume.get(x.id), relayOf(source)))).join('')),
         () =>
           activeCount(fitTo(filters, sections())) > 0
@@ -1127,7 +1181,9 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
               : emptyHtml('Nothing Here', 'This source has no posts of this kind.'),
         'tn-m-grid',
         source.id,
-      ).stop;
+      );
+    stopPager = pg.stop;
+    pagerState = pg.state;
   };
 
   const startGroups = (list: HTMLElement): void => {
@@ -1241,10 +1297,13 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
       if (!tapOk()) return;
       const f = fitTo(filters, sections());
       const q = query;
-      openFeed(source, q ? `“${q}”` : source.name, (page) =>
-        q
-          ? callCore<MediaPage<MediaPost>>('media.search', { sourceId: source.id, query: q, page, filters: { ...f, type: 'video' } })
-          : callCore<MediaPage<MediaPost>>('media.latest', { sourceId: source.id, page, filter: 'video', filters: { ...f, type: undefined } }),
+      const fid = feedId();
+      openFeed(source, q ? `“${q}”` : tabTitle(), (page) =>
+        fid
+          ? callCore<MediaPage<MediaPost>>('media.feed', { sourceId: source.id, feedId: fid, page, filter: 'video', filters: { ...f, type: undefined } })
+          : q
+            ? callCore<MediaPage<MediaPost>>('media.search', { sourceId: source.id, query: q, page, filters: { ...f, type: 'video' } })
+            : callCore<MediaPage<MediaPost>>('media.latest', { sourceId: source.id, page, filter: 'video', filters: { ...f, type: undefined } }),
       );
     }
   });
@@ -1297,7 +1356,18 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
   let filters: MediaFilters = loadFilters(source.id);
   const sections = (): FilterSections => ({ ...sectionsFor(source.filters, seenOf(source.id), false), type: false });
   let stopPager: (() => void) | null = null;
+  let pagerState: (() => { page: number; done: boolean }) | null = null;
   p.onClose(() => stopPager?.());
+  const groupLoad = (): FeedLoader => {
+    const f = fitTo(filters, sections());
+    const kind = filter;
+    return (page) => callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: source.id, group: { kind: group.kind, id: group.id, name: group.name }, page, filter: kind, filters: f });
+  };
+  ctx.feed = (tile) => {
+    if (!tile.closest('[data-list]')) return null;
+    const st = pagerState?.() ?? { page: 1, done: false };
+    return { title: group.name, load: groupLoad(), nextPage: st.page, hasNext: !st.done };
+  };
 
   const drawFollow = (): void => {
     p.right.innerHTML = `<button type="button" data-act="follow" aria-pressed="${following}" aria-label="${following ? 'Unfollow' : 'Follow'}">${icon(following ? 'heart.fill' : 'heart', 22)}</button>`;
@@ -1345,10 +1415,10 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
     const watch = `<button type="button" class="tn-m-wbtn" data-watch aria-label="Watch videos, swipe feed">${icon('play.fill', 14)}Watch</button>`;
     const bar = `<div style="display:flex;align-items:flex-end;gap:8px"><div style="flex:1;min-width:0">${chips}</div>${canFilter ? filterButton(fitTo(filters, sec)) : ''}${watch}</div>${canFilter ? filterSummary(fitTo(filters, sec)) : ''}`;
     p.body.innerHTML = `${count}${bar}<div data-list></div>`;
-    stopPager = pager(
+    const pg = pager(
       p.body,
       p.body.querySelector('[data-list]') as HTMLElement,
-      (page) => callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: source.id, group: { kind: group.kind, id: group.id, name: group.name }, page, filter, filters: fitTo(filters, sections()) }),
+      groupLoad(),
       (items) => (noteMeta(source.id, items), items.map((x) => (posts.set(x.id, x), postTile(x, undefined, relayOf(source)))).join('')),
       () =>
         activeCount(fitTo(filters, sections())) > 0
@@ -1356,7 +1426,9 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
           : emptyHtml(filter === 'video' ? 'No Videos' : filter === 'photo' ? 'No Photo Sets' : 'Nothing Here', `${group.name} has none on ${source.name}.`),
       'tn-m-grid',
       source.id,
-    ).stop;
+    );
+    stopPager = pg.stop;
+    pagerState = pg.state;
   };
   wireGrid(p.body, ctx, new Map());
   p.body.addEventListener('click', (ev) => {
@@ -1684,70 +1756,114 @@ export function openViewer(photos: MediaPhoto[], start: number, relay?: string):
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-label', 'Photos');
-  root.innerHTML = `<div class="tn-m-track">${photos
-    .map((ph, i) => `<div class="tn-m-slide" data-i="${i}"><div class="tn-m-zoom"><img data-src="${esc(ph.url)}" alt="Photo ${i + 1}" decoding="async" referrerpolicy="no-referrer"></div></div>`)
-    .join('')}</div><div class="tn-m-vbar"><button type="button" data-close aria-label="Close">${icon('xmark', 22)}</button><span class="n" aria-live="polite"></span><span style="width:44px"></span></div>`;
+  // One full-width column at full quality: scroll down for the next photo (the post's 3-wide grid is the overview).
+  root.innerHTML = `<div class="tn-m-vlist"><div class="tn-m-vcol">${photos
+    .map((ph, i) => {
+      const ar = ph.width && ph.height ? `aspect-ratio:${ph.width}/${ph.height}` : 'min-height:70vh';
+      return `<div class="tn-m-vph" data-i="${i}" style="${ar}"><img data-src="${esc(ph.url)}" alt="Photo ${i + 1}" decoding="async" referrerpolicy="no-referrer"></div>`;
+    })
+    .join('')}</div></div><div class="tn-m-vbar"><button type="button" data-close aria-label="Close">${icon('xmark', 22)}</button><span class="n" aria-live="polite"></span><span style="width:44px"></span></div>`;
   document.body.append(root);
-  const track = root.querySelector('.tn-m-track') as HTMLElement;
+  const list = root.querySelector('.tn-m-vlist') as HTMLElement;
+  const col = root.querySelector('.tn-m-vcol') as HTMLElement;
   const counter = root.querySelector('.n') as HTMLElement;
+  const boxes = [...col.querySelectorAll<HTMLElement>('.tn-m-vph')];
   let index = Math.max(0, Math.min(start, photos.length - 1));
+  let zoomed = false;
+  /** Photos more than this far from the one on screen are unloaded again (a 400-photo set stays light). */
+  const KEEP = 8;
+  const loaded = new Set<number>();
 
   const load = (i: number): void => {
-    const im = track.querySelector<HTMLImageElement>(`.tn-m-slide[data-i="${i}"] img[data-src]`);
-    if (!im) return;
+    const box = boxes[i];
+    const im = box?.querySelector<HTMLImageElement>('img[data-src]');
+    if (!box || !im || loaded.has(i)) return;
+    loaded.add(i);
     const url = im.dataset.src as string;
     im.removeAttribute('data-src');
+    im.addEventListener(
+      'load',
+      () => {
+        im.classList.add('is-in');
+        if (!im.naturalWidth || !im.naturalHeight || box.style.aspectRatio) return;
+        // Height known only now: keep the photo on screen where it is when one above it grows.
+        const before = box.offsetHeight;
+        box.style.minHeight = '';
+        box.style.aspectRatio = `${im.naturalWidth}/${im.naturalHeight}`;
+        if (box.offsetTop + before <= list.scrollTop) list.scrollTop += box.offsetHeight - before;
+      },
+      { once: true },
+    );
     setImage(im, url, relay);
   };
-  /** Photos more than this far away are unloaded again: a 400-photo set must not stay decoded in memory. */
-  const KEEP = 5;
-  const loaded = new Set<number>();
-  const near = (): void => {
-    for (let i = index - 2; i <= index + 3; i++) {
-      if (i >= 0 && i < photos.length && !loaded.has(i)) {
-        loaded.add(i);
-        load(i);
-      }
-    }
+  const unloadFar = (): void => {
     for (const i of [...loaded]) {
       if (Math.abs(i - index) <= KEEP) continue;
-      const im = track.querySelector<HTMLImageElement>(`.tn-m-slide[data-i="${i}"] img`);
+      const im = boxes[i]?.querySelector('img');
       const ph = photos[i];
       if (im && ph) {
-        unzoom(i);
         im.removeAttribute('src');
+        im.classList.remove('is-in');
         im.dataset.src = ph.url;
       }
       loaded.delete(i);
     }
+  };
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) if (e.isIntersecting) load(Number((e.target as HTMLElement).dataset.i));
+    },
+    { root: list, rootMargin: '150% 0px 150% 0px' },
+  );
+  for (const b of boxes) io.observe(b);
+
+  /** The photo crossing the middle of the screen. */
+  const current = (): number => {
+    const mid = list.scrollTop + list.clientHeight / 2;
+    let lo = 0;
+    let hi = boxes.length - 1;
+    while (lo < hi) {
+      const m = (lo + hi + 1) >> 1;
+      if ((boxes[m] as HTMLElement).offsetTop <= mid) lo = m;
+      else hi = m - 1;
+    }
+    return lo;
+  };
+  const update = (): void => {
+    const i = current();
+    if (i !== index) {
+      index = i;
+      unloadFar();
+    }
     counter.textContent = `${index + 1} / ${photos.length}`;
   };
+  let raf = 0;
+  list.addEventListener(
+    'scroll',
+    () => {
+      if (!raf)
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          update();
+        });
+    },
+    { passive: true },
+  );
   requestAnimationFrame(() => {
-    track.scrollLeft = index * track.clientWidth;
-    near();
+    load(index);
+    list.scrollTop = index === 0 ? 0 : (boxes[index] as HTMLElement).offsetTop - 52;
+    update();
     root.classList.add('is-open');
     root.querySelector<HTMLElement>('[data-close]')?.focus({ preventScroll: true });
   });
-  // Rotation: stay on the same photo.
   const onResize = (): void => {
-    unzoom(index);
-    track.scrollLeft = index * track.clientWidth;
+    list.scrollTop = index === 0 ? 0 : (boxes[index] as HTMLElement).offsetTop - 52;
   };
   window.addEventListener('resize', onResize);
-  let scrollTimer = 0;
-  track.addEventListener('scroll', () => {
-    clearTimeout(scrollTimer);
-    scrollTimer = window.setTimeout(() => {
-      const i = Math.round(track.scrollLeft / Math.max(1, track.clientWidth));
-      if (i !== index) {
-        unzoom(index);
-        index = i;
-        near();
-      }
-    }, 60);
-  });
 
   const close = (): void => {
+    io.disconnect();
+    cancelAnimationFrame(raf);
     root.classList.remove('is-open');
     root.inert = true;
     setTimeout(() => root.remove(), 200);
@@ -1760,114 +1876,26 @@ export function openViewer(photos: MediaPhoto[], start: number, relay?: string):
   document.addEventListener('keydown', onKey);
   root.querySelector('[data-close]')?.addEventListener('click', close);
 
-  // Zoom: double tap toggles 2.5x at the tapped point; pinch (WebKit gesture events) sets 1–4x.
-  const zoomOf = new Map<number, number>();
-  const zoomBox = (i: number): HTMLElement | null => track.querySelector<HTMLElement>(`.tn-m-slide[data-i="${i}"] .tn-m-zoom`);
-  function setZoom(i: number, z: number, cx?: number, cy?: number): void {
-    const box = zoomBox(i);
-    const im = box?.querySelector('img');
-    if (!box || !im) return;
-    const scale = Math.min(MAX_ZOOM, Math.max(1, z));
-    zoomOf.set(i, scale);
-    if (scale <= 1.01) {
-      box.classList.remove('is-zoomed');
-      im.style.width = '';
-      im.style.height = '';
-      track.style.overflowX = '';
-      return;
-    }
-    const fx = cx !== undefined ? (box.scrollLeft + cx) / Math.max(1, box.scrollWidth) : 0.5;
-    const fy = cy !== undefined ? (box.scrollTop + cy) / Math.max(1, box.scrollHeight) : 0.5;
-    // The fitted size, then scaled; the box scrolls (native momentum) to pan.
-    const ar = im.naturalWidth && im.naturalHeight ? im.naturalWidth / im.naturalHeight : 2 / 3;
-    const fitW = Math.min(box.clientWidth, box.clientHeight * ar);
-    box.classList.add('is-zoomed');
-    im.style.width = `${fitW * scale}px`;
-    im.style.height = `${(fitW * scale) / ar}px`;
-    im.style.margin = 'auto';
-    track.style.overflowX = 'hidden'; // pan the photo, not the strip
-    box.scrollLeft = fx * box.scrollWidth - box.clientWidth / 2;
-    box.scrollTop = fy * box.scrollHeight - box.clientHeight / 2;
-  }
-  function unzoom(i: number): void {
-    if ((zoomOf.get(i) ?? 1) > 1) setZoom(i, 1);
-  }
-
+  // Tap: show/hide the bar. Double tap: 2x zoom at the tapped point (pan with a finger), again to go back.
   let lastTap = 0;
   let tapTimer = 0;
   root.addEventListener('click', (ev) => {
     if ((ev.target as Element).closest('.tn-m-vbar')) return;
     const now = Date.now();
-    if (now - lastTap < 280) {
+    if (now - lastTap < 300) {
       clearTimeout(tapTimer);
       lastTap = 0;
-      const box = zoomBox(index);
-      const r = box?.getBoundingClientRect();
-      setZoom(index, (zoomOf.get(index) ?? 1) > 1 ? 1 : 2.5, r ? ev.clientX - r.left : undefined, r ? ev.clientY - r.top : undefined);
+      const r = list.getBoundingClientRect();
+      const fx = (list.scrollLeft + ev.clientX - r.left) / Math.max(1, col.offsetWidth);
+      const fy = (list.scrollTop + ev.clientY - r.top) / Math.max(1, col.offsetHeight);
+      zoomed = !zoomed;
+      col.classList.toggle('is-zoomed', zoomed);
+      list.scrollLeft = fx * col.offsetWidth - (ev.clientX - r.left);
+      list.scrollTop = fy * col.offsetHeight - (ev.clientY - r.top);
       return;
     }
     lastTap = now;
-    tapTimer = window.setTimeout(() => root.classList.toggle('chrome-off'), 280);
-  });
-  let pinchBase = 1;
-  root.addEventListener('gesturestart', (ev) => {
-    ev.preventDefault();
-    pinchBase = zoomOf.get(index) ?? 1;
-  });
-  root.addEventListener('gesturechange', (ev) => {
-    ev.preventDefault();
-    const scale = (ev as unknown as { scale: number }).scale;
-    setZoom(index, pinchBase * scale);
-  });
-
-  // Swipe down (not zoomed) closes.
-  let sy = 0;
-  let sx = 0;
-  let dragging = false;
-  root.addEventListener(
-    'touchstart',
-    (ev) => {
-      if (ev.touches.length !== 1 || (zoomOf.get(index) ?? 1) > 1) return;
-      const t = ev.touches[0] as Touch;
-      sy = t.clientY;
-      sx = t.clientX;
-      dragging = false;
-    },
-    { passive: true },
-  );
-  root.addEventListener(
-    'touchmove',
-    (ev) => {
-      if (ev.touches.length !== 1 || (zoomOf.get(index) ?? 1) > 1) return;
-      const t = ev.touches[0] as Touch;
-      const dy = t.clientY - sy;
-      const dx = Math.abs(t.clientX - sx);
-      if (!dragging && dy > 12 && dy > dx * 1.5) dragging = true;
-      if (dragging) {
-        track.style.transform = `translateY(${Math.max(0, dy)}px)`;
-        root.style.backgroundColor = `rgba(0,0,0,${Math.max(0.2, 1 - dy / 500)})`;
-      }
-    },
-    { passive: true },
-  );
-  const snapBack = (): void => {
-    track.style.transition = 'transform .2s';
-    track.style.transform = '';
-    root.style.backgroundColor = '';
-    setTimeout(() => (track.style.transition = ''), 220);
-  };
-  root.addEventListener('touchend', (ev) => {
-    if (!dragging) return;
-    dragging = false;
-    const t = ev.changedTouches[0];
-    const dy = t ? t.clientY - sy : 0;
-    if (dy > 120) close();
-    else snapBack();
-  });
-  root.addEventListener('touchcancel', () => {
-    if (!dragging) return;
-    dragging = false;
-    snapBack();
+    tapTimer = window.setTimeout(() => root.classList.toggle('chrome-off'), 300);
   });
 }
 
@@ -2023,7 +2051,12 @@ export function openGenre(genre: GenreEntry): Panel {
       const section = p.body.querySelector(`[data-row="${i}"]`) as HTMLElement;
       const shelf = section.querySelector('.tn-m-shelf') as HTMLElement;
       const posts = new Map<string, MediaPost>();
-      wireGrid(section, { source: x.source, posts }, new Map());
+      const rowFilter = filter;
+      wireGrid(
+        section,
+        { source: x.source, posts, feed: () => ({ title: `${genre.name} · ${x.source.name}`, load: (page) => callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: x.source.id, group: x.group, page, filter: rowFilter }), nextPage: 2, hasNext: true }) },
+        new Map(),
+      );
       section.querySelector('[data-all]')?.addEventListener('click', () => {
         if (tapOk()) openGroup(x.source, { ...x.group, ...(x.count !== undefined ? { count: x.count } : {}) });
       });
@@ -2063,7 +2096,7 @@ const FEED_KEEP = 1;
 
 type FeedLoader = (page: number) => Promise<MediaPage<MediaPost>>;
 
-export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoader): Panel {
+export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoader, start?: { posts: MediaPost[]; index: number; nextPage: number; hasNext: boolean }): Panel {
   ensureStyle();
   const p = mediaPanel(title, 'media-feed');
   p.root.classList.add('tn-m-feedv');
@@ -2333,7 +2366,18 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     document.removeEventListener('visibilitychange', onHide);
     for (const el of feed.querySelectorAll<HTMLElement>('[data-slide]')) unload(Number(el.dataset.slide));
   });
-  void more();
+  if (start && start.posts.length) {
+    // Opened from a tapped video: the list's videos so far, scrolled to that one; then the list's next pages.
+    posts.push(...start.posts);
+    page = start.nextPage;
+    hasNext = start.hasNext;
+    feed.innerHTML = posts.map((x, i) => slideHtml(x, i)).join('');
+    watchRelayed(feed);
+    requestAnimationFrame(() => {
+      feed.scrollTop = Math.min(start.index, posts.length - 1) * feed.clientHeight;
+      for (const el of feed.querySelectorAll<HTMLElement>('[data-slide]')) io.observe(el);
+    });
+  } else void more();
   return p;
 }
 
@@ -2465,13 +2509,18 @@ export function openGallerySearch(initial = ''): Panel {
       const section = results.querySelector(`[data-row="${i}"]`) as HTMLElement;
       const shelf = section.querySelector('.tn-m-shelf') as HTMLElement;
       const posts = new Map<string, MediaPost>();
-      wireGrid(section, { source: s, posts }, new Map());
+      const mineSec = sectionsFor(s.filters, seenOf(s.id), true);
+      const rowFilters = (): MediaFilters => ({ ...fitTo(f, { ...mineSec, type: true }), ...(f.minMinutes !== undefined ? { minMinutes: f.minMinutes } : {}), ...(f.maxMinutes !== undefined ? { maxMinutes: f.maxMinutes } : {}), ...(f.minHeight !== undefined ? { minHeight: f.minHeight } : {}) });
+      wireGrid(
+        section,
+        { source: s, posts, feed: () => ({ title: `“${query}” · ${s.name}`, load: (page) => callCore<MediaPage<MediaPost>>('media.search', { sourceId: s.id, query, page, filters: rowFilters() }), nextPage: 2, hasNext: true }) },
+        new Map(),
+      );
       section.querySelector('[data-all]')?.addEventListener('click', () => {
         if (tapOk()) openSource(s, { query });
       });
-      const mineSec = sectionsFor(s.filters, seenOf(s.id), true);
       const load = (): void => {
-        void run(() => callCore<MediaPage<MediaPost>>('media.search', { sourceId: s.id, query, page: 1, filters: { ...fitTo(f, { ...mineSec, type: true }), ...(f.minMinutes !== undefined ? { minMinutes: f.minMinutes } : {}), ...(f.maxMinutes !== undefined ? { maxMinutes: f.maxMinutes } : {}), ...(f.minHeight !== undefined ? { minHeight: f.minHeight } : {}) } }))
+        void run(() => callCore<MediaPage<MediaPost>>('media.search', { sourceId: s.id, query, page: 1, filters: rowFilters() }))
           .then((res) => {
             if (gen !== mine) return;
             noteMeta(s.id, res.items);

@@ -520,6 +520,49 @@ describe('gallery sources baked into the app file', () => {
   });
 });
 
+describe('feed tabs and learned lengths', () => {
+  let core: CoreHarness;
+  const STATIC = `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) {
+    const mk = (i) => ({ id: 'p' + i, title: 'Post ' + i, hasVideo: true });
+    let postCalls = 0;
+    return { id: 'feeds-test', name: 'Feeds Test', site: 'https://feeds.test', version: '1.0.0', kinds: ['person'],
+      latestLabel: 'Following', feeds: [{ id: 'bookmarks', name: 'Bookmarks' }, { id: 'bad id!', name: 'x' }],
+      async feed(id, page) { return { items: [mk(100 + page)], hasNext: page < 2 }; },
+      async latest(page) { return { items: [1, 2, 3, 4].map(mk), hasNext: false }; },
+      async search() { return { items: [], hasNext: false }; },
+      async groups() { return { items: [], hasNext: false }; },
+      async groupPosts() { return { items: [], hasNext: false }; },
+      async post(id) { postCalls++; const n = Number(id.slice(1)); return { id, title: 'Post ' + n, hasVideo: true, durationSec: n * 300, photos: [], videos: [{ ref: 'v' }], groups: [], calls: postCalls }; },
+      async resolveVideo() { return { url: 'https://feeds.test/v.mp4', type: 'mp4' }; },
+    }; } };`;
+  beforeAll(async () => {
+    const www = path.join(root, '.cache', 'test-www-personal-feeds');
+    await buildAll({ flavor: 'personal', ads: false, dev: false, outDir: www });
+    core = startCoreInVm({ wwwDir: www, router: () => undefined });
+    await core.call('media.add', { code: STATIC });
+  });
+  afterAll(() => core?.dispose());
+
+  it('lists declared feeds (valid ids only) and the latest tab name', async () => {
+    const [src] = await core.call<{ feeds?: unknown; latestLabel?: string }[]>('media.sources');
+    expect(src?.feeds).toEqual([{ id: 'bookmarks', name: 'Bookmarks' }]);
+    expect(src?.latestLabel).toBe('Following');
+    const page = await core.call<{ items: { id: string }[]; hasNext: boolean }>('media.feed', { sourceId: 'feeds-test', feedId: 'bookmarks', page: 1 });
+    expect(page).toMatchObject({ items: [{ id: 'p101' }], hasNext: true });
+    const res = await core.callRaw('media.feed', { sourceId: 'feeds-test', feedId: 'other', page: 1 });
+    expect(res.error).toBeTruthy();
+  });
+
+  it('learns lengths from post pages for the length filter, then remembers them', async () => {
+    // p1..p4 = 5, 10, 15, 20 min; 8-16 min keeps p2 and p3.
+    const a = await core.call<{ items: { id: string; durationSec?: number }[] }>('media.latest', { sourceId: 'feeds-test', page: 1, filters: { minMinutes: 8, maxMinutes: 16 } });
+    expect(a.items.map((x) => x.id)).toEqual(['p2', 'p3']);
+    // No filter: lengths now come from the store (badges on every tile).
+    const b = await core.call<{ items: { id: string; durationSec?: number }[] }>('media.latest', { sourceId: 'feeds-test', page: 1 });
+    expect(b.items.map((x) => x.durationSec)).toEqual([300, 600, 900, 1200]);
+  });
+});
+
 describe('Galleries in the store flavor', () => {
   let core: CoreHarness;
   beforeAll(async () => {

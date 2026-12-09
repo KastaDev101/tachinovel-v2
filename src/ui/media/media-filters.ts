@@ -49,7 +49,8 @@ export function sectionsFor(support: MediaFilterSupport | undefined, seen: { len
   const sorts = (support?.sorts ?? []).filter((s) => searching || s !== 'relevance');
   return {
     sorts: sorts.length > 0 ? sorts : seen.length ? ['longest'] : [],
-    length: support?.duration === true || seen.length,
+    // Every source: the core learns lengths a list doesn't show from the post pages.
+    length: true,
     quality: support?.quality === true || seen.height,
     within: support?.within === true,
     type: true,
