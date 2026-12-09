@@ -53,6 +53,7 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setKeepAwake", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "consumeRecovery", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "playVideo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "videoCaps", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setPrivacyCover", returnType: CAPPluginReturnPromise),
     ]
 
@@ -104,6 +105,7 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
             if let text = value as? String { headers[key] = text }
         }
         let startAt = call.getDouble("startAt") ?? 0
+        let upscale = call.getBool("upscale", true)
         let bridge = self.bridge
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
@@ -119,13 +121,18 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                     presenter = top
                 }
-                GalleryVideo.present(from: presenter, url: url, headers: headers, startAt: startAt, onProgress: { [weak self] position, duration in
+                GalleryVideo.present(from: presenter, url: url, headers: headers, startAt: startAt, upscale: upscale, onProgress: { [weak self] position, duration in
                     self?.notifyListeners("galleryVideoProgress", data: ["position": position, "duration": duration])
                 }, onClose: { position, duration in
                     call.resolve(["position": position, "duration": duration])
                 })
             }
         }
+    }
+
+    /// Browse › Galleries: what the native player can do here (upscale = SuperRes.swift runs on this phone).
+    @objc func videoCaps(_ call: CAPPluginCall) {
+        call.resolve(["upscale": SuperRes.isAvailable])
     }
 
     /// Browse › Galleries: blur the app in the app switcher while a gallery screen is open (PrivacyShield.swift).

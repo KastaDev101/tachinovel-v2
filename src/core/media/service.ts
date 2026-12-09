@@ -105,6 +105,8 @@ const PREFS = 'media/prefs.json';
 export interface MediaPrefs {
   /** Hide posts made by AI (ai-filter.ts). On by default. */
   hideAi: boolean;
+  /** Sharpen 720p-and-below videos in the full-screen player (iOS 26+). On by default. */
+  upscale: boolean;
 }
 const MAX_DURATIONS = 5000;
 /** Post pages read per list page to learn lengths (3 at a time) while a length filter is on. */
@@ -838,7 +840,7 @@ export class MediaService {
   async prefs(): Promise<MediaPrefs> {
     if (!this.prefsCache) {
       const raw = await this.readJson<Partial<MediaPrefs>>(this.d.local, PREFS, {});
-      this.prefsCache = { hideAi: raw?.hideAi !== false };
+      this.prefsCache = { hideAi: raw?.hideAi !== false, upscale: raw?.upscale !== false };
     }
     return this.prefsCache;
   }
@@ -846,6 +848,7 @@ export class MediaService {
     const p = { ...(await this.prefs()) };
     const o = patch && typeof patch === 'object' ? (patch as Partial<MediaPrefs>) : {};
     if (typeof o.hideAi === 'boolean') p.hideAi = o.hideAi;
+    if (typeof o.upscale === 'boolean') p.upscale = o.upscale;
     this.prefsCache = p;
     this.d.local.mkdirp('media');
     await this.d.local.writeText(PREFS, JSON.stringify(p));

@@ -14,6 +14,8 @@ import UIKit
 final class GalleryVideoController: AVPlayerViewController {
     var onClose: ((Double, Double) -> Void)?
     var onProgress: ((Double, Double) -> Void)?
+    /// Sharpens 720p-and-below videos while this player is up (SuperRes.swift); nil when off or unavailable.
+    var superRes: (any SuperResHandle)?
     private var timeObserver: Any?
     private var resignObserver: NSObjectProtocol?
 
@@ -69,6 +71,8 @@ final class GalleryVideoController: AVPlayerViewController {
         guard isBeingDismissed, let report = onClose else { return }
         onClose = nil
         stopReporting()
+        superRes?.stop()
+        superRes = nil
         let (position, duration) = where_()
         player?.pause()
         report(position, duration)
@@ -86,7 +90,7 @@ enum GalleryVideo {
     }
 
     @MainActor
-    static func present(from presenter: UIViewController, url: URL, headers: [String: String], startAt: Double,
+    static func present(from presenter: UIViewController, url: URL, headers: [String: String], startAt: Double, upscale: Bool = true,
                         onProgress: @escaping (Double, Double) -> Void,
                         onClose: @escaping (Double, Double) -> Void) {
         // Cookies a passed site check left (BrowserFetcher copies them into the shared jar) go along too.
@@ -110,6 +114,7 @@ enum GalleryVideo {
         controller.modalPresentationStyle = .fullScreen
         controller.onClose = onClose
         controller.onProgress = onProgress
+        if upscale { controller.superRes = SuperRes.attach(to: controller, player: player) }
         presenter.present(controller, animated: true) {
             player.play()
             controller.startReporting()

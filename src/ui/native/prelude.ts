@@ -22,7 +22,10 @@ interface TachiNativePlugin {
   /** Browse › Galleries: a stream that needs request headers, in the native full-screen player (GalleryVideo.swift). */
   /** Browse › Galleries: blur the app in the app switcher while a gallery screen is open (PrivacyShield.swift). */
   setPrivacyCover(opts: { on: boolean }): Promise<void>;
-  playVideo(opts: { url: string; headers: Record<string, string>; startAt?: number }): Promise<{ position: number; duration: number }>;
+  /** upscale (default true): sharpen 720p-and-below videos on iOS 26+ (SuperRes.swift). */
+  playVideo(opts: { url: string; headers: Record<string, string>; startAt?: number; upscale?: boolean }): Promise<{ position: number; duration: number }>;
+  /** What the native player can do on this phone (GalleryVideo.swift / SuperRes.swift). */
+  videoCaps(): Promise<{ upscale: boolean }>;
   /** The app icon's quick action ("Voice Speed Test", DeveloperOptions.swift), kept natively until listened to. */
   addListener(event: 'launchAction', fn: (e: { action?: string }) => void): Promise<PluginListenerHandle>;
   /** Browse › Galleries: the native player's position every few seconds while it plays (GalleryVideo.swift). */

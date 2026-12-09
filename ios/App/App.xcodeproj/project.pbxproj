@@ -68,6 +68,7 @@
 		4A2B0C4D397CA44FE762D923 /* AudioReadyNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28D132E0C23E60F134353B9F /* AudioReadyNotice.swift */; };
 		A4D019AAC667BBAED3EEC5FE /* GalleryVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5FAA9752379779FD98C45A2 /* GalleryVideo.swift */; };
 		7C5FC7DC6BA870299D74E852 /* PrivacyShield.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6BDAC0CD1E06167350198F0E /* PrivacyShield.swift */; };
+		FDBD1A81B70ED0A68822EE3E /* SuperRes.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6456455D14092C7BC2CB42B /* SuperRes.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -143,6 +144,7 @@
 		28D132E0C23E60F134353B9F /* AudioReadyNotice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Narration/AudioReadyNotice.swift"; sourceTree = "<group>"; };
 		F5FAA9752379779FD98C45A2 /* GalleryVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryVideo.swift"; sourceTree = "<group>"; };
 		6BDAC0CD1E06167350198F0E /* PrivacyShield.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/PrivacyShield.swift"; sourceTree = "<group>"; };
+		D6456455D14092C7BC2CB42B /* SuperRes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/SuperRes.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -255,6 +257,7 @@
 				28D132E0C23E60F134353B9F /* AudioReadyNotice.swift */,
 				F5FAA9752379779FD98C45A2 /* GalleryVideo.swift */,
 				6BDAC0CD1E06167350198F0E /* PrivacyShield.swift */,
+				D6456455D14092C7BC2CB42B /* SuperRes.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -433,6 +436,7 @@
 				4A2B0C4D397CA44FE762D923 /* AudioReadyNotice.swift in Sources */,
 				A4D019AAC667BBAED3EEC5FE /* GalleryVideo.swift in Sources */,
 				7C5FC7DC6BA870299D74E852 /* PrivacyShield.swift in Sources */,
+				FDBD1A81B70ED0A68822EE3E /* SuperRes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

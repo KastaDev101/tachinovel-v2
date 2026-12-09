@@ -1766,8 +1766,32 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     });
     full.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      box.classList.toggle('is-full');
-      drawFull();
+      if (box.classList.contains('is-full') || !/^https:/i.test(el.currentSrc)) {
+        box.classList.toggle('is-full');
+        drawFull();
+        return;
+      }
+      // Full screen in the native player when it can sharpen the video (720p and below, iOS 26+); it picks up
+      // where the page player was and hands the position back.
+      void upscaleOn().then((on) => {
+        if (!on) {
+          box.classList.toggle('is-full');
+          drawFull();
+          return;
+        }
+        const wasPlaying = !el.paused;
+        el.pause();
+        void TachiNative.playVideo({ url: el.currentSrc, headers: {}, startAt: el.currentTime, upscale: true })
+          .then((r) => {
+            if (r.position > 0) el.currentTime = r.position;
+            if (wasPlaying) void el.play().catch(() => undefined);
+          })
+          .catch(() => {
+            box.classList.add('is-full');
+            drawFull();
+            if (wasPlaying) void el.play().catch(() => undefined);
+          });
+      });
     });
     const taps = seekTaps(
       () => {
@@ -1806,7 +1830,8 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       if (button) button.disabled = true;
       // While it plays, the native player reports its position every few seconds (a kill mid-video keeps it).
       const sub = TachiNative.addListener('galleryVideoProgress', record).catch(() => null);
-      void TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: from })
+      void upscaleOn()
+        .then((upscale) => TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: from, upscale }))
         .then((r) => {
           from = resumeAt(r.position, r.duration);
           record(r);
@@ -2596,7 +2621,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     const nat = t.closest<HTMLElement>('[data-snative]');
     if (nat) {
       const i = Number(nat.dataset.snative);
-      void streamOf(i).then((s) => TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: 0 })).catch((err: unknown) => toast(errText(err), true));
+      void Promise.all([streamOf(i), upscaleOn()]).then(([s, upscale]) => TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: 0, upscale })).catch((err: unknown) => toast(errText(err), true));
       return;
     }
     if (t.closest('button, a')) return;
@@ -2707,6 +2732,19 @@ function genresForSearch(): Promise<GenreEntry[]> {
       return [];
     });
   return genreIndex;
+}
+
+/** Whether the native player can upscale here (iOS 26+), asked once; false on the PC and older builds. */
+let capsAsk: Promise<{ upscale: boolean }> | null = null;
+export function videoCaps(): Promise<{ upscale: boolean }> {
+  capsAsk ??= TachiNative.videoCaps().catch(() => ({ upscale: false }));
+  return capsAsk;
+}
+
+/** True when full screen should go to the native player to sharpen the video (setting on + phone can). */
+async function upscaleOn(): Promise<boolean> {
+  const [caps, prefs] = await Promise.all([videoCaps(), callCore<{ upscale: boolean }>('media.prefs').catch(() => ({ upscale: false }))]);
+  return caps.upscale && prefs.upscale;
 }
 
 export function openGallerySearch(initial = ''): Panel {
