@@ -186,11 +186,12 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     loadLib: () => platform.importLazyModule<MediaHostLib>('media-host'),
     // Sites behind a bot check: the hidden browser passes automatic checks (and copies its cookies so later
     // requests pass directly); a check that needs a person throws CLOUDFLARE and media.verify shows it.
-    get: async (url, headers) => {
-      const req = { url, headers: { 'User-Agent': IPHONE_SAFARI_UA, ...headers } };
+    get: async (url, headers, body) => {
+      const req = { url, headers: { 'User-Agent': IPHONE_SAFARI_UA, ...headers }, ...(body !== undefined ? { method: 'POST' as const, body } : {}) };
       let r = await platform.http.request(req);
       let provider = challengeProvider({ status: r.status, headers: r.headers, body: r.body });
-      if (provider) {
+      // The hidden browser only repeats GETs; a challenged POST goes straight to Verify Site.
+      if (provider && body === undefined) {
         try {
           if (!platform.browserFetch) throw new Error('no browser fetch');
           const b = await platform.browserFetch(url);

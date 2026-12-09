@@ -132,6 +132,11 @@ export interface MediaSelection {
 export interface MediaContext {
   http: {
     get(url: string, opts?: { headers?: Record<string, string> }): Promise<MediaHttpResponse>;
+    /**
+     * POST an already-encoded body (form or JSON; set Content-Type in headers), e.g. a site's "load more" call.
+     * Bodies over 64 KB are refused.
+     */
+    post(url: string, body: string, opts?: { headers?: Record<string, string> }): Promise<MediaHttpResponse>;
     /** GET, throw unless 2xx, JSON.parse. */
     json<T = unknown>(url: string, opts?: { headers?: Record<string, string> }): Promise<{ data: T; headers: Record<string, string> }>;
   };

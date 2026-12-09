@@ -30,8 +30,8 @@ export const MEDIA_BLOCKED_GLOBALS: readonly string[] = [
 const REQUIRED: readonly (keyof MediaAdapter)[] = ['latest', 'search', 'groups', 'groupPosts', 'post', 'resolveVideo'];
 
 export interface MediaHostDeps {
-  /** HTTP GET without CORS (the core's URLSession). Headers come back lower-cased. */
-  get(url: string, headers: Record<string, string>): Promise<MediaHttpResponse>;
+  /** HTTP GET (or POST when `body` is given) without CORS (the core's URLSession). Headers come back lower-cased. */
+  get(url: string, headers: Record<string, string>, body?: string): Promise<MediaHttpResponse>;
   loadHtml(html: string): MediaDocument;
   wrapHtml(el: unknown): MediaSelection;
   aesCbcDecrypt(key: Uint8Array, iv: Uint8Array, data: Uint8Array): Uint8Array;
@@ -178,14 +178,17 @@ export function limiter(max: number): <T>(task: () => Promise<T>) => Promise<T> 
 
 /** A page or API answer bigger than this is refused (about 8 MB of text). */
 export const MAX_RESPONSE_CHARS = 8_000_000;
+/** An adapter's POST body (a "load more" form) at most this long. */
+export const MAX_POST_CHARS = 65_536;
 
 export function createMediaContext(deps: MediaHostDeps, label: string): MediaContext {
   const limit = limiter(Math.max(1, deps.maxConcurrent ?? 4));
-  const get = (url: string, headers: Record<string, string> = {}): Promise<MediaHttpResponse> => {
+  const get = (url: string, headers: Record<string, string> = {}, body?: string): Promise<MediaHttpResponse> => {
     if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return Promise.reject(new MediaAdapterError(`${label}: only http(s) URLs can be fetched`));
     const host = hostOf(url);
     if (!host || isBlockedHost(host)) return Promise.reject(new MediaAdapterError(`${label}: ${host ?? 'that address'} is an ad or tracking server`));
-    return limit(() => deps.get(url, headers)).then((r) => {
+    if (body !== undefined && (typeof body !== 'string' || body.length > MAX_POST_CHARS)) return Promise.reject(new MediaAdapterError(`${label}: a request body must be text under 64 KB`));
+    return limit(() => deps.get(url, headers, body)).then((r) => {
       // Pages and API answers only: anything this big is a file the source should hand to the player instead.
       if (r.text.length > MAX_RESPONSE_CHARS) throw new MediaAdapterError(`${label}: the site sent ${Math.round(r.text.length / 1e6)} MB, too big for a page`);
       return r;
@@ -194,6 +197,7 @@ export function createMediaContext(deps: MediaHostDeps, label: string): MediaCon
   return {
     http: {
       get: (url, opts) => get(url, opts?.headers ?? {}),
+      post: (url, body, opts) => get(url, opts?.headers ?? {}, body),
       async json<T>(url: string, opts?: { headers?: Record<string, string> }) {
         const r = await get(url, { Accept: 'application/json', ...(opts?.headers ?? {}) });
         if (r.status < 200 || r.status >= 300) throw new MediaAdapterError(`The site answered ${r.status}`);

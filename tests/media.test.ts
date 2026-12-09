@@ -9,7 +9,7 @@ import path from 'node:path';
 import { cbc } from '@noble/ciphers/aes.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MEDIA_FORMAT } from '../src/core/media/contract.ts';
-import { adapterProblems, base64ToBytes, createMediaAdapter, evaluateMediaModule, limiter, MediaAdapterError, utf8Decode, utf8Encode } from '../src/core/media/host.ts';
+import { adapterProblems, base64ToBytes, createMediaAdapter, createMediaContext, evaluateMediaModule, limiter, MediaAdapterError, utf8Decode, utf8Encode } from '../src/core/media/host.ts';
 import { isBlockedHost, mediaUrl } from '../src/core/media/blocklist.ts';
 import { cleanDetail, cleanPost, cleanStream, genreKey, streamHeaders } from '../src/core/media/service.ts';
 import { clock, peekStart, resumeAt } from '../src/ui/media/media-time.ts';
@@ -193,6 +193,14 @@ describe('images and videos only', () => {
       expect(mediaUrl(bad), bad).toBeUndefined();
     expect(isBlockedHost('notdoubleclick.net')).toBe(false);
     expect(isBlockedHost('x.doubleclick.net')).toBe(true);
+  });
+
+  it('lets an adapter POST a small form body, and refuses big ones', async () => {
+    const seen: { url: string; body?: string }[] = [];
+    const ctx = createMediaContext({ loadHtml: () => ({}) as never, wrapHtml: () => ({}) as never, aesCbcDecrypt: () => new Uint8Array(), log: () => undefined, get: (url, _h, body) => (seen.push({ url, ...(body !== undefined ? { body } : {}) }), Promise.resolve({ status: 200, url, text: 'ok', headers: {} })) }, 't');
+    await ctx.http.post('https://media.test/more', 'page=2');
+    expect(seen).toEqual([{ url: 'https://media.test/more', body: 'page=2' }]);
+    await expect(ctx.http.post('https://media.test/more', 'x'.repeat(70_000))).rejects.toThrow(/64 KB/);
   });
 
   it('refuses adapter fetches to ad servers', async () => {

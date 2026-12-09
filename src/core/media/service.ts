@@ -83,7 +83,7 @@ const MAX_ADAPTER_BYTES = 512 * 1024;
 export interface MediaHostLib {
   createMediaAdapter(
     code: string,
-    deps: { get(url: string, headers: Record<string, string>): Promise<MediaHttpResponse>; log(level: LogLevel, message: string): void },
+    deps: { get(url: string, headers: Record<string, string>, body?: string): Promise<MediaHttpResponse>; log(level: LogLevel, message: string): void },
     label?: string,
   ): MediaAdapter;
 }
@@ -92,7 +92,7 @@ export interface MediaServiceDeps {
   local: FileStore;
   synced: FileStore;
   loadLib(): Promise<MediaHostLib>;
-  get(url: string, headers: Record<string, string>): Promise<MediaHttpResponse>;
+  get(url: string, headers: Record<string, string>, body?: string): Promise<MediaHttpResponse>;
   /** Binary GET (images for sources with imageHeaders). */
   getBytes(url: string, headers: Record<string, string>): Promise<{ status: number; headers: Record<string, string>; base64: string }>;
   /** Native file picker → absolute path of the picked copy, or null. */
@@ -258,7 +258,7 @@ export class MediaService {
   }
 
   private build(lib: MediaHostLib, code: string, label: string): MediaAdapter {
-    return lib.createMediaAdapter(code, { get: (u, h) => this.d.get(u, h), log: (l, m) => this.d.log(l, m) }, label);
+    return lib.createMediaAdapter(code, { get: (u, h, b) => this.d.get(u, h, b), log: (l, m) => this.d.log(l, m) }, label);
   }
 
   private adapter(sourceId: string): Promise<MediaAdapter> {
