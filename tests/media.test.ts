@@ -520,6 +520,47 @@ describe('gallery sources baked into the app file', () => {
   });
 });
 
+describe('genre categories from the bundled genre map', () => {
+  let core: CoreHarness;
+  const GENRE_SRC = (id: string, names: string[]) => `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) {
+    return { id: '${id}', name: '${id}', site: 'https://${id}.test', version: '1.0.0', kinds: ['person', 'genre'],
+      async latest() { return { items: [], hasNext: false }; },
+      async search() { return { items: [], hasNext: false }; },
+      async groups(kind) { return { items: kind === 'genre' ? ${JSON.stringify(names)}.map((n, i) => ({ kind: 'genre', id: 'g' + i, name: n, count: 10 + i })) : [], hasNext: false }; },
+      async groupPosts() { return { items: [], hasNext: false }; },
+      async post(id) { return { id, title: 't', hasVideo: false, photos: [{ url: 'https://${id}.test/a.jpg' }], videos: [], groups: [{ kind: 'genre', id: 'g9', name: 'Hidden Tag' }, { kind: 'genre', id: 'g1', name: 'Red Hats' }] }; },
+      async resolveVideo() { throw new Error('no'); },
+    }; } };`;
+  beforeAll(async () => {
+    const www = path.join(root, '.cache', 'test-www-personal-genremap');
+    await buildAll({ flavor: 'personal', ads: false, dev: false, outDir: www });
+    const dir = path.join(www, 'core', 'media-sources');
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, 'index.json'), JSON.stringify(['ga.js', 'gb.js']));
+    writeFileSync(path.join(dir, 'ga.js'), GENRE_SRC('ga', ['Red Hat', 'Blue Hat', 'Hidden Tag', 'Plain']));
+    writeFileSync(path.join(dir, 'gb.js'), GENRE_SRC('gb', ['Red Hats', 'Green Hat']));
+    writeFileSync(path.join(dir, 'genre-map.json'), JSON.stringify({ v: 1, categories: [{ name: 'Hats', description: 'All hats' }, { name: 'Empty', description: '' }], map: { 'red hat': 0, 'Blue Hat': 0, 'green hat': 0, 'hidden tag': -1 } }));
+    core = startCoreInVm({ wwwDir: www, router: () => undefined });
+  });
+  afterAll(() => core?.dispose());
+
+  it('groups genres into categories, hides excluded tags everywhere', async () => {
+    const r = await core.call<{ genres: { name: string }[]; categories: { key: string; name: string; members?: { name: string }[]; sources: { sourceId: string; group: { name: string } }[] }[] }>('media.genres');
+    expect(r.genres.map((g) => g.name)).not.toContain('Hidden Tag');
+    expect(r.categories.map((c) => c.name)).toEqual(['Hats']);
+    const hats = r.categories[0];
+    expect(hats?.key).toBe('cat:0');
+    expect(hats?.members?.map((m) => m.name).sort()).toEqual(['Blue Hat', 'Green Hat', 'Red Hat']);
+    // One row per source: its biggest genre in the category.
+    expect(hats?.sources.map((s) => `${s.sourceId}:${s.group.name}`).sort()).toEqual(['ga:Blue Hat', 'gb:Green Hat']);
+    const groups = await core.call<{ items: { name: string }[] }>('media.groups', { sourceId: 'ga', kind: 'genre', page: 1 });
+    expect(groups.items.map((g) => g.name)).toEqual(['Red Hat', 'Blue Hat', 'Plain']);
+    const post = await core.call<{ groups: { name: string }[] }>('media.post', { sourceId: 'ga', postId: 'x' });
+    expect(post.groups.map((g) => g.name)).toEqual(['Red Hats']);
+  });
+});
+
 describe('feed tabs and learned lengths', () => {
   let core: CoreHarness;
   const STATIC = `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) {
@@ -560,6 +601,11 @@ describe('feed tabs and learned lengths', () => {
     // No filter: lengths now come from the store (badges on every tile).
     const b = await core.call<{ items: { id: string; durationSec?: number }[] }>('media.latest', { sourceId: 'feeds-test', page: 1 });
     expect(b.items.map((x) => x.durationSec)).toEqual([300, 600, 900, 1200]);
+  });
+
+  it('gives tiles their lengths on request (remembered or read from the post page)', async () => {
+    const got = await core.call<Record<string, number>>('media.durations', { sourceId: 'feeds-test', ids: ['p2', 'p7', 42] });
+    expect(got).toEqual({ p2: 600, p7: 2100 });
   });
 });
 

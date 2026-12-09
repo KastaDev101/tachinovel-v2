@@ -18,7 +18,9 @@ import { DEVELOPER_CHANGED, isDeveloper, noteDeveloper, setDeveloper } from './d
 import { openDeveloperScreen } from './developer-ui.ts';
 import { addCrashReportsRow } from './diagnostics-overlay.ts';
 import { addAudioCard } from './audio-ui.tsx';
-import { addGalleriesBlock, MEDIA_SOURCES_CHANGED } from '../media/media-ui.ts';
+import { MEDIA_SOURCES_CHANGED } from '../media/media-ui.ts';
+import { addEroTab } from '../media/ero-tab.ts';
+import { hideShareControls } from './no-share.ts';
 import { Narration } from './narration.ts';
 import { openListenPlayer } from './narration-overlay.ts';
 import { openVoiceSpeedTest } from './voice-speed.ts';
@@ -172,7 +174,8 @@ export function installV1Hooks(): void {
       addAboutDeveloperSwitch();
       addDiagnosticsRow();
       addAudioCard();
-      if (__FLAVOR__ === 'personal') addGalleriesBlock();
+      if (__FLAVOR__ === 'personal') addEroTab();
+      hideShareControls();
     } catch (err) {
       console.warn('v1 hooks', err);
     }

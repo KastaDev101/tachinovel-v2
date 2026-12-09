@@ -10,6 +10,7 @@
  * plus a hop onto the core thread, typically a few ms.
  */
 import { registerPlugin } from '@capacitor/core';
+import { blockedShare, withoutShareActions } from './native/no-share.ts';
 import {
   BridgeCallError,
   type BridgeClient,
@@ -136,7 +137,12 @@ export function sharedClient(): BridgeClient {
             // observers never break calls
           }
         }
-        return (base.call as (m: MethodName, a?: unknown, o?: CallOptions) => Promise<unknown>)(method, args, o);
+        const blocked = blockedShare(method);
+        if (blocked) return blocked;
+        const call = (m: MethodName, a?: unknown, op?: CallOptions): Promise<unknown> => (base.call as (m: MethodName, a?: unknown, o?: CallOptions) => Promise<unknown>)(m, a, op);
+        const sheet = withoutShareActions(method, args);
+        if (sheet) return call(method, sheet.args, o).then((r) => ({ ...(r as { index: number }), index: sheet.mapIndex((r as { index: number }).index) }));
+        return call(method, args, o);
       }) as BridgeClient['call'],
       on: base.on.bind(base),
     };

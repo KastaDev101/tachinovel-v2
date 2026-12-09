@@ -55,6 +55,9 @@ interface GenreEntry {
   name: string;
   aka?: string[];
   sources: { sourceId: string; group: MediaGroupRef; count?: number }[];
+  /** A category (umbrella tag over many genres): a line about it and the genres it holds. */
+  description?: string;
+  members?: GenreEntry[];
 }
 
 interface GroupCard extends MediaGroupRef {
@@ -170,7 +173,23 @@ const CSS = `
 .tn-m-more{display:flex;justify-content:center;padding:18px 0 4px;color:var(--label-2);font-size:var(--fs-footnote);min-height:24px}
 .tn-m-empty{padding:48px 24px;text-align:center;color:var(--label-2)}
 .tn-m-empty b{display:block;color:var(--label);font-size:var(--fs-headline,17px);margin-bottom:6px}
+.tn-m-cats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
+.tn-m-cat.tn-m-cat{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:12px;border-radius:12px;background:var(--fill-secondary,rgba(120,120,128,.16));color:var(--label);text-align:left}
+.tn-m-cat b{font-size:15px;font-weight:600}
+.tn-m-cat span{font-size:12px;color:var(--label-secondary)}
 .tn-m-player{position:relative;margin:4px -16px 0;background:#000;aspect-ratio:16/9;overflow:hidden}
+.tn-m-player.is-full{position:fixed;inset:0;margin:0;aspect-ratio:auto;z-index:130}
+.tn-m-pctl{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:8px;padding:18px 8px calc(6px + var(--pad-b,0px));background:linear-gradient(transparent,rgba(0,0,0,.6));color:#fff;transition:opacity .2s}
+.tn-m-player.is-full .tn-m-pctl{--pad-b:env(safe-area-inset-bottom)}
+.tn-m-player:not(.is-paused) .tn-m-pctl{opacity:.0}
+.tn-m-player:not(.is-paused):active .tn-m-pctl,.tn-m-player.is-paused .tn-m-pctl,.tn-m-player:hover .tn-m-pctl{opacity:1}
+.tn-m-pctl.tn-m-pctl button{width:36px;height:36px;flex:none;border-radius:18px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.35)}
+.tn-m-pctl input{flex:1;min-width:0;accent-color:#fff;height:28px}
+.tn-m-pctl .t{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tn-m-seek{position:absolute;top:50%;transform:translateY(-50%);padding:8px 14px;border-radius:20px;background:rgba(0,0,0,.55);color:#fff;font-weight:600;font-size:15px;pointer-events:none;z-index:3;animation:tn-m-fade .65s ease-out forwards}
+.tn-m-seek.l{left:12%}
+.tn-m-seek.r{right:12%}
+@keyframes tn-m-fade{0%{opacity:0}15%{opacity:1}70%{opacity:1}100%{opacity:0}}
 .tn-m-player video,.tn-m-player img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
 .tn-m-player .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;color:#fff;font-size:var(--fs-footnote);text-align:center;padding:16px}
 .tn-m-player .spin{width:28px;height:28px;border-radius:50%;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;animation:tn-m-spin .8s linear infinite}
@@ -576,9 +595,8 @@ function sourceIcon(s: MediaSourceInfo): string {
 }
 
 /** Called from v1-hooks on every Browse re-render: keeps the Galleries block above the novel sources. */
-export function addGalleriesBlock(): void {
-  const list = document.querySelector<HTMLElement>('[data-testid="screen-browse"] [data-testid="source-list"], [data-testid="source-list"]');
-  if (!list) return;
+/** The ERO tab's home: shortcuts and the gallery sources, drawn into `list` (cheap when nothing changed). */
+export function renderGalleries(list: HTMLElement): void {
   let block = list.querySelector<HTMLElement>(':scope > [data-testid="galleries"]');
   ensureStyle();
   if (!block) {
@@ -590,7 +608,7 @@ export function addGalleriesBlock(): void {
     // Reserve the block's space while the list loads (no jump when it arrives).
     if (block.dataset.key !== 'loading') {
       block.dataset.key = 'loading';
-      block.innerHTML = `<h3 class="list-header">Galleries</h3><div class="src-row"><span class="src-main tap-row" aria-hidden="true"><span class="tn-m-srcicon skel"></span><span class="src-text"><span class="skel" style="display:block;width:50%;height:14px;border-radius:4px"></span></span></span></div>`;
+      block.innerHTML = `<h3 class="list-header">Sources</h3><div class="src-row"><span class="src-main tap-row" aria-hidden="true"><span class="tn-m-srcicon skel"></span><span class="src-text"><span class="skel" style="display:block;width:50%;height:14px;border-radius:4px"></span></span></span></div>`;
     }
     void refreshMediaSources();
     return;
@@ -599,7 +617,7 @@ export function addGalleriesBlock(): void {
   if (block.dataset.key === key) return;
   block.dataset.key = key;
   if (sourcesFailed) {
-    block.innerHTML = `<h3 class="list-header">Galleries</h3><div class="src-row"><button type="button" class="src-main tap tap-row" data-media-reload><span class="tn-m-srcicon" aria-hidden="true">${icon('arrow.clockwise', 20)}</span><span class="src-text"><span class="src-name ellipsis">Couldn’t Load Gallery Sources</span><span class="src-sub ellipsis">Tap to try again</span></span></button></div>`;
+    block.innerHTML = `<h3 class="list-header">Sources</h3><div class="src-row"><button type="button" class="src-main tap tap-row" data-media-reload><span class="tn-m-srcicon" aria-hidden="true">${icon('arrow.clockwise', 20)}</span><span class="src-text"><span class="src-name ellipsis">Couldn’t Load Gallery Sources</span><span class="src-sub ellipsis">Tap to try again</span></span></button></div>`;
   }
   const rows = sources
     .map(
@@ -607,14 +625,16 @@ export function addGalleriesBlock(): void {
         `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-src="${esc(s.id)}" data-testid="gallery-${esc(s.id)}">${sourceIcon(s)}<span class="src-text"><span class="src-name ellipsis">${esc(s.name)}</span><span class="src-sub ellipsis">Photos &amp; videos</span></span></button></div>`,
     )
     .join('');
-  const searchAll = sources.length > 1
-    ? `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-search data-testid="gallery-search"><span class="tn-m-srcicon" aria-hidden="true">${icon('magnifyingglass', 20)}</span><span class="src-text"><span class="src-name ellipsis">Search All Galleries</span><span class="src-sub ellipsis">One search across every gallery source</span></span></button></div>`
-    : '';
-  const genres = sources.some((s) => s.kinds?.includes('genre'))
-    ? `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-genres data-testid="gallery-genres"><span class="tn-m-srcicon" aria-hidden="true">${icon('tag', 20)}</span><span class="src-text"><span class="src-name ellipsis">Genres</span><span class="src-sub ellipsis">One genre across every gallery source</span></span></button></div>`
-    : '';
+  // Shortcuts as Browse's discover tiles (same look as the novel side).
+  const tile = (attr: string, testId: string, ic: string, title: string, sub: string): string =>
+    `<button type="button" class="discover-tile tap tap-scale" ${attr} data-testid="${testId}"><span class="discover-icon">${icon(ic, 19)}</span><span class="discover-text"><span class="discover-title">${title}</span><span class="discover-sub">${sub}</span></span></button>`;
+  const tiles = [
+    ...(sources.length > 1 ? [tile('data-media-search', 'gallery-search', 'magnifyingglass', 'Search All', 'Every source at once')] : []),
+    ...(sources.some((s) => s.kinds?.includes('genre')) ? [tile('data-media-genres', 'gallery-genres', 'tag', 'Genres', 'One genre, every source')] : []),
+  ];
+  const shortcuts = tiles.length ? `<div class="discover-grid is-${tiles.length}">${tiles.join('')}</div>` : '';
   const add = `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-add data-testid="gallery-add"><span class="tn-m-srcicon" aria-hidden="true">${icon('plus', 20)}</span><span class="src-text"><span class="src-name ellipsis">${sources.length ? 'Add Gallery Source' : 'Add a Gallery Source'}</span><span class="src-sub ellipsis">A photo &amp; video source file from Files</span></span></button></div>`;
-  if (!sourcesFailed) block.innerHTML = `<h3 class="list-header">Galleries</h3>${searchAll}${genres}${rows}${add}`;
+  if (!sourcesFailed) block.innerHTML = `${shortcuts}<h3 class="list-header">Sources</h3>${rows}${add}`;
   fadeIn(block);
   if (!block.dataset.wired) {
     block.dataset.wired = '1';
@@ -827,7 +847,78 @@ function lazyGroupCovers(scroller: HTMLElement, root: HTMLElement, source: Media
 }
 
 /** Taps open posts/groups; a hold on a post shows its preview, and letting go opens it. */
+/**
+ * Every video tile shows its length (owner's rule): tiles a list left without one ask the core for it once they
+ * scroll near the screen (8 at a time; the core remembers lengths and stops asking a source that has none).
+ */
+function fillLengths(root: HTMLElement, ctx: PostGridCtx): void {
+  const pending = new Set<string>();
+  let timer = 0;
+  let busy = false;
+  const show = (id: string, sec: number): void => {
+    const post = ctx.posts.get(id);
+    if (post) post.durationSec = sec;
+    for (const t of root.querySelectorAll<HTMLElement>(`.tn-m-tile[data-post="${window.CSS.escape(id)}"]`)) {
+      const meta = t.querySelector('.tn-m-meta');
+      if (meta) {
+        if (!/\d:\d\d/.test(meta.textContent ?? '')) meta.insertAdjacentText('beforeend', formatDuration(sec));
+      } else t.querySelector('.tn-m-badge')?.insertAdjacentHTML('afterend', `<span class="tn-m-meta">${formatDuration(sec)}</span>`);
+    }
+  };
+  const flush = async (): Promise<void> => {
+    if (busy) return;
+    if (!root.isConnected) {
+      io.disconnect();
+      mo.disconnect();
+      return;
+    }
+    const ids = [...pending].slice(0, 8);
+    if (!ids.length) return;
+    for (const id of ids) pending.delete(id);
+    busy = true;
+    try {
+      const got = await callCore<Record<string, number>>('media.durations', { sourceId: ctx.source.id, ids });
+      for (const [id, sec] of Object.entries(got)) show(id, sec);
+    } catch {
+      // lengths are extra: a failed lookup leaves the tile as it was
+    } finally {
+      busy = false;
+    }
+    if (pending.size) schedule();
+  };
+  const schedule = (): void => {
+    if (!timer)
+      timer = window.setTimeout(() => {
+        timer = 0;
+        void flush();
+      }, 200);
+  };
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        io.unobserve(e.target);
+        const id = (e.target as HTMLElement).dataset.post;
+        if (id) pending.add(id);
+      }
+      if (pending.size) schedule();
+    },
+    { rootMargin: '300px 0px' },
+  );
+  const scan = (): void => {
+    for (const t of root.querySelectorAll<HTMLElement>('.tn-m-tile[data-post]:not([data-lenq])')) {
+      t.dataset.lenq = '1';
+      const post = ctx.posts.get(t.dataset.post ?? '');
+      if (post?.hasVideo && post.durationSec === undefined) io.observe(t);
+    }
+  };
+  const mo = new MutationObserver(scan);
+  mo.observe(root, { childList: true, subtree: true });
+  scan();
+}
+
 function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, GroupCard>): void {
+  fillLengths(root, ctx);
   let timer = 0;
   let startX = 0;
   let startY = 0;
@@ -1486,7 +1577,6 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
   /** Where that video started: a few seconds must actually be watched before it counts as progress. */
   let videoFrom = 0;
   let lastSave = 0;
-  let current = 0;
   let playToken = 0;
   let closed = false;
   let photoIO: IntersectionObserver | null = null;
@@ -1549,7 +1639,6 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     if (!detail || closed) return;
     const v = detail.videos[index];
     if (!v) return;
-    current = index;
     const token = ++playToken;
     let box = p.body.querySelector<HTMLElement>('[data-player]');
     if (!box) {
@@ -1579,7 +1668,12 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         return;
       }
       const el = document.createElement('video');
-      el.controls = true;
+      // Own controls (owner's rule: only sound and full screen/exit): the native bar adds AirPlay, picture in
+      // picture and a speed menu.
+      el.controls = false;
+      el.disablePictureInPicture = true;
+      el.setAttribute('x-webkit-airplay', 'deny');
+      el.muted = localStorage.getItem(FEED_MUTE_KEY) === '1';
       el.playsInline = true;
       el.setAttribute('playsinline', '');
       el.preload = 'metadata';
@@ -1605,6 +1699,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       el.src = s.url;
       box.querySelector('img')?.remove();
       box.prepend(el);
+      wireControls(box, el);
       video = el;
       videoIndex = index;
       videoFrom = start;
@@ -1616,6 +1711,68 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       msg.innerHTML = `${icon(navigator.onLine ? 'exclamationmark.triangle' : 'wifi.slash', 24)}<b>${esc(errTitle(err))}</b><span>${esc(navigator.onLine ? errText(err) : 'Connect to the internet and try again.')}</span><div style="display:flex;gap:8px">${verifyHtml(err, source.id)}<button type="button" class="btn alt" style="width:auto;margin:0" data-again>Try Again</button></div>`;
       msg.querySelector('[data-again]')?.addEventListener('click', () => void playVideo(index, true));
     }
+  }
+
+  /** The inline player's controls: sound, full screen/exit, a thin timeline; tap = play/pause, double tap = seek. */
+  function wireControls(box: HTMLElement, el: HTMLVideoElement): void {
+    box.querySelector('.tn-m-pctl')?.remove();
+    const bar = document.createElement('div');
+    bar.className = 'tn-m-pctl';
+    bar.innerHTML = `<button type="button" data-pmute aria-label="Sound"></button><input type="range" min="0" max="1000" value="0" step="1" aria-label="Position" data-pseek><span class="t" data-ptime>0:00</span><button type="button" data-pfull aria-label="Full screen">${icon('arrow.up.left.and.arrow.down.right', 18)}</button>`;
+    box.append(bar);
+    const mute = bar.querySelector('[data-pmute]') as HTMLButtonElement;
+    const full = bar.querySelector('[data-pfull]') as HTMLButtonElement;
+    const range = bar.querySelector('[data-pseek]') as HTMLInputElement;
+    const time = bar.querySelector('[data-ptime]') as HTMLElement;
+    const drawMute = (): void => {
+      mute.innerHTML = icon(el.muted ? 'speaker.slash.fill' : 'speaker.wave.2.fill', 18);
+      mute.setAttribute('aria-label', el.muted ? 'Sound off' : 'Sound on');
+    };
+    const drawFull = (): void => {
+      const on = box.classList.contains('is-full');
+      full.innerHTML = icon(on ? 'arrow.down.right.and.arrow.up.left' : 'arrow.up.left.and.arrow.down.right', 18);
+      full.setAttribute('aria-label', on ? 'Exit full screen' : 'Full screen');
+    };
+    drawMute();
+    drawFull();
+    let dragging = false;
+    el.addEventListener('timeupdate', () => {
+      if (dragging || !Number.isFinite(el.duration) || el.duration <= 0) return;
+      range.value = String(Math.round((el.currentTime / el.duration) * 1000));
+      time.textContent = `${formatDuration(el.currentTime)} / ${formatDuration(el.duration)}`;
+    });
+    el.addEventListener('pause', () => box.classList.add('is-paused'));
+    el.addEventListener('play', () => box.classList.remove('is-paused'));
+    range.addEventListener('input', () => {
+      dragging = true;
+      if (Number.isFinite(el.duration)) time.textContent = `${formatDuration((Number(range.value) / 1000) * el.duration)} / ${formatDuration(el.duration)}`;
+    });
+    range.addEventListener('change', () => {
+      dragging = false;
+      if (Number.isFinite(el.duration)) el.currentTime = (Number(range.value) / 1000) * el.duration;
+    });
+    mute.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      el.muted = !el.muted;
+      localStorage.setItem(FEED_MUTE_KEY, el.muted ? '1' : '0');
+      drawMute();
+    });
+    full.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      box.classList.toggle('is-full');
+      drawFull();
+    });
+    const taps = seekTaps(
+      () => {
+        if (el.paused) void el.play().catch(() => undefined);
+        else el.pause();
+      },
+      () => (el.error ? null : el),
+    );
+    box.addEventListener('click', (ev) => {
+      if ((ev.target as Element).closest('button, input, .msg')) return;
+      taps(ev);
+    });
   }
 
   /**
@@ -1663,9 +1820,15 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     const chips = d.groups.length
       ? `<div class="tn-m-chips">${d.groups.map((g) => `<button type="button" class="tn-m-chip${d.following.includes(`${g.kind}|${g.id}`) ? ' on' : ''}" data-group="${esc(g.kind)}|${esc(g.id)}">${esc(g.name)}</button>`).join('')}</div>`
       : '';
+    // Several videos: one preview each (tap = watch it in the swipe feed, then swipe through the others).
     const vids =
       d.videos.length > 1
-        ? `<div class="tn-m-vids">${d.videos.map((v, i) => `<button type="button" class="tn-m-chip${i === current ? ' on' : ''}" data-video="${i}">${esc(v.title || `Video ${i + 1}`)}</button>`).join('')}</div>`
+        ? `<div class="sec" style="padding-left:0">${d.videos.length} Videos</div><div class="tn-m-grid" data-vtiles>${d.videos
+            .map(
+              (v, i) =>
+                `<button type="button" class="tn-m-tile" data-vtile="${i}" aria-label="${esc(v.title || `Video ${i + 1}`)}">${img(v.poster ?? d.cover, '', relayOf(source))}<span class="tn-m-badge">${icon('play.fill', 11)} ${i + 1}</span><span class="tn-m-cap">${esc(v.title || `Video ${i + 1}`)}</span></button>`,
+            )
+            .join('')}</div>`
         : '';
     const photos = d.photos.length
       ? `<div class="sec" style="padding-left:0">${d.photos.length} ${d.photos.length === 1 ? 'Photo' : 'Photos'}</div><div class="tn-m-grid g3" data-photos></div><div class="tn-m-more" data-photos-more></div>`
@@ -1726,10 +1889,13 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       openViewer(detail.photos, Number(ph.dataset.photo), relayOf(source));
       return;
     }
-    const vb = t.closest<HTMLElement>('[data-video]');
-    if (vb && detail) {
-      void playVideo(Number(vb.dataset.video), true);
-      for (const b of p.body.querySelectorAll('[data-video]')) b.classList.toggle('on', b === vb);
+    const vt = t.closest<HTMLElement>('[data-vtile]');
+    if (vt && detail) {
+      if (!tapOk()) return;
+      video?.pause();
+      const d = detail;
+      const one = d.videos.map((v, i): FeedPost => ({ ...post, title: v.title || `${d.title} · Video ${i + 1}`, cover: v.poster ?? d.cover ?? post.cover, hasVideo: true, videoIndex: i, durationSec: undefined }));
+      openFeed(source, d.title, () => Promise.resolve({ items: [], hasNext: false }), { posts: one, index: Number(vt.dataset.vtile), nextPage: 1, hasNext: false });
       return;
     }
     const g = t.closest<HTMLElement>('[data-group]');
@@ -1910,6 +2076,7 @@ export function openGenres(pick?: GenreEntry): Panel {
   ensureStyle();
   const p = mediaPanel(pick ? `Merge “${pick.name}” Into…` : 'Genres', 'media-genres', pick ? undefined : { t: 'genres' });
   let all: GenreEntry[] = [];
+  let cats: GenreEntry[] = [];
   let failedNames: string[] = [];
   let sourceCount = 0;
   let query = '';
@@ -1933,8 +2100,15 @@ export function openGenres(pick?: GenreEntry): Panel {
     const everywhere = sourceCount > 1 ? shown.filter((g) => g.sources.length >= sourceCount) : [];
     const several = shown.filter((g) => g.sources.length > 1 && !everywhere.includes(g));
     const single = shown.filter((g) => g.sources.length <= 1).sort((a, b) => a.name.localeCompare(b.name));
-    host.innerHTML = shown.length
-      ? `${block(`On Every Source (${everywhere.length})`, everywhere)}${block(`On Several Sources (${several.length})`, several)}${block(`On One Source (${single.length})`, single)}`
+    // Categories first (about 30 umbrella tags over every source); never offered as a merge target.
+    const catShown = pick ? [] : q ? cats.filter((c) => c.name.toLowerCase().includes(q)) : cats;
+    const catHtml = catShown.length
+      ? `<div class="sec" style="padding-left:0;margin-top:14px">Categories (${catShown.length})</div><div class="tn-m-cats">${catShown
+          .map((c) => `<button type="button" class="tn-m-cat" data-cat="${esc(c.key)}"><b>${esc(c.name)}</b><span>${c.members?.length ?? 0} genres · ${c.sources.length} ${c.sources.length === 1 ? 'source' : 'sources'}</span></button>`)
+          .join('')}</div>`
+      : '';
+    host.innerHTML = shown.length || catShown.length
+      ? `${catHtml}${block(`On Every Source (${everywhere.length})`, everywhere)}${block(`On Several Sources (${several.length})`, several)}${block(`On One Source (${single.length})`, single)}`
       : emptyHtml('No Genres', q ? `No genre matches "${query}".` : 'None of your gallery sources list genres yet.');
     const note = p.body.querySelector('[data-failed]') as HTMLElement;
     note.textContent = failedNames.length ? `Couldn't load genres from ${failedNames.join(', ')}.` : '';
@@ -1944,8 +2118,9 @@ export function openGenres(pick?: GenreEntry): Panel {
     p.body.innerHTML = `<div class="tn-m-search"><input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search genres" placeholder="Search genres" value="${esc(query)}" data-search></div><p class="note" style="padding-left:0" data-failed></p><div data-genres><div class="tn-m-chips" style="flex-wrap:wrap">${'<span class="tn-m-chip skel" style="width:90px"></span>'.repeat(12)}</div></div>`;
     try {
       if (sources === null) await refreshMediaSources();
-      const r = await callCore<{ genres: GenreEntry[]; sources: string[]; failed: string[] }>('media.genres', refresh ? { refresh: true } : undefined);
+      const r = await callCore<{ genres: GenreEntry[]; categories?: GenreEntry[]; sources: string[]; failed: string[] }>('media.genres', refresh ? { refresh: true } : undefined);
       all = r.genres;
+      cats = r.categories ?? [];
       sourceCount = r.sources.length;
       failedNames = r.failed.map((id) => sources?.find((s) => s.id === id)?.name ?? id);
       draw();
@@ -1966,6 +2141,12 @@ export function openGenres(pick?: GenreEntry): Panel {
     draw();
   });
   p.body.addEventListener('click', (ev) => {
+    const cb = (ev.target as Element).closest<HTMLElement>('[data-cat]');
+    const cat = cb && cats.find((x) => x.key === cb.dataset.cat);
+    if (cat) {
+      if (tapOk()) openGenre(cat);
+      return;
+    }
     const b = (ev.target as Element).closest<HTMLElement>('[data-genre]');
     const g = b && all.find((x) => x.key === b.dataset.genre);
     if (!g || !tapOk()) return;
@@ -1991,7 +2172,10 @@ export function openGenres(pick?: GenreEntry): Panel {
 
 export function openGenre(genre: GenreEntry): Panel {
   ensureStyle();
-  const p = mediaPanel(genre.name, 'media-genre', { t: 'genre', genre });
+  // A category's genres aren't kept in the saved screen stack (hundreds of entries): it reopens without the chips.
+  const { members: _m, ...savable } = genre;
+  const p = mediaPanel(genre.name, 'media-genre', { t: 'genre', genre: savable });
+  const isCat = genre.key.startsWith('cat:');
   let filter: PostFilter = 'all';
   let gen = 0;
   // Merged away (into another genre): this screen's genre no longer exists, so it closes.
@@ -2000,7 +2184,7 @@ export function openGenre(genre: GenreEntry): Panel {
   };
   window.addEventListener(GENRES_CHANGED, onMerged);
   p.onClose(() => window.removeEventListener(GENRES_CHANGED, onMerged));
-  p.right.innerHTML = `<button type="button" data-act="menu" aria-label="More">${icon('ellipsis.circle', 22)}</button>`;
+  if (!isCat) p.right.innerHTML = `<button type="button" data-act="menu" aria-label="More">${icon('ellipsis.circle', 22)}</button>`;
   p.right.querySelector('[data-act="menu"]')?.addEventListener('click', () => {
     void (async () => {
       let mergedIn: string[] = [];
@@ -2041,7 +2225,15 @@ export function openGenre(genre: GenreEntry): Panel {
     )
       .map(([f, label]) => `<button type="button" class="tn-m-chip${f === filter ? ' on' : ''}" data-filter="${f}" role="tab" aria-selected="${f === filter}">${label}</button>`)
       .join('')}</div>`;
-    p.body.innerHTML = `${chips}${withIt
+    // A category: its genres as chips (most sources first), each opening that genre across every source.
+    const members = (genre.members ?? []).slice().sort((a, b) => b.sources.length - a.sources.length || a.name.localeCompare(b.name));
+    const memberHtml = members.length
+      ? `<div class="tn-m-chips" style="margin-top:10px">${members
+          .slice(0, 40)
+          .map((m) => `<button type="button" class="tn-m-chip" data-member="${esc(m.key)}">${esc(m.name)}${m.sources.length > 1 ? ` <span style="opacity:.6">· ${m.sources.length}</span>` : ''}</button>`)
+          .join('')}</div>`
+      : '';
+    p.body.innerHTML = `${chips}${memberHtml}${withIt
       .map(
         (x, i) =>
           `<section data-row="${i}"><div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0">${esc(x.source.name)}<button type="button" class="link" data-all="${i}">See All</button></div><div class="tn-m-shelf">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div></section>`,
@@ -2076,6 +2268,12 @@ export function openGenre(genre: GenreEntry): Panel {
     });
   };
   p.body.addEventListener('click', (ev) => {
+    const mb = (ev.target as Element).closest<HTMLElement>('[data-member]');
+    const m = mb && genre.members?.find((x) => x.key === mb.dataset.member);
+    if (m) {
+      if (tapOk()) openGenre(m);
+      return;
+    }
     const f = (ev.target as Element).closest<HTMLElement>('[data-filter]');
     if (!f || f.dataset.filter === filter) return;
     filter = f.dataset.filter as PostFilter;
@@ -2096,14 +2294,55 @@ const FEED_KEEP = 1;
 
 type FeedLoader = (page: number) => Promise<MediaPage<MediaPost>>;
 
-export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoader, start?: { posts: MediaPost[]; index: number; nextPage: number; hasNext: boolean }): Panel {
+/**
+ * Taps on a playing video: one tap = onSingle (after a short wait), a double tap on the left half = back 15 s,
+ * on the right half = forward 15 s (a bubble shows which). Returns a click handler.
+ */
+function seekTaps(onSingle: (target: Element) => void, videoOf: (target: Element) => HTMLVideoElement | null | undefined): (ev: MouseEvent) => void {
+  let last = 0;
+  let lastSide = 0;
+  let timer = 0;
+  return (ev) => {
+    const target = ev.target as Element;
+    const v = videoOf(target);
+    if (!v) return;
+    const r = v.getBoundingClientRect();
+    const side = ev.clientX < r.left + r.width / 2 ? -1 : 1;
+    const now = Date.now();
+    if (now - last < 300 && side === lastSide) {
+      clearTimeout(timer);
+      last = 0;
+      const d = Number.isFinite(v.duration) ? v.duration : Infinity;
+      v.currentTime = Math.max(0, Math.min(d - 0.25, v.currentTime + side * 15));
+      const host = v.parentElement;
+      if (host) {
+        host.querySelector('.tn-m-seek')?.remove();
+        const b = document.createElement('span');
+        b.className = `tn-m-seek ${side < 0 ? 'l' : 'r'}`;
+        b.textContent = side < 0 ? '« 15 s' : '15 s »';
+        host.append(b);
+        setTimeout(() => b.remove(), 650);
+      }
+      return;
+    }
+    last = now;
+    lastSide = side;
+    clearTimeout(timer);
+    timer = window.setTimeout(() => onSingle(target), 260);
+  };
+}
+
+/** A feed slide: a post, or one video of a post with several (videoIndex). */
+type FeedPost = MediaPost & { videoIndex?: number };
+
+export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoader, start?: { posts: FeedPost[]; index: number; nextPage: number; hasNext: boolean }): Panel {
   ensureStyle();
   const p = mediaPanel(title, 'media-feed');
   p.root.classList.add('tn-m-feedv');
   p.body.innerHTML = `<div class="tn-m-feed" data-feed role="feed" aria-label="${esc(title)}"></div><div class="tn-m-fbar"><button type="button" data-fclose aria-label="Close">${icon('xmark', 20)}</button><span class="ellipsis">${esc(title)}</span><button type="button" data-fmute aria-label="Sound"></button></div>`;
   const feed = p.body.querySelector<HTMLElement>('[data-feed]') as HTMLElement;
   const muteBtn = p.body.querySelector<HTMLButtonElement>('[data-fmute]') as HTMLButtonElement;
-  const posts: MediaPost[] = [];
+  const posts: FeedPost[] = [];
   const streams = new Map<number, Promise<MediaStream>>();
   let page = 1;
   let hasNext = true;
@@ -2125,7 +2364,8 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     const q = qualityLabel(x.height);
     const meta = [q, x.durationSec !== undefined ? formatDuration(x.durationSec) : '', x.views !== undefined ? `${compact(x.views)} views` : ''].filter(Boolean).join(' · ');
     const g = x.groups?.[0];
-    return `<section class="tn-m-slide" data-slide="${i}" aria-label="${esc(x.title)}">${img(x.cover, '', relayOf(source))}<div class="tn-m-sstate"><span class="spin"></span></div><div class="tn-m-scap">${g ? `<button type="button" class="tn-m-sgroup" data-sgroup="${i}">${esc(g.name)}</button>` : ''}<p>${esc(x.title)}</p>${meta ? `<span class="tn-m-smeta">${esc(meta)}</span>` : ''}</div><div class="tn-m-sside"><button type="button" data-sopen="${i}" aria-label="Open post">${icon('info.circle', 26)}<span>Post</span></button></div><div class="tn-m-sprog"><i></i></div></section>`;
+    // Only close and sound are buttons while a video plays (owner's rule); the creator is plain text.
+    return `<section class="tn-m-slide" data-slide="${i}" aria-label="${esc(x.title)}">${img(x.cover, '', relayOf(source))}<div class="tn-m-sstate"><span class="spin"></span></div><div class="tn-m-scap">${g ? `<span class="tn-m-sgroup">${esc(g.name)}</span>` : ''}<p>${esc(x.title)}</p>${meta ? `<span class="tn-m-smeta">${esc(meta)}</span>` : ''}</div><div class="tn-m-sprog"><i></i></div></section>`;
   };
 
   const more = async (): Promise<void> => {
@@ -2176,7 +2416,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     const x = posts[i];
     if (!s && x) {
       s = callCore<MediaPostDetail>('media.post', { sourceId: source.id, postId: x.id, peek: true }).then((d) => {
-        const v = d.videos[0];
+        const v = d.videos[x.videoIndex ?? 0];
         if (!v) throw new Error('This post has no video the app can play');
         return callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref });
       });
@@ -2306,22 +2546,6 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       drawMute();
       return;
     }
-    const open = t.closest<HTMLElement>('[data-sopen]');
-    if (open) {
-      const i = Number(open.dataset.sopen);
-      const x = posts[i];
-      const v = slideOf(i)?.querySelector('video');
-      v?.pause();
-      if (x && tapOk()) openPost(source, x, { autoplay: true, ...(v && v.currentTime > 1 ? { startAt: v.currentTime } : {}) });
-      return;
-    }
-    const grp = t.closest<HTMLElement>('[data-sgroup]');
-    if (grp) {
-      const g = posts[Number(grp.dataset.sgroup)]?.groups?.[0];
-      slideOf(active)?.querySelector('video')?.pause();
-      if (g && tapOk()) openGroup(source, g);
-      return;
-    }
     const retry = t.closest<HTMLElement>('[data-sretry]');
     if (retry) {
       const i = Number(retry.dataset.sretry);
@@ -2343,18 +2567,27 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       return;
     }
     if (t.closest('button, a')) return;
-    // A tap on the video: pause / play.
-    const slide = t.closest<HTMLElement>('[data-slide]');
-    const v = slide?.querySelector('video');
-    if (!slide || !v || v.error) return;
-    if (v.paused) {
-      void v.play().catch(() => undefined);
-      slide.classList.remove('is-paused');
-    } else {
-      v.pause();
-      slide.classList.add('is-paused');
-    }
+    slideTaps(ev);
   });
+  // A tap on the video: pause / play; double tap left/right: back/forward 15 s.
+  const slideTaps = seekTaps(
+    (target) => {
+      const slide = target.closest<HTMLElement>('[data-slide]');
+      const v = slide?.querySelector('video');
+      if (!slide || !v || v.error) return;
+      if (v.paused) {
+        void v.play().catch(() => undefined);
+        slide.classList.remove('is-paused');
+      } else {
+        v.pause();
+        slide.classList.add('is-paused');
+      }
+    },
+    (target) => {
+      const v = target.closest<HTMLElement>('[data-slide]')?.querySelector('video');
+      return v && !v.error ? v : null;
+    },
+  );
   // Backgrounded or another screen on top: stop the sound.
   const onHide = (): void => {
     if (document.hidden) slideOf(active)?.querySelector('video')?.pause();

@@ -17,6 +17,23 @@ final class GalleryVideoController: AVPlayerViewController {
     private var timeObserver: Any?
     private var resignObserver: NSObjectProtocol?
 
+    /// Double tap on the left half: back 15 s; right half: forward 15 s (like the in-page players).
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let seek = UITapGestureRecognizer(target: self, action: #selector(seekTap(_:)))
+        seek.numberOfTapsRequired = 2
+        view.addGestureRecognizer(seek)
+    }
+
+    @objc private func seekTap(_ gesture: UITapGestureRecognizer) {
+        guard let player else { return }
+        let delta: Double = gesture.location(in: view).x < view.bounds.midX ? -15 : 15
+        let now = CMTimeGetSeconds(player.currentTime())
+        var to = max(0, (now.isFinite ? now : 0) + delta)
+        if let duration = player.currentItem?.duration.seconds, duration.isFinite { to = min(to, max(0, duration - 0.5)) }
+        player.seek(to: CMTime(seconds: to, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
     func startReporting() {
         guard let player, timeObserver == nil else { return }
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 600), queue: .main) { [weak self] _ in
@@ -87,6 +104,9 @@ enum GalleryVideo {
         controller.player = player
         // Picture in picture would outlive this controller (it is closed when PiP starts); off for now.
         controller.allowsPictureInPicturePlayback = false
+        // Only play/pause, the timeline, volume and close: no AirPlay, no speed menu, no other buttons.
+        player.allowsExternalPlayback = false
+        controller.speeds = []
         controller.modalPresentationStyle = .fullScreen
         controller.onClose = onClose
         controller.onProgress = onProgress

@@ -73,6 +73,12 @@ class MainViewController: CAPBridgeViewController {
         super.motionEnded(motion, with: event)
     }
 
+    /// No sharing anywhere in the app: the system text/context menus lose their Share item.
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        builder.remove(menu: .share)
+    }
+
     override open func router() -> Router {
         TachiRouter()
     }

@@ -47,6 +47,9 @@ export interface GenreEntry {
   /** Other names merged into it (spellings, plurals, the user's own merges). */
   aka?: string[];
   sources: { sourceId: string; group: MediaGroupRef; count?: number }[];
+  /** A category (umbrella tag): one line about it, and the genres it holds. */
+  description?: string;
+  members?: GenreEntry[];
 }
 
 /** Site filler words that don't change what a genre is ("Asian Videos" = "Asian"). */
@@ -574,7 +577,48 @@ export class MediaService {
    * once a day (all pages, up to GENRE_MAX_PAGES) and kept in local media/genres.json; a source that fails
    * keeps its last list, or is skipped (its id is in `failed`).
    */
-  async genres(refresh = false): Promise<{ genres: GenreEntry[]; sources: string[]; failed: string[] }> {
+  private taxonomyCache: { cats: { name: string; description: string }[]; of: Map<string, number> } | null | undefined;
+  /**
+   * The bundled genre categories (media-sources/genre-map.json from the PC packer): ~30 umbrella tags over every
+   * source's genres, keyed by genreKey. -1 = a tag the app never shows. null when the app file has none.
+   */
+  private taxonomy(): { cats: { name: string; description: string }[]; of: Map<string, number> } | null {
+    if (this.taxonomyCache !== undefined) return this.taxonomyCache;
+    this.taxonomyCache = null;
+    const text = this.d.readBundled?.('genre-map.json') ?? null;
+    if (!text) return null;
+    try {
+      const j = JSON.parse(text) as { categories?: { name?: unknown; description?: unknown }[]; map?: Record<string, unknown> };
+      const cats = (Array.isArray(j.categories) ? j.categories : []).slice(0, 60).map((c) => ({ name: typeof c.name === 'string' ? c.name.slice(0, 40) : '?', description: typeof c.description === 'string' ? c.description.slice(0, 120) : '' }));
+      const of = new Map<string, number>();
+      for (const [tag, v] of Object.entries(j.map ?? {})) {
+        if (typeof v !== 'number' || !Number.isInteger(v) || v < -1 || v >= cats.length) continue;
+        const k = genreKey(tag);
+        if (!k) continue;
+        // An excluded spelling wins over a categorised one with the same key.
+        if (v === -1 || !of.has(k)) of.set(k, v);
+      }
+      this.taxonomyCache = { cats, of };
+    } catch {
+      this.d.log('warn', 'media: bundled genre map is not JSON');
+    }
+    return this.taxonomyCache;
+  }
+
+  /** The category index of a genre name (-1 = never shown), or undefined. */
+  private categoryOf(names: string[]): number | undefined {
+    const t = this.taxonomy();
+    if (!t) return undefined;
+    let found: number | undefined;
+    for (const n of names) {
+      const v = t.of.get(genreKey(n));
+      if (v === -1) return -1;
+      if (v !== undefined && found === undefined) found = v;
+    }
+    return found;
+  }
+
+  async genres(refresh = false): Promise<{ genres: GenreEntry[]; categories: GenreEntry[]; sources: string[]; failed: string[] }> {
     const list = (await this.sources()).filter((s) => s.kinds.includes('genre'));
     this.genreCache ??= await this.readJson<NonNullable<MediaService['genreCache']>>(this.d.local, GENRES, {});
     const cache = this.genreCache;
@@ -640,8 +684,31 @@ export class MediaService {
         const name = tidyGenreName(byUse[0] ?? g.name);
         const aka = [...new Set(byUse.slice(1).map(tidyGenreName))].filter((n) => n.toLowerCase() !== name.toLowerCase());
         return { ...g, name, ...(aka.length ? { aka: aka.slice(0, 12) } : {}) };
+      })
+      .filter((g) => this.categoryOf([g.name, ...(g.aka ?? [])]) !== -1);
+    // Categories: each holds its genres; a category's row per source is that source's biggest genre in it.
+    const t = this.taxonomy();
+    const categories: GenreEntry[] = [];
+    if (t) {
+      const buckets = t.cats.map(() => [] as GenreEntry[]);
+      for (const g of genres) {
+        const c = this.categoryOf([g.name, ...(g.aka ?? [])]);
+        if (c !== undefined && c >= 0) buckets[c]?.push(g);
+      }
+      t.cats.forEach((cat, i) => {
+        const members = buckets[i] ?? [];
+        if (!members.length) return;
+        const best = new Map<string, GenreEntry['sources'][number]>();
+        for (const m of members)
+          for (const s of m.sources) {
+            const have = best.get(s.sourceId);
+            if (!have || (s.count ?? 0) > (have.count ?? 0)) best.set(s.sourceId, s);
+          }
+        categories.push({ key: `cat:${i}`, name: cat.name, ...(cat.description ? { description: cat.description } : {}), sources: [...best.values()], members });
       });
-    return { genres, sources: list.map((s) => s.id), failed };
+      categories.sort((a, b) => b.sources.length - a.sources.length || (b.members?.length ?? 0) - (a.members?.length ?? 0));
+    }
+    return { genres, categories, sources: list.map((s) => s.id), failed };
   }
 
   private async genreAliases(): Promise<Record<string, string>> {
@@ -758,6 +825,46 @@ export class MediaService {
     return applyFilters(res, f, this.d.now());
   }
 
+  private noLengths = new Map<string, number>();
+  /**
+   * Lengths for list tiles that show none (the UI asks for the tiles on screen): remembered ones, else read from up
+   * to 8 post pages, 3 at a time. A source whose post pages carry no length stops being asked for this session
+   * after 6 misses in a row.
+   */
+  async durationsOf(sourceId: string, ids: unknown): Promise<Record<string, number>> {
+    const list = (Array.isArray(ids) ? ids : []).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 300).slice(0, 8);
+    const known = await this.knownDurations();
+    const out: Record<string, number> = {};
+    const todo: string[] = [];
+    for (const id of list) {
+      const d = known.get(`${sourceId}|${id}`);
+      if (d !== undefined) out[id] = d;
+      else todo.push(id);
+    }
+    if (!todo.length || (this.noLengths.get(sourceId) ?? 0) >= 6) return out;
+    const a = await this.adapter(sourceId);
+    let i = 0;
+    const worker = async (): Promise<void> => {
+      while (i < todo.length) {
+        const id = todo[i++] as string;
+        if ((this.noLengths.get(sourceId) ?? 0) >= 6) return;
+        try {
+          const d = cleanDetail(await a.post(id)).durationSec;
+          if (d !== undefined) {
+            out[id] = d;
+            this.rememberDuration(sourceId, id, d);
+            this.noLengths.set(sourceId, 0);
+          } else this.noLengths.set(sourceId, (this.noLengths.get(sourceId) ?? 0) + 1);
+        } catch (err) {
+          this.d.log('warn', `media: length of ${sourceId} post not found: ${String(err)}`);
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    await this.saveDurations();
+    return out;
+  }
+
   private async knownDurations(): Promise<Map<string, number>> {
     if (!this.durations) {
       const raw = await this.readJson<Record<string, number>>(this.d.local, DURATIONS, {});
@@ -807,7 +914,7 @@ export class MediaService {
     const covers = await this.loadCovers();
     return {
       ...res,
-      items: res.items.map((g) => {
+      items: res.items.filter((g) => kind !== 'genre' || this.categoryOf([g.name]) !== -1).map((g) => {
         const known = covers[coverKey(sourceId, g)];
         return g.cover || !known ? g : { ...g, cover: known };
       }),
@@ -847,7 +954,9 @@ export class MediaService {
   }
 
   async post(sourceId: string, postId: string, peek = false): Promise<MediaPostDetail & { position?: number; duration?: number; following: string[] }> {
-    const detail = cleanDetail(await (await this.adapter(sourceId)).post(postId));
+    const raw = cleanDetail(await (await this.adapter(sourceId)).post(postId));
+    // Genre tags the app never shows (the bundled genre map) are left off the post too.
+    const detail = { ...raw, groups: raw.groups.filter((g) => g.kind !== 'genre' || this.categoryOf([g.name]) !== -1) };
     if (detail.durationSec !== undefined && (await this.knownDurations())) {
       this.rememberDuration(sourceId, postId, detail.durationSec);
       await this.saveDurations();

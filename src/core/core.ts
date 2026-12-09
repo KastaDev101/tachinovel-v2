@@ -101,7 +101,8 @@ export interface V2Methods {
   'media.follows': { args: void; result: FollowEntry[] };
   'media.verify': { args: { sourceId: string }; result: { passed: boolean } };
   'media.image': { args: { sourceId: string; url: string }; result: { type: string; base64: string } };
-  'media.genres': { args: { refresh?: boolean } | undefined; result: { genres: GenreEntry[]; sources: string[]; failed: string[] } };
+  'media.durations': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
+  'media.genres': { args: { refresh?: boolean } | undefined; result: { genres: GenreEntry[]; categories: GenreEntry[]; sources: string[]; failed: string[] } };
   'media.follow': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: { following: boolean } };
 }
 
@@ -395,6 +396,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.history': () => (personal(), media.history()),
     'media.history.clear': (args) => (personal(), media.clearHistory(typeof args?.sourceId === 'string' ? args.sourceId : undefined, typeof args?.postId === 'string' ? args.postId : undefined)),
     'media.follows': () => (personal(), media.follows()),
+    'media.durations': (args) => (personal(), media.durationsOf(sid(args), args.ids)),
     'media.genres': (args) => (personal(), media.genres(args?.refresh === true)),
     'media.genreMerge': (args) => (personal(), media.genreMerge(args?.from, args?.into ?? null)),
     'media.genreMerged': (args) => (personal(), media.genreMergedInto(args?.key)),
