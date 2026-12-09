@@ -450,7 +450,7 @@ export class MediaService {
    */
   syncBundled(): Promise<number> {
     this.bundledSync ??= (async () => {
-      const read = this.d.readBundled;
+      const read = this.d.readBundled ? (rel: string): string | null => this.d.readBundled?.(rel) ?? null : null;
       const indexText = read?.('index.json') ?? null;
       if (!read || !indexText) return 0;
       let names: unknown;
