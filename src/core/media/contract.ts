@@ -15,8 +15,11 @@
 export const MEDIA_FORMAT = 'tachinovel-media/1';
 
 /** How a source groups its posts: by the person in them, or by the show/game/series. */
-export type GroupKind = 'person' | 'series';
-export const GROUP_KINDS: readonly GroupKind[] = ['person', 'series'];
+/** person: who is in it; series: what it is from; genre: what kind it is (the universal genre search matches these across sources). */
+export type GroupKind = 'person' | 'series' | 'genre';
+export const GROUP_KINDS: readonly GroupKind[] = ['person', 'series', 'genre'];
+/** What an adapter lists when it doesn't say (adapters before genres). */
+export const DEFAULT_KINDS: readonly GroupKind[] = ['person', 'series'];
 
 /** Which posts a gallery shows. */
 export type PostFilter = 'all' | 'video' | 'photo';
@@ -90,8 +93,10 @@ export interface MediaAdapter {
   version: string;
   /** Icon URL. */
   icon?: string;
-  /** Tab names for the group kinds (default People / Series). */
+  /** Tab names for the group kinds (default People / Series / Genres). */
   groupLabels?: Partial<Record<GroupKind, string>>;
+  /** The group kinds groups() can list, in tab order (default person, series). Add 'genre' to join the universal genre search. */
+  kinds?: GroupKind[];
   latest(page: number, filter: PostFilter): Promise<MediaPage<MediaPost>>;
   search(query: string, page: number): Promise<MediaPage<MediaPost>>;
   groups(kind: GroupKind, page: number, query?: string): Promise<MediaPage<MediaGroup>>;

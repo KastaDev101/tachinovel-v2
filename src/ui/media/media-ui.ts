@@ -26,6 +26,14 @@ export interface MediaSourceInfo {
   version: string;
   icon?: string;
   groupLabels: Record<GroupKind, string>;
+  /** Group kinds it lists, in tab order. */
+  kinds: GroupKind[];
+}
+
+interface GenreEntry {
+  key: string;
+  name: string;
+  sources: { sourceId: string; group: MediaGroupRef; count?: number }[];
 }
 
 interface GroupCard extends MediaGroupRef {
@@ -208,7 +216,7 @@ export function addGalleriesBlock(): void {
     void refreshMediaSources();
     return;
   }
-  const key = JSON.stringify(sources.map((s) => [s.id, s.name, s.icon]));
+  const key = JSON.stringify(sources.map((s) => [s.id, s.name, s.icon, s.kinds]));
   let block = list.querySelector<HTMLElement>(':scope > [data-testid="galleries"]');
   if (block && block.dataset.key === key) return;
   ensureStyle();
@@ -224,8 +232,11 @@ export function addGalleriesBlock(): void {
         `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-src="${esc(s.id)}" data-testid="gallery-${esc(s.id)}">${sourceIcon(s)}<span class="src-text"><span class="src-name ellipsis">${esc(s.name)}</span><span class="src-sub ellipsis">Photos &amp; videos</span></span></button></div>`,
     )
     .join('');
+  const genres = sources.some((s) => s.kinds?.includes('genre'))
+    ? `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-genres data-testid="gallery-genres"><span class="tn-m-srcicon" aria-hidden="true">${icon('tag', 20)}</span><span class="src-text"><span class="src-name ellipsis">Genres</span><span class="src-sub ellipsis">One genre across every gallery source</span></span></button></div>`
+    : '';
   const add = `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-add data-testid="gallery-add"><span class="tn-m-srcicon" aria-hidden="true">${icon('plus', 20)}</span><span class="src-text"><span class="src-name ellipsis">${sources.length ? 'Add Gallery Source' : 'Add a Gallery Source'}</span><span class="src-sub ellipsis">A photo &amp; video source file from Files</span></span></button></div>`;
-  block.innerHTML = `<h3 class="list-header">Galleries</h3>${rows}${add}`;
+  block.innerHTML = `<h3 class="list-header">Galleries</h3>${genres}${rows}${add}`;
   fadeIn(block);
   if (!block.dataset.wired) {
     block.dataset.wired = '1';
@@ -235,6 +246,10 @@ export function addGalleriesBlock(): void {
       if (src) {
         const s = sources?.find((x) => x.id === src.dataset.mediaSrc);
         if (s) openSource(s);
+        return;
+      }
+      if (t.closest('[data-media-genres]')) {
+        openGenres();
         return;
       }
       if (t.closest('[data-media-add]')) void addSource();
@@ -587,16 +602,12 @@ export function openSource(source: MediaSourceInfo): Panel {
     });
   });
 
-  const tabs: [SourceTab, string][] = [
-    ['latest', 'Latest'],
-    ['person', source.groupLabels.person],
-    ['series', source.groupLabels.series],
-  ];
+  const tabs: [SourceTab, string][] = [['latest', 'Latest'], ...(source.kinds ?? ['person', 'series']).map((k): [SourceTab, string] => [k, source.groupLabels[k] ?? k])];
 
   const render = (): void => {
     stopPager?.();
     stopPager = null;
-    const tabBar = `<div class="seg-bar"><div class="segmented" role="tablist" aria-label="Show" style="--n:3;--i:${tabs.findIndex(([t]) => t === tab)}"><div class="segmented-thumb"></div>${tabs
+    const tabBar = `<div class="seg-bar"><div class="segmented" role="tablist" aria-label="Show" style="--n:${tabs.length};--i:${tabs.findIndex(([t]) => t === tab)}"><div class="segmented-thumb"></div>${tabs
       .map(([t, label]) => `<button type="button" role="tab" class="segmented-item${t === tab ? ' is-selected' : ''}" aria-selected="${t === tab}" data-tab="${t}">${esc(label)}</button>`)
       .join('')}</div></div>`;
     const search = `<div class="tn-m-search"><input type="text" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="${tab === 'latest' ? `Search ${esc(source.name)}` : `Search ${esc(source.groupLabels[tab])}`}" value="${esc(query)}" data-search></div>`;
@@ -1124,6 +1135,120 @@ export function openViewer(photos: MediaPhoto[], start: number): void {
     dragging = false;
     snapBack();
   });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Universal genre search: every gallery source's genres merged by name; one genre shows a row per source.
+
+export function openGenres(): Panel {
+  ensureStyle();
+  const p = panel('Genres', 'media-genres');
+  let all: GenreEntry[] = [];
+  let failedNames: string[] = [];
+  let query = '';
+  p.right.innerHTML = `<button type="button" data-act="refresh" aria-label="Refresh genres">${icon('arrow.clockwise', 20)}</button>`;
+
+  const draw = (): void => {
+    const host = p.body.querySelector<HTMLElement>('[data-genres]');
+    if (!host) return;
+    const q = query.toLowerCase();
+    const shown = q ? all.filter((g) => g.name.toLowerCase().includes(q)) : all;
+    host.innerHTML = shown.length
+      ? `<div class="tn-m-chips" style="flex-wrap:wrap;overflow:visible;margin:0;padding:12px 0 0">${shown
+          .map((g) => `<button type="button" class="tn-m-chip" data-genre="${esc(g.key)}">${esc(g.name)}${g.sources.length > 1 ? ` <span style="opacity:.6">· ${g.sources.length}</span>` : ''}</button>`)
+          .join('')}</div>`
+      : emptyHtml('No Genres', q ? `No genre matches "${query}".` : 'None of your gallery sources list genres yet.');
+    const note = p.body.querySelector('[data-failed]') as HTMLElement;
+    note.textContent = failedNames.length ? `Couldn't load genres from ${failedNames.join(', ')}.` : '';
+  };
+
+  const load = async (refresh: boolean): Promise<void> => {
+    p.body.innerHTML = `<div class="tn-m-search"><input type="text" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Search genres" value="${esc(query)}" data-search></div><p class="note" style="padding-left:0" data-failed></p><div data-genres><div class="tn-m-chips" style="flex-wrap:wrap">${'<span class="tn-m-chip skel" style="width:90px"></span>'.repeat(12)}</div></div>`;
+    try {
+      if (sources === null) await refreshMediaSources();
+      const r = await callCore<{ genres: GenreEntry[]; failed: string[] }>('media.genres', refresh ? { refresh: true } : undefined);
+      all = r.genres;
+      failedNames = r.failed.map((id) => sources?.find((s) => s.id === id)?.name ?? id);
+      draw();
+    } catch (err) {
+      (p.body.querySelector('[data-genres]') as HTMLElement).innerHTML = `<div class="card"><div class="row">${icon('exclamationmark.triangle', 20, 'warn')}<div class="main">${esc(errText(err))}</div></div></div>`;
+    }
+  };
+
+  p.right.addEventListener('click', (ev) => {
+    if ((ev.target as Element).closest('[data-act="refresh"]')) void load(true);
+  });
+  p.body.addEventListener('input', (ev) => {
+    const input = (ev.target as Element).closest<HTMLInputElement>('[data-search]');
+    if (!input) return;
+    query = input.value.trim();
+    draw();
+  });
+  p.body.addEventListener('click', (ev) => {
+    const b = (ev.target as Element).closest<HTMLElement>('[data-genre]');
+    const g = b && all.find((x) => x.key === b.dataset.genre);
+    if (g) openGenre(g);
+  });
+  void load(false);
+  return p;
+}
+
+export function openGenre(genre: GenreEntry): Panel {
+  ensureStyle();
+  const p = panel(genre.name, 'media-genre');
+  let filter: PostFilter = 'all';
+  let gen = 0;
+
+  const render = (): void => {
+    const mine = gen + 1;
+    gen = mine;
+    const list = sources ?? [];
+    const withIt = genre.sources.map((x) => ({ ...x, source: list.find((s) => s.id === x.sourceId) })).filter((x): x is typeof x & { source: MediaSourceInfo } => !!x.source);
+    const without = list.filter((s) => !genre.sources.some((x) => x.sourceId === s.id));
+    const chips = `<div class="tn-m-chips" role="tablist">${(
+      [
+        ['all', 'All'],
+        ['video', 'Videos'],
+        ['photo', 'Photos'],
+      ] as const
+    )
+      .map(([f, label]) => `<button type="button" class="tn-m-chip${f === filter ? ' on' : ''}" data-filter="${f}" role="tab" aria-selected="${f === filter}">${label}</button>`)
+      .join('')}</div>`;
+    p.body.innerHTML = `${chips}${withIt
+      .map(
+        (x, i) =>
+          `<section data-row="${i}"><div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0">${esc(x.source.name)}<button type="button" class="link" data-all="${i}">See All</button></div><div class="tn-m-shelf">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div></section>`,
+      )
+      .join('')}${without.length ? `<p class="note" style="padding-left:0;margin-top:18px">Not on ${esc(without.map((s) => s.name).join(', '))}.</p>` : ''}`;
+    withIt.forEach((x, i) => {
+      const section = p.body.querySelector(`[data-row="${i}"]`) as HTMLElement;
+      const shelf = section.querySelector('.tn-m-shelf') as HTMLElement;
+      const posts = new Map<string, MediaPost>();
+      wireGrid(section, { source: x.source, posts }, new Map());
+      section.querySelector('[data-all]')?.addEventListener('click', () => openGroup(x.source, { ...x.group, ...(x.count !== undefined ? { count: x.count } : {}) }));
+      void callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: x.source.id, group: x.group, page: 1, filter })
+        .then((res) => {
+          if (gen !== mine) return;
+          shelf.innerHTML = res.items.length
+            ? res.items.map((post) => (posts.set(post.id, post), postTile(post))).join('')
+            : `<p class="note" style="padding-left:0">None here${filter === 'all' ? '' : ' of this kind'}.</p>`;
+          fadeIn(shelf);
+        })
+        .catch((err: unknown) => {
+          if (gen !== mine) return;
+          shelf.innerHTML = `<p class="note" style="padding-left:0">${esc(errText(err))}</p>`;
+        });
+    });
+  };
+  p.body.addEventListener('click', (ev) => {
+    const f = (ev.target as Element).closest<HTMLElement>('[data-filter]');
+    if (!f || f.dataset.filter === filter) return;
+    filter = f.dataset.filter as PostFilter;
+    render();
+  });
+  p.onClose(() => (gen = -1));
+  render();
+  return p;
 }
 
 /** Install: Browse rows (v1-hooks calls addGalleriesBlock), and refresh the list when sources change. */

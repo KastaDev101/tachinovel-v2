@@ -25,7 +25,7 @@ import { createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { type CheckResult, Ota } from './ota/ota.ts';
 import type { GroupKind, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
-import { type FollowEntry, type HistoryEntry, type MediaHostLib, MediaService, type MediaSourceInfo } from './media/service.ts';
+import { type FollowEntry, type GenreEntry, type HistoryEntry, type MediaHostLib, MediaService, type MediaSourceInfo } from './media/service.ts';
 
 /** v2-only methods (not in v1's BridgeMethods). Same envelope format. */
 export interface V2Methods {
@@ -92,6 +92,7 @@ export interface V2Methods {
   'media.history': { args: void; result: HistoryEntry[] };
   'media.history.clear': { args: { sourceId?: string; postId?: string } | undefined; result: { removed: number } };
   'media.follows': { args: void; result: FollowEntry[] };
+  'media.genres': { args: { refresh?: boolean } | undefined; result: { genres: GenreEntry[]; sources: string[]; failed: string[] } };
   'media.follow': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: { following: boolean } };
 }
 
@@ -343,6 +344,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.history': () => (personal(), media.history()),
     'media.history.clear': (args) => (personal(), media.clearHistory(typeof args?.sourceId === 'string' ? args.sourceId : undefined, typeof args?.postId === 'string' ? args.postId : undefined)),
     'media.follows': () => (personal(), media.follows()),
+    'media.genres': (args) => (personal(), media.genres(args?.refresh === true)),
     'media.follow': (args) => media.follow(sid(args), args.group, args.on),
     'v2.storage': () => {
       const { synced, local } = platform;

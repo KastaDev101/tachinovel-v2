@@ -10,7 +10,8 @@ import { cbc } from '@noble/ciphers/aes.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MEDIA_FORMAT } from '../src/core/media/contract.ts';
 import { adapterProblems, base64ToBytes, createMediaAdapter, evaluateMediaModule, limiter, MediaAdapterError, utf8Decode, utf8Encode } from '../src/core/media/host.ts';
-import { cleanDetail, cleanPost, cleanStream } from '../src/core/media/service.ts';
+import { isBlockedHost, mediaUrl } from '../src/core/media/blocklist.ts';
+import { cleanDetail, cleanPost, cleanStream, genreKey } from '../src/core/media/service.ts';
 import { clock, peekStart, resumeAt } from '../src/ui/media/media-time.ts';
 import { buildAll } from '../tools/build.ts';
 import { type CoreHarness, type Route, startCoreInVm } from './helpers/native-mock.ts';
@@ -35,6 +36,7 @@ module.exports = {
     return {
       id: 'test-media', name: 'Test Media', site: 'https://media.test', version: '1.2.0', icon: 'https://media.test/i.png',
       groupLabels: { person: 'Creators' },
+      kinds: ['person', 'genre', 'bogus'],
       async latest(page, filter) {
         const { data, headers } = await ctx.http.json(api + '/posts?page=' + page + '&f=' + filter);
         return { items: data.map(post), hasNext: page < Number(headers['x-pages']), total: Number(headers['x-total']) };
@@ -172,6 +174,42 @@ describe('media output cleaning', () => {
   });
 });
 
+describe('images and videos only', () => {
+  it('drops ad and tracker hosts (and their subdomains), pages, scripts and apps', () => {
+    expect(mediaUrl('https://cdn.site.test/u/1.webp')).toBe('https://cdn.site.test/u/1.webp');
+    expect(mediaUrl('https://media.test/v/x.m3u8?t=1')).toBeDefined();
+    for (const bad of [
+      'https://tpc.googlesyndication.com/a.jpg',
+      'https://s.EXOCLICK.com/b.png',
+      'https://a.b.trafficjunky.net/c.mp4',
+      'https://cdn.site.test/ad.js',
+      'https://cdn.site.test/get.apk',
+      'https://cdn.site.test/page.html?x',
+      'https://cdn.site.test/x.svg',
+      'javascript:alert(1)',
+      'https://cdn.site.test/a b.jpg',
+    ])
+      expect(mediaUrl(bad), bad).toBeUndefined();
+    expect(isBlockedHost('notdoubleclick.net')).toBe(false);
+    expect(isBlockedHost('x.doubleclick.net')).toBe(true);
+  });
+
+  it('refuses adapter fetches to ad servers', async () => {
+    const a = createMediaAdapter(
+      `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) { return { id: 'x', name: 'x', site: 'https://x.test', version: '1', latest: () => ctx.http.get('https://ads.popads.net/p'), search(){}, groups(){}, groupPosts(){}, post(){}, resolveVideo(){} }; } }`,
+      { get: () => Promise.resolve({ status: 200, url: '', text: '', headers: {} }), loadHtml: () => ({}) as never, wrapHtml: () => ({}) as never, aesCbcDecrypt: () => new Uint8Array(), log: () => undefined },
+    );
+    await expect(a.latest(1, 'all')).rejects.toThrow(/ad or tracking server/);
+  });
+
+  it('matches genre names across sources', () => {
+    expect(genreKey('Free Style')).toBe(genreKey('free-style'));
+    expect(genreKey('Games')).toBe(genreKey('game'));
+    expect(genreKey('Anime/Manga')).toBe('animemanga');
+    expect(genreKey('Glass')).toBe('glass');
+  });
+});
+
 describe('player helpers', () => {
   it('formats times', () => {
     expect(clock(0)).toBe('0:00');
@@ -241,7 +279,7 @@ describe('Galleries inside the personal core', () => {
     expect(bad.ok).toBe(false);
     expect(bad.error?.message).toMatch(/not a TachiNovel media source/);
     const info = await core.call<{ id: string; name: string; groupLabels: Record<string, string> }>('media.add');
-    expect(info).toMatchObject({ id: 'test-media', name: 'Test Media', groupLabels: { person: 'Creators', series: 'Series' } });
+    expect(info).toMatchObject({ id: 'test-media', name: 'Test Media', groupLabels: { person: 'Creators', series: 'Series', genre: 'Genres' }, kinds: ['person', 'genre'] });
     expect(await core.call<{ id: string }[]>('media.sources')).toHaveLength(1);
   });
 
@@ -257,6 +295,16 @@ describe('Galleries inside the personal core', () => {
     const cover = await core.call<{ cover: string | null }>('media.groupCover', { sourceId: 'test-media', group: { kind: 'person', id: 'p2', name: 'Bea' } });
     expect(cover.cover).toBe('https://media.test/c/1.webp');
     expect((await core.call<{ items: unknown[] }>('media.search', { sourceId: 'test-media', query: 'x' })).items).toHaveLength(3);
+  });
+
+  it('merges genres from every source for the universal genre search', async () => {
+    const r = await core.call<{ genres: { key: string; name: string; sources: { sourceId: string; group: { kind: string; id: string } }[] }[]; failed: string[] }>('media.genres');
+    expect(r.failed).toEqual([]);
+    expect(r.genres.map((g) => g.name)).toEqual(['Ann', 'Bea']);
+    expect(r.genres[0]?.sources).toEqual([{ sourceId: 'test-media', group: { kind: 'genre', id: 'p1', name: 'Ann' }, count: 3 }]);
+    const n = core.requests.length;
+    await core.call('media.genres');
+    expect(core.requests.length).toBe(n); // cached for a day
   });
 
   it('opens a post (photos + video) and plays its stream through the AES helper', async () => {

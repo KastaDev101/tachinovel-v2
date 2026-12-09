@@ -10,7 +10,8 @@
  */
 import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
 import type { GroupKind, MediaAdapter, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './contract.ts';
-import { GROUP_KINDS } from './contract.ts';
+import { mediaUrl } from './blocklist.ts';
+import { DEFAULT_KINDS, GROUP_KINDS } from './contract.ts';
 import type { MediaHttpResponse } from './contract.ts';
 
 export interface MediaSourceInfo {
@@ -20,8 +21,27 @@ export interface MediaSourceInfo {
   version: string;
   icon?: string;
   groupLabels: Record<GroupKind, string>;
+  /** The group kinds it lists, in tab order. */
+  kinds: GroupKind[];
   addedAt: number;
 }
+
+/** One genre across every source that has it (matched by genreKey). */
+export interface GenreEntry {
+  key: string;
+  name: string;
+  sources: { sourceId: string; group: MediaGroupRef; count?: number }[];
+}
+
+/** Genre names that mean the same thing compare equal: case, spaces, punctuation and a plural s are ignored. */
+export function genreKey(name: string): string {
+  const k = name.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
+  return k.length > 3 && k.endsWith('s') && !k.endsWith('ss') ? k.slice(0, -1) : k;
+}
+
+const GENRE_TTL_MS = 24 * 3600_000;
+const GENRE_MAX_PAGES = 15;
+const GENRES = 'media/genres.json';
 
 interface IndexEntry extends MediaSourceInfo {
   file: string;
@@ -100,9 +120,8 @@ function groupRef(v: unknown): MediaGroupRef {
   return { kind: g.kind as GroupKind, id: str(g.id, 'group.id'), name: typeof g.name === 'string' ? g.name : '' };
 }
 
-function safeUrl(u: unknown): string | undefined {
-  return typeof u === 'string' && /^https?:\/\//i.test(u) ? u : undefined;
-}
+/** Images and videos only: no ad/tracker hosts, no pages, scripts, apps or archives (blocklist.ts). */
+const safeUrl = mediaUrl;
 
 /** Adapter output is untrusted: keep only well-formed fields (the UI escapes text and only loads http(s) URLs). */
 export function cleanPost(p: unknown): MediaPost | null {
@@ -170,6 +189,11 @@ export function cleanStream(s: unknown): MediaStream {
   return { url, type: o?.type === 'mp4' ? 'mp4' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : 'hls', ...(poster ? { poster } : {}) };
 }
 
+function kindsOf(k: unknown): GroupKind[] {
+  const list = Array.isArray(k) ? k.filter((x): x is GroupKind => GROUP_KINDS.includes(x as GroupKind)) : [];
+  return list.length ? [...new Set(list)] : [...DEFAULT_KINDS];
+}
+
 /** People and series are numbered separately on many sites: the kind is part of every group key. */
 function coverKey(sourceId: string, g: Pick<MediaGroupRef, 'kind' | 'id'>): string {
   return `${sourceId}|${g.kind}|${g.id}`;
@@ -184,6 +208,7 @@ export class MediaService {
   private lib: Promise<MediaHostLib> | null = null;
   private state: MediaState | null = null;
   private covers: Record<string, string> | null = null;
+  private genreCache: Record<string, { at: number; version: string; items: { group: MediaGroupRef; count?: number }[] }> | null = null;
 
   private readonly d: MediaServiceDeps;
 
@@ -232,7 +257,7 @@ export class MediaService {
   }
 
   async sources(): Promise<MediaSourceInfo[]> {
-    return (await this.index()).map(({ file: _file, ...info }) => info);
+    return (await this.index()).map(({ file: _file, ...info }) => ({ ...info, kinds: kindsOf(info.kinds), groupLabels: { ...info.groupLabels, genre: (info.groupLabels as Partial<Record<GroupKind, string>>).genre ?? 'Genres' } }));
   }
 
   /** Adds (or updates) a source from adapter code: from the file picker, or `code` directly (tests, paste). */
@@ -261,7 +286,9 @@ export class MediaService {
       groupLabels: {
         person: typeof adapter.groupLabels?.person === 'string' ? adapter.groupLabels.person.slice(0, 30) : 'People',
         series: typeof adapter.groupLabels?.series === 'string' ? adapter.groupLabels.series.slice(0, 30) : 'Series',
+        genre: typeof adapter.groupLabels?.genre === 'string' ? adapter.groupLabels.genre.slice(0, 30) : 'Genres',
       },
+      kinds: kindsOf(adapter.kinds),
       addedAt: existing?.addedAt ?? this.d.now(),
     };
     const file = `media/sources/${adapter.id}.js`;
@@ -272,6 +299,64 @@ export class MediaService {
     this.adapters.set(adapter.id, Promise.resolve(adapter));
     this.d.log('info', `Gallery source added: ${adapter.id} ${adapter.version}`);
     return info;
+  }
+
+  /**
+   * Every genre of every source that lists genres, merged by name (genreKey). Each source's list is fetched
+   * once a day (all pages, up to GENRE_MAX_PAGES) and kept in local media/genres.json; a source that fails
+   * keeps its last list, or is skipped (its id is in `failed`).
+   */
+  async genres(refresh = false): Promise<{ genres: GenreEntry[]; sources: string[]; failed: string[] }> {
+    const list = (await this.sources()).filter((s) => s.kinds.includes('genre'));
+    this.genreCache ??= await this.readJson<NonNullable<MediaService['genreCache']>>(this.d.local, GENRES, {});
+    const cache = this.genreCache;
+    const failed: string[] = [];
+    let changed = false;
+    await Promise.all(
+      list.map(async (s) => {
+        const c = cache[s.id];
+        if (!refresh && c && c.version === s.version && this.d.now() - c.at < GENRE_TTL_MS) return;
+        try {
+          const items: { group: MediaGroupRef; count?: number }[] = [];
+          const adapter = await this.adapter(s.id);
+          for (let p = 1; p <= GENRE_MAX_PAGES; p++) {
+            const res = cleanPage(await adapter.groups('genre', p), cleanGroup);
+            for (const g of res.items) items.push({ group: { kind: 'genre', id: g.id, name: g.name }, ...(g.count !== undefined ? { count: g.count } : {}) });
+            if (!res.hasNext) break;
+          }
+          cache[s.id] = { at: this.d.now(), version: s.version, items };
+          changed = true;
+        } catch (err) {
+          this.d.log('warn', `media: genres of ${s.id} failed: ${String(err)}`);
+          if (!c) failed.push(s.id);
+        }
+      }),
+    );
+    for (const id of Object.keys(cache)) {
+      if (list.some((s) => s.id === id)) continue;
+      delete cache[id];
+      changed = true;
+    }
+    if (changed) {
+      this.d.local.mkdirp('media');
+      await this.d.local.writeText(GENRES, JSON.stringify(cache));
+    }
+    const merged = new Map<string, GenreEntry & { total: number }>();
+    for (const s of list) {
+      for (const it of cache[s.id]?.items ?? []) {
+        const key = genreKey(it.group.name);
+        if (!key) continue;
+        let e = merged.get(key);
+        if (!e) merged.set(key, (e = { key, name: it.group.name, sources: [], total: 0 }));
+        if (e.sources.some((x) => x.sourceId === s.id)) continue;
+        e.sources.push({ sourceId: s.id, group: it.group, ...(it.count !== undefined ? { count: it.count } : {}) });
+        e.total += it.count ?? 0;
+      }
+    }
+    const genres = [...merged.values()]
+      .sort((a, b) => b.sources.length - a.sources.length || b.total - a.total || a.name.localeCompare(b.name))
+      .map(({ total: _t, ...g }) => g);
+    return { genres, sources: list.map((s) => s.id), failed };
   }
 
   async remove(sourceId: string): Promise<{ removed: boolean }> {
@@ -301,7 +386,7 @@ export class MediaService {
   }
 
   async groups(sourceId: string, kind: unknown, p: unknown, query: unknown): Promise<MediaPage<MediaGroupRef & { count?: number; cover?: string }>> {
-    if (!GROUP_KINDS.includes(kind as GroupKind)) throw invalid('kind must be person or series');
+    if (!GROUP_KINDS.includes(kind as GroupKind)) throw invalid('kind must be person, series or genre');
     const q = typeof query === 'string' && query.trim() ? query.trim().slice(0, 100) : undefined;
     const res = cleanPage(await (await this.adapter(sourceId)).groups(kind as GroupKind, page(p), q), cleanGroup);
     const covers = await this.loadCovers();
