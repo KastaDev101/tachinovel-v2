@@ -16,7 +16,9 @@ enum PrivacyShield {
     /// Once, at launch (AppDelegate).
     static func startEncryptedDNS() {
         guard let url = URL(string: resolver) else { return }
-        NWParameters.PrivacyContext.default.requireEncryptedNameResolution(true, fallbackResolver: .url(url))
+        // The resolver's own addresses too, so finding it needs no plain DNS lookup.
+        let servers: [NWEndpoint] = ["1.1.1.1", "1.0.0.1"].map { .hostPort(host: NWEndpoint.Host($0), port: 443) }
+        NWParameters.PrivacyContext.default.requireEncryptedNameResolution(true, fallbackResolver: .https(url, serverAddresses: servers))
     }
 }
 
