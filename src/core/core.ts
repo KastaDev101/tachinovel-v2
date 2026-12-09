@@ -27,7 +27,7 @@ import { createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { type CheckResult, Ota } from './ota/ota.ts';
 import type { GroupKind, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
-import { type FollowEntry, type GenreEntry, type HistoryEntry, type MediaHostLib, type MediaPrefs, MediaService, type MediaSourceInfo } from './media/service.ts';
+import { type FollowEntry, type GenreEntry, type HistoryEntry, type MediaHostLib, type MediaPrefs, type SavedEntry, MediaService, type MediaSourceInfo } from './media/service.ts';
 
 /** v2-only methods (not in v1's BridgeMethods). Same envelope format. */
 export interface V2Methods {
@@ -93,7 +93,9 @@ export interface V2Methods {
   'media.signOut': { args: { sourceId: string }; result: void };
   'media.groupCover': { args: { sourceId: string; group: MediaGroupRef }; result: { cover: string | null } };
   /** A post's photos and videos (also records it in history); `position` = saved video resume point. */
-  'media.post': { args: { sourceId: string; postId: string; peek?: boolean }; result: MediaPostDetail & { position?: number; duration?: number; following: string[] } };
+  'media.post': { args: { sourceId: string; postId: string; peek?: boolean }; result: MediaPostDetail & { position?: number; duration?: number; following: string[]; saved: boolean } };
+  'media.saved': { args: void; result: SavedEntry[] };
+  'media.save': { args: { sourceId: string; post: MediaPost; on: boolean }; result: { saved: boolean } };
   'media.video': { args: { sourceId: string; ref: string }; result: MediaStream };
   'media.progress': { args: { sourceId: string; postId: string; position: number; duration?: number }; result: void };
   'media.history': { args: void; result: HistoryEntry[] };
@@ -398,6 +400,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.history': () => (personal(), media.history()),
     'media.history.clear': (args) => (personal(), media.clearHistory(typeof args?.sourceId === 'string' ? args.sourceId : undefined, typeof args?.postId === 'string' ? args.postId : undefined)),
     'media.follows': () => (personal(), media.follows()),
+    'media.saved': () => (personal(), media.saved()),
+    'media.save': (args) => (personal(), media.save(sid(args), args.post, args.on)),
     'media.prefs': () => (personal(), media.prefs()),
     'media.setPrefs': (args) => (personal(), media.setPrefs(args)),
     'media.durations': (args) => (personal(), media.durationsOf(sid(args), args.ids)),

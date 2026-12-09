@@ -34,7 +34,7 @@ function ensureStyle(): void {
 }
 
 /** SF Symbols v1's fixed list doesn't have (the tab's flame and the gallery screens' icons): asked for once. */
-const SYMBOLS = [TAB_ICON, 'play.fill', 'photo.on.rectangle', 'magnifyingglass', 'tag', 'plus', 'xmark', 'info.circle', 'arrow.clockwise', 'ellipsis.circle', 'line.3.horizontal.decrease', 'exclamationmark.triangle', 'speaker.wave.2.fill', 'speaker.slash.fill', 'person.2', 'play.rectangle.fill', 'square.grid.2x2.fill', 'arrow.up.left.and.arrow.down.right', 'checkmark', 'checkmark.circle.fill', 'chevron.right', 'heart', 'heart.fill'];
+const SYMBOLS = [TAB_ICON, 'play.fill', 'photo.on.rectangle', 'magnifyingglass', 'tag', 'plus', 'xmark', 'info.circle', 'arrow.clockwise', 'ellipsis.circle', 'line.3.horizontal.decrease', 'exclamationmark.triangle', 'speaker.wave.2.fill', 'speaker.slash.fill', 'person.2', 'play.rectangle.fill', 'square.grid.2x2.fill', 'arrow.up.left.and.arrow.down.right', 'checkmark', 'checkmark.circle.fill', 'chevron.right', 'heart', 'heart.fill', 'bookmark', 'bookmark.fill'];
 let symbolsAsked = false;
 const SWITCH_OK = 'switch' in HTMLInputElement.prototype;
 

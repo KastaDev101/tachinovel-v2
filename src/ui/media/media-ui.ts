@@ -81,7 +81,29 @@ interface FollowEntry {
 }
 
 /** following: "<kind>|<id>" of the post's groups that are followed. */
-type PostDetail = MediaPostDetail & { position?: number; duration?: number; following: string[] };
+type PostDetail = MediaPostDetail & { position?: number; duration?: number; following: string[]; saved?: boolean };
+
+interface SavedEntry {
+  sourceId: string;
+  post: MediaPost;
+  at: number;
+}
+
+/** Screens showing the Saved list redraw when a post is saved or unsaved anywhere. */
+const savedWatchers = new Set<() => void>();
+
+/** ERO home's Saved row: "N saved posts" (kept current as posts are saved and unsaved). */
+let savedRowHost: HTMLElement | null = null;
+function countSaved(block: HTMLElement): void {
+  if (!savedRowHost) savedWatchers.add(() => savedRowHost && countSaved(savedRowHost));
+  savedRowHost = block;
+  void callCore<SavedEntry[]>('media.saved')
+    .then((l) => {
+      const el = block.querySelector('[data-saved-count]');
+      if (el) el.textContent = l.length ? `${l.length} saved post${l.length === 1 ? '' : 's'}` : 'Your bookmarks from every source';
+    })
+    .catch(() => undefined);
+}
 
 export const MEDIA_SOURCES_CHANGED = 'tn-media-sources-changed';
 /** Hold this long on a post for its preview. */
@@ -637,7 +659,11 @@ export function renderGalleries(list: HTMLElement): void {
   ];
   const shortcuts = tiles.length ? `<div class="discover-grid is-${tiles.length}">${tiles.join('')}</div>` : '';
   const add = `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-add data-testid="gallery-add"><span class="tn-m-srcicon" aria-hidden="true">${icon('plus', 20)}</span><span class="src-text"><span class="src-name ellipsis">${sources.length ? 'Add Gallery Source' : 'Add a Gallery Source'}</span><span class="src-sub ellipsis">A photo &amp; video source file from Files</span></span></button></div>`;
-  if (!sourcesFailed) block.innerHTML = `${shortcuts}<h3 class="list-header">Sources</h3>${rows}${add}`;
+  const savedRow = sources.length
+    ? `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-saved data-testid="gallery-saved"><span class="tn-m-srcicon" aria-hidden="true">${icon('bookmark.fill', 20)}</span><span class="src-text"><span class="src-name ellipsis">Saved</span><span class="src-sub ellipsis" data-saved-count>Your bookmarks from every source</span></span></button></div>`
+    : '';
+  if (!sourcesFailed) block.innerHTML = `${shortcuts}${savedRow}<h3 class="list-header">Sources</h3>${rows}${add}`;
+  if (savedRow) countSaved(block);
   fadeIn(block);
   if (!block.dataset.wired) {
     block.dataset.wired = '1';
@@ -657,6 +683,10 @@ export function renderGalleries(list: HTMLElement): void {
       }
       if (t.closest('[data-media-genres]')) {
         if (tapOk()) openGenres();
+        return;
+      }
+      if (t.closest('[data-media-saved]')) {
+        if (tapOk()) openSaved();
         return;
       }
       if (t.closest('[data-media-watch]')) {
@@ -1578,6 +1608,35 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     post: { id: post.id, title: post.title, hasVideo: post.hasVideo, ...(post.cover ? { cover: post.cover } : {}), ...(post.date ? { date: post.date } : {}) },
   });
   let detail: PostDetail | null = null;
+  // Save to my Saved list (header, right): filled once saved.
+  let isSaved = false;
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.dataset.testid = 'post-save';
+  const drawSave = (): void => {
+    saveBtn.innerHTML = icon(isSaved ? 'bookmark.fill' : 'bookmark', 22);
+    saveBtn.setAttribute('aria-label', isSaved ? 'Remove from Saved' : 'Save');
+    saveBtn.setAttribute('aria-pressed', String(isSaved));
+  };
+  drawSave();
+  p.right.append(saveBtn);
+  saveBtn.addEventListener('click', () => {
+    const on = !isSaved;
+    isSaved = on; // optimistic
+    drawSave();
+    haptic();
+    const keep: MediaPost = { ...post, ...(detail?.durationSec !== undefined ? { durationSec: detail.durationSec } : {}), ...(post.cover || !detail?.cover ? {} : { cover: detail.cover }) };
+    void callCore('media.save', { sourceId: source.id, post: keep, on })
+      .then(() => {
+        toast(on ? 'Saved' : 'Removed from Saved');
+        for (const w of savedWatchers) w();
+      })
+      .catch((err: unknown) => {
+        isSaved = !on;
+        drawSave();
+        toast(errText(err), true);
+      });
+  });
   let video: HTMLVideoElement | null = null;
   /** Which of the post's videos `video` is: only the first one's position is the post's resume point. */
   let videoIndex = -1;
@@ -1896,6 +1955,8 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       const d = await callCore<PostDetail>('media.post', { sourceId: source.id, postId: post.id });
       if (closed) return;
       detail = d;
+      isSaved = d.saved === true;
+      drawSave();
       if (!d.videos.length) p.body.querySelector('[data-player]')?.remove();
       draw(d);
       if (d.videos.length) void playVideo(0, opts.autoplay === true, opts.startAt);
@@ -2367,6 +2428,59 @@ function seekTaps(onSingle: (target: Element) => void, videoOf: (target: Element
 /** A feed slide: a post, or one video of a post with several (videoIndex). */
 /** A feed slide; `src` is set when one feed mixes sources (ERO → Watch). */
 type FeedPost = MediaPost & { videoIndex?: number; src?: MediaSourceInfo };
+
+/** ERO → Saved: my saved posts from every source, newest first (All / Videos / Photos; a video opens the swipe feed). */
+export function openSaved(): Panel {
+  ensureStyle();
+  const p = mediaPanel('Saved', 'media-saved');
+  let kind: 'all' | 'video' | 'photo' = 'all';
+  let shown: { source: MediaSourceInfo; post: MediaPost }[] = [];
+  p.body.innerHTML = `<div class="tn-m-chips" style="margin-top:10px">${(['all', 'video', 'photo'] as const)
+    .map((k) => `<button type="button" class="tn-m-chip${k === kind ? ' on' : ''}" data-skind="${k}">${k === 'all' ? 'All' : k === 'video' ? 'Videos' : 'Photos'}</button>`)
+    .join('')}</div><div data-saved><div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(6)}</div></div>`;
+  const host = p.body.querySelector('[data-saved]') as HTMLElement;
+  const draw = async (): Promise<void> => {
+    try {
+      const list = await callCore<SavedEntry[]>('media.saved');
+      const byId = new Map((sources ?? []).map((s) => [s.id, s]));
+      shown = list
+        .filter((x) => byId.has(x.sourceId) && (kind === 'all' || (kind === 'video') === x.post.hasVideo))
+        .map((x) => ({ source: byId.get(x.sourceId) as MediaSourceInfo, post: x.post }));
+      host.innerHTML = shown.length
+        ? `<div class="tn-m-grid">${shown.map(({ source, post }, i) => postTile(post, undefined, relayOf(source)).replace('data-post=', `data-sidx="${i}" data-x=`)).join('')}</div>`
+        : emptyHtml(kind === 'all' ? 'Nothing Saved Yet' : 'Nothing Here', 'Tap the bookmark on a post to keep it here. Saved posts stay inside this app only.');
+      fadeIn(host);
+    } catch (err) {
+      host.innerHTML = errBox(err, '', true);
+      host.querySelector('[data-retry]')?.addEventListener('click', () => void draw());
+    }
+  };
+  const watcher = (): void => void draw();
+  savedWatchers.add(watcher);
+  p.onClose(() => savedWatchers.delete(watcher));
+  p.body.addEventListener('click', (ev) => {
+    const t = ev.target as Element;
+    const chip = t.closest<HTMLElement>('[data-skind]');
+    if (chip) {
+      kind = chip.dataset.skind as typeof kind;
+      for (const c of p.body.querySelectorAll<HTMLElement>('[data-skind]')) c.classList.toggle('on', c === chip);
+      void draw();
+      return;
+    }
+    const tile = t.closest<HTMLElement>('[data-sidx]');
+    const hit = tile ? shown[Number(tile.dataset.sidx)] : undefined;
+    if (!hit || !tapOk()) return;
+    if (!hit.post.hasVideo) {
+      openPost(hit.source, hit.post);
+      return;
+    }
+    const vids: FeedPost[] = shown.filter((x) => x.post.hasVideo).map((x) => ({ ...x.post, src: x.source }));
+    const index = Math.max(0, vids.findIndex((x) => x.id === hit.post.id && x.src === hit.source));
+    openFeed(hit.source, 'Saved', () => Promise.resolve({ items: [], hasNext: false }), { posts: vids, index, nextPage: 2, hasNext: false });
+  });
+  void draw();
+  return p;
+}
 
 /** ERO → Watch: the newest videos of every source, one swipe feed (sources interleaved, a failing source skipped). */
 function openWatchAll(sources: MediaSourceInfo[]): Panel | null {

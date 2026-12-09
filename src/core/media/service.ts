@@ -138,7 +138,17 @@ export interface MediaState {
   schemaVersion: 1;
   follows: FollowEntry[];
   history: HistoryEntry[];
+  /** My Saved list (newest first), across every source; on this device only, like follows and history. */
+  saved?: SavedEntry[];
 }
+
+export interface SavedEntry {
+  sourceId: string;
+  post: Pick<MediaPost, 'id' | 'title' | 'cover' | 'hasVideo' | 'durationSec' | 'height' | 'photoCount'>;
+  at: number;
+}
+
+export const MAX_SAVED = 5000;
 
 export const MAX_HISTORY = 300;
 const INDEX = 'media/sources/index.json';
@@ -984,7 +994,7 @@ export class MediaService {
     return { cover: res.items.find((x) => x.cover)?.cover ?? null };
   }
 
-  async post(sourceId: string, postId: string, peek = false): Promise<MediaPostDetail & { position?: number; duration?: number; following: string[] }> {
+  async post(sourceId: string, postId: string, peek = false): Promise<MediaPostDetail & { position?: number; duration?: number; following: string[]; saved: boolean }> {
     const raw = cleanDetail(await (await this.adapter(sourceId)).post(postId));
     // Genre tags the app never shows (the bundled genre map) are left off the post too.
     const detail = { ...raw, groups: raw.groups.filter((g) => g.kind !== 'genre' || this.categoryOf([g.name]) !== -1) };
@@ -999,7 +1009,33 @@ export class MediaService {
       await this.saveState();
     }
     const following = s.follows.filter((f) => f.sourceId === sourceId).map((f) => `${f.group.kind}|${f.group.id}`);
-    return { ...detail, ...(h?.position !== undefined ? { position: h.position } : {}), ...(h?.duration !== undefined ? { duration: h.duration } : {}), following };
+    const saved = (s.saved ?? []).some((x) => x.sourceId === sourceId && x.post.id === postId);
+    return { ...detail, ...(h?.position !== undefined ? { position: h.position } : {}), ...(h?.duration !== undefined ? { duration: h.duration } : {}), following, saved };
+  }
+
+  /** My Saved list, newest first (sources since removed are left out, their entries kept). */
+  async saved(): Promise<SavedEntry[]> {
+    const s = await this.loadState();
+    const live = new Set((await this.index()).map((e) => e.id));
+    return (s.saved ?? []).filter((x) => live.has(x.sourceId));
+  }
+
+  /** Save or unsave a post (the tile's fields are kept so the Saved grid draws without asking the site). */
+  async save(sourceId: string, post: unknown, on: unknown): Promise<{ saved: boolean }> {
+    const p = cleanPost(post);
+    if (!p) throw invalid('post is required');
+    const s = await this.loadState();
+    const rest = (s.saved ?? []).filter((x) => !(x.sourceId === sourceId && x.post.id === p.id));
+    if (on === true) {
+      const keep: SavedEntry['post'] = { id: p.id, title: p.title, hasVideo: p.hasVideo };
+      if (p.cover) keep.cover = p.cover;
+      if (p.durationSec !== undefined) keep.durationSec = p.durationSec;
+      if (p.height !== undefined) keep.height = p.height;
+      if (p.photoCount !== undefined) keep.photoCount = p.photoCount;
+      s.saved = [{ sourceId, post: keep, at: this.d.now() }, ...rest].slice(0, MAX_SAVED);
+    } else s.saved = rest;
+    await this.saveState();
+    return { saved: on === true };
   }
 
   async video(sourceId: string, ref: string): Promise<MediaStream> {
@@ -1105,6 +1141,7 @@ export class MediaService {
       schemaVersion: 1,
       follows: Array.isArray(s.follows) ? s.follows : [],
       history: Array.isArray(s.history) ? s.history : [],
+      saved: Array.isArray(s.saved) ? s.saved : [],
     };
     return this.state;
   }

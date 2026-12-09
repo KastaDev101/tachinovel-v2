@@ -430,6 +430,20 @@ describe('Galleries inside the personal core', () => {
     expect((await core.callRaw('media.image', { sourceId: 'test-media', url: 'https://doubleclick.net/a.jpg' })).error?.code).toBe('INVALID_ARGS');
   });
 
+  it('keeps my Saved list on the device: save, unsave, newest first, flag on the post', async () => {
+    await core.call('media.save', { sourceId: 'test-media', post: { id: '7', title: 'Seven', hasVideo: true, durationSec: 90 }, on: true });
+    await core.call('media.save', { sourceId: 'test-media', post: { id: '8', title: 'Eight', hasVideo: false }, on: true });
+    let list = await core.call<{ post: { id: string; durationSec?: number } }[]>('media.saved');
+    expect(list.map((x) => x.post.id)).toEqual(['8', '7']);
+    expect(list[1]?.post.durationSec).toBe(90);
+    expect((await core.call<{ saved: boolean }>('media.post', { sourceId: 'test-media', postId: '7', peek: true })).saved).toBe(true);
+    await core.call('media.save', { sourceId: 'test-media', post: { id: '7', title: 'Seven', hasVideo: true }, on: false });
+    list = await core.call<{ post: { id: string } }[]>('media.saved');
+    expect(list.map((x) => x.post.id)).toEqual(['8']);
+    expect((await core.callRaw('media.save', { sourceId: 'test-media', post: { title: 'no id' }, on: true })).error?.code).toBe('INVALID_ARGS');
+    await core.call('media.save', { sourceId: 'test-media', post: { id: '8', title: 'Eight', hasVideo: false }, on: false });
+  });
+
   it('remembers history, video position and follows; a peek leaves no history', async () => {
     await core.call('media.post', { sourceId: 'test-media', postId: '8', peek: true });
     await core.call('media.progress', { sourceId: 'test-media', postId: '7', position: 61.4, duration: 300 });
