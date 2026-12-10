@@ -718,7 +718,8 @@ let openLockUntil = 0;
 function tapOk(): boolean {
   const now = Date.now();
   if (now < openLockUntil) return false;
-  openLockUntil = now + 500;
+  // About one push animation: a double tap (< 300 ms) is caught, a real next tap on the new screen is not.
+  openLockUntil = now + 350;
   return true;
 }
 

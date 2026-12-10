@@ -677,9 +677,15 @@ export class Worker {
       await this.page.locator('.tn-car [data-act="close"]').tap({ timeout: 2000 }).catch(() => undefined);
       return 'close the car player';
     }
+    // Galleries' full-screen photo viewer and swipe feed: their own X (the panel underneath keeps a hidden Back).
+    const x = this.page.locator('.tn-m-viewer [data-close], .tn-v.is-open [data-fclose]').last();
+    if ((await x.count()) > 0 && (await x.isVisible().catch(() => false))) {
+      await x.tap({ timeout: 2000 }).catch(() => undefined);
+      return 'panel Back';
+    }
     // v2's Voices panels and Voice Lab: their own Back/Close button.
     const panel = this.page.locator('.tn-v.is-open > .hd [data-act="close"], .tn-lab > .hd [data-act="close"]').last();
-    if ((await panel.count()) > 0) {
+    if ((await panel.count()) > 0 && (await panel.isVisible().catch(() => false))) {
       await panel.tap({ timeout: 2000 }).catch(() => undefined);
       return 'panel Back';
     }
