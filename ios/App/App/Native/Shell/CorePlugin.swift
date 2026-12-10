@@ -172,8 +172,10 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Browse › Galleries: saves photos/videos inside the app only (GalleryDownloads.swift), one after another, into
     /// Library/Application Support/GalleryDownloads/<id>/ (emptied first). Emits "galleryDownloadProgress"
-    /// { id, done, total, fraction } at most ~4 times a second; resolves { dir, files: [{ name, path, bytes }] }.
-    /// Any failure deletes the folder and rejects; a second call for a running id rejects BUSY.
+    /// { id, done, total, fraction } at most ~4 times a second; resolves { dir, files: [{ name, path, bytes }],
+    /// skipped: [{ name, code, message }] }. `hls: true`: an .m3u8 stream saved as one MP4 (GalleryHLS.swift); a
+    /// protected, live or unreadable stream is skipped (listed in `skipped`) and the other files still download.
+    /// Any other failure deletes the folder and rejects; a second call for a running id rejects BUSY.
     @objc func downloadFiles(_ call: CAPPluginCall) {
         guard let id = GalleryDownloadStore.cleanId(call.getString("id")) else {
             call.reject("A download id is required", "INVALID_ARGS")
@@ -199,8 +201,9 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
             for (key, value) in entry["headers"] as? [String: Any] ?? [:] {
                 if let text = value as? String { headers[key] = text }
             }
-            let retag = entry["retag"] as? Bool ?? false
-            specs.append(GalleryDownloadSpec(url: url, headers: GalleryVideo.safeHeaders(headers), name: name, retag: retag))
+            let hls = entry["hls"] as? Bool ?? false
+            let retag = !hls && (entry["retag"] as? Bool ?? false)
+            specs.append(GalleryDownloadSpec(url: url, headers: GalleryVideo.safeHeaders(headers), name: name, retag: retag, hls: hls))
         }
         let events = PluginEvents(self)
         GalleryDownloader.shared.start(id: id, specs: specs, progress: { done, total, fraction in
@@ -211,7 +214,10 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 let files = saved.files.map { file -> [String: Any] in
                     ["name": file.name, "path": file.path, "bytes": Int(file.bytes)]
                 }
-                call.resolve(["dir": saved.dir, "files": files])
+                let skipped = saved.skipped.map { skip -> [String: Any] in
+                    ["name": skip.name, "code": skip.code, "message": skip.message]
+                }
+                call.resolve(["dir": saved.dir, "files": files, "skipped": skipped])
             case .failure(let problem):
                 call.reject(problem.message, problem.code)
             }

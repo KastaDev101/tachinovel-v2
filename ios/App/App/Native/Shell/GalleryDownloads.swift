@@ -3,7 +3,9 @@
 //  Library/Application Support/GalleryDownloads/<id>/ (not Documents, so the Files app never lists them; Photos
 //  is never touched; Spotlight doesn't index app containers), excluded from iCloud/device backup, file protection
 //  "complete until first unlock". JS side: TachiNative.downloadFiles / cancelDownload / deleteDownload /
-//  downloadsUsage / downloadsDir and the "galleryDownloadProgress" event (src/ui/native/prelude.ts).
+//  downloadsUsage / downloadsDir and the "galleryDownloadProgress" event (src/ui/native/prelude.ts). A spec with
+//  `hls` is an .m3u8 stream saved as one MP4 by GalleryHLSTask (GalleryHLS.swift); a protected or unreadable stream
+//  is skipped (reported in the result) instead of failing the whole download.
 //
 
 import Foundation
@@ -15,6 +17,8 @@ struct GalleryDownloadSpec: Sendable {
     let name: String
     /// An HEVC MP4 tagged 'hev1': renamed to 'hvc1' inside 'moov' once saved (GalleryRetag.swift).
     let retag: Bool
+    /// An HLS playlist: its pieces are fetched and saved as one MP4 named `name` (GalleryHLS.swift).
+    let hls: Bool
 }
 
 struct GalleryDownloadedFile: Sendable {
@@ -23,9 +27,17 @@ struct GalleryDownloadedFile: Sendable {
     let bytes: Int64
 }
 
+/// A file left out on purpose (a protected, live or unreadable stream); the rest of the download went on.
+struct GalleryDownloadSkip: Sendable {
+    let name: String
+    let code: String
+    let message: String
+}
+
 struct GalleryDownloadResult: Sendable {
     let dir: String
     let files: [GalleryDownloadedFile]
+    let skipped: [GalleryDownloadSkip]
 }
 
 struct GalleryDownloadFailure: Error, Sendable {
@@ -169,7 +181,9 @@ private final class GalleryDownloadJob {
     let completion: GalleryDownloader.Completion
     var index = 0
     var done: [GalleryDownloadedFile] = []
+    var skipped: [GalleryDownloadSkip] = []
     var task: URLSessionDownloadTask?
+    var hls: GalleryHLSTask?
     var failure: GalleryDownloadFailure?
     var lastEmit: TimeInterval = 0
 
@@ -193,6 +207,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
 
     private let queue = DispatchQueue(label: "app.tachinovel.gallery-downloads", qos: .utility)
     private var session: URLSession?
+    /// HLS playlists and pieces (completion handlers, delivered on `queue` like the delegate calls).
+    private var hlsSession: URLSession?
     private var jobs: [String: GalleryDownloadJob] = [:] // by id
     private var byTask: [Int: GalleryDownloadJob] = [:] // by URLSession task identifier
 
@@ -209,6 +225,9 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         cfg.timeoutIntervalForRequest = 60
         cfg.waitsForConnectivity = false
         session = URLSession(configuration: cfg, delegate: self, delegateQueue: ops)
+        let hlsCfg = cfg.copy() as? URLSessionConfiguration ?? cfg
+        hlsCfg.timeoutIntervalForResource = 600 // one piece or playlist
+        hlsSession = URLSession(configuration: hlsCfg, delegate: nil, delegateQueue: ops)
     }
 
     /// Starts a download into GalleryDownloads/<id>/ (the folder is emptied first). One per id: a second call
@@ -245,6 +264,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
                     task.cancel()
                 }
                 job.task = nil
+                job.hls?.cancel()
+                job.hls = nil
                 job.completion(.failure(GalleryDownloadFailure(message: "Download cancelled", code: "CANCELLED")))
             }
             GalleryDownloadStore.removeFolder(for: id)
@@ -259,7 +280,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         if job.index >= job.specs.count {
             jobs.removeValue(forKey: job.id)
             job.progress(job.specs.count, job.specs.count, 1)
-            job.completion(.success(GalleryDownloadResult(dir: job.dir.path, files: job.done)))
+            job.completion(.success(GalleryDownloadResult(dir: job.dir.path, files: job.done, skipped: job.skipped)))
             return
         }
         guard let session else {
@@ -267,6 +288,10 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
             return
         }
         let spec = job.specs[job.index]
+        if spec.hls {
+            startHLS(job, spec: spec)
+            return
+        }
         var request = URLRequest(url: spec.url, timeoutInterval: 60)
         for (key, value) in spec.headers { request.setValue(value, forHTTPHeaderField: key) }
         let task = session.downloadTask(with: request)
@@ -284,18 +309,50 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
             task.cancel()
         }
         job.task = nil
+        job.hls?.cancel()
+        job.hls = nil
         try? FileManager.default.removeItem(at: job.dir)
         job.completion(.failure(failure))
     }
 
-    /// "galleryDownloadProgress": at most 4 times a second unless forced (start, each file done).
+    /// An HLS file: saved as one MP4, or skipped when GalleryHLSTask refuses it (protected, live, unreadable, too big).
+    private func startHLS(_ job: GalleryDownloadJob, spec: GalleryDownloadSpec) {
+        guard let hlsSession else {
+            fail(job, GalleryDownloadFailure(message: "Downloads are unavailable", code: "UNAVAILABLE"))
+            return
+        }
+        let hls = GalleryHLSTask(spec: spec, dir: job.dir, session: hlsSession, queue: queue)
+        job.hls = hls
+        job.failure = nil
+        hls.start(progress: { [weak self] fraction in
+            guard let self, self.jobs[job.id] === job, job.hls === hls else { return }
+            self.emit(job, fileFraction: fraction, force: false)
+        }, completion: { [weak self] result in
+            guard let self, self.jobs[job.id] === job, job.hls === hls else { return }
+            job.hls = nil
+            switch result {
+            case .success(let file):
+                job.done.append(file)
+            case .failure(let failure):
+                guard GalleryHLSTask.skippable.contains(failure.code) else { return self.fail(job, failure) }
+                job.skipped.append(GalleryDownloadSkip(name: spec.name, code: failure.code, message: failure.message))
+            }
+            job.index += 1
+            self.emit(job, fileFraction: 0, force: true)
+            self.next(job)
+        })
+    }
+
+    /// "galleryDownloadProgress": at most 4 times a second unless forced (start, each file done). `done` counts the
+    /// files finished so far, saved or skipped.
     private func emit(_ job: GalleryDownloadJob, fileFraction: Double, force: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
         if !force, now - job.lastEmit < 0.25 { return }
         job.lastEmit = now
         let total = job.specs.count
-        let overall = total == 0 ? 1 : (Double(job.done.count) + fileFraction) / Double(total)
-        job.progress(job.done.count, total, min(1, max(0, overall)))
+        let finished = min(job.index, total)
+        let overall = total == 0 ? 1 : (Double(finished) + fileFraction) / Double(total)
+        job.progress(finished, total, min(1, max(0, overall)))
     }
 
     private func activeJob(_ task: URLSessionTask) -> GalleryDownloadJob? {
@@ -356,7 +413,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
             fail(job, GalleryDownloadFailure(message: "\(name): download failed (\(error.localizedDescription))", code: "NETWORK"))
             return
         }
-        guard job.done.count == job.index + 1 else {
+        guard job.done.last?.name == name else {
             fail(job, GalleryDownloadFailure(message: "\(name): the download produced no file", code: "NETWORK"))
             return
         }

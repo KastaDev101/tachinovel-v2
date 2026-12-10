@@ -72,6 +72,9 @@
 		DC2E4BE2375A50F7171E1BD4 /* GalleryDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 007AAA2F5231D3E443F37DB1 /* GalleryDownloads.swift */; };
 		D24D8267EE4489EE0F8D60EC /* GalleryRetag.swift in Sources */ = {isa = PBXBuildFile; fileRef = F864D9545C0175C586AC7C73 /* GalleryRetag.swift */; };
 		76E027793B5FA6DDF08094D9 /* GalleryVideoProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ADF05097D5210D1991AAD8A /* GalleryVideoProxy.swift */; };
+		92E94E3E64A6749DB72C3452 /* GalleryHLS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FBB92DE14B01039109DD116 /* GalleryHLS.swift */; };
+		9441125A4A7100093E9A2940 /* GalleryMP4Mux.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1067B960033F7ECD39B76B6B /* GalleryMP4Mux.swift */; };
+		2CD6BF0DEE9C6CD1744FF48F /* GalleryTSDemux.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3DFAE3F3E4C944F1FD7FFFD /* GalleryTSDemux.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -151,6 +154,9 @@
 		007AAA2F5231D3E443F37DB1 /* GalleryDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryDownloads.swift"; sourceTree = "<group>"; };
 		F864D9545C0175C586AC7C73 /* GalleryRetag.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryRetag.swift"; sourceTree = "<group>"; };
 		7ADF05097D5210D1991AAD8A /* GalleryVideoProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryVideoProxy.swift"; sourceTree = "<group>"; };
+		4FBB92DE14B01039109DD116 /* GalleryHLS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryHLS.swift"; sourceTree = "<group>"; };
+		1067B960033F7ECD39B76B6B /* GalleryMP4Mux.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryMP4Mux.swift"; sourceTree = "<group>"; };
+		B3DFAE3F3E4C944F1FD7FFFD /* GalleryTSDemux.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryTSDemux.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -267,6 +273,9 @@
 				007AAA2F5231D3E443F37DB1 /* GalleryDownloads.swift */,
 				F864D9545C0175C586AC7C73 /* GalleryRetag.swift */,
 				7ADF05097D5210D1991AAD8A /* GalleryVideoProxy.swift */,
+				4FBB92DE14B01039109DD116 /* GalleryHLS.swift */,
+				1067B960033F7ECD39B76B6B /* GalleryMP4Mux.swift */,
+				B3DFAE3F3E4C944F1FD7FFFD /* GalleryTSDemux.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -449,6 +458,9 @@
 				DC2E4BE2375A50F7171E1BD4 /* GalleryDownloads.swift in Sources */,
 				D24D8267EE4489EE0F8D60EC /* GalleryRetag.swift in Sources */,
 				76E027793B5FA6DDF08094D9 /* GalleryVideoProxy.swift in Sources */,
+				92E94E3E64A6749DB72C3452 /* GalleryHLS.swift in Sources */,
+				9441125A4A7100093E9A2940 /* GalleryMP4Mux.swift in Sources */,
+				2CD6BF0DEE9C6CD1744FF48F /* GalleryTSDemux.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

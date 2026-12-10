@@ -33,13 +33,15 @@ interface TachiNativePlugin {
    * Photos, Files, Spotlight or backups), one after another (GalleryDownloads.swift). id is reduced to [A-Za-z0-9_-]
    * (max 100); its folder is emptied first. name: a plain, unique file name (no slashes, no "..", max 120). https
    * only; headers: Referer / Origin / User-Agent only. retag: an HEVC MP4 tagged 'hev1' is fixed in place once saved.
-   * Max 2 GB per file. Any failure deletes the folder and rejects (code BUSY for a running id, CANCELLED, HTTP_<n>,
-   * HTML, TOO_LARGE, EMPTY, NETWORK, SAVE_FAILED, INVALID_ARGS).
+   * hls: url is an .m3u8 stream, saved as one ordinary MP4 named `name` (GalleryHLS.swift; max 5000 pieces / 4 GB). A
+   * stream it refuses (PROTECTED: encrypted/DRM, LIVE, UNSUPPORTED format, TOO_LARGE) is left out and listed in
+   * `skipped`; the other files still download. Max 2 GB per plain file. Any other failure deletes the folder and
+   * rejects (code BUSY for a running id, CANCELLED, HTTP_<n>, HTML, TOO_LARGE, EMPTY, NETWORK, SAVE_FAILED, INVALID_ARGS).
    */
   downloadFiles(opts: {
     id: string;
-    files: { url: string; headers: Record<string, string>; name: string; retag?: boolean }[];
-  }): Promise<{ dir: string; files: { name: string; path: string; bytes: number }[] }>;
+    files: { url: string; headers: Record<string, string>; name: string; retag?: boolean; hls?: boolean }[];
+  }): Promise<{ dir: string; files: { name: string; path: string; bytes: number }[]; skipped?: { name: string; code: string; message: string }[] }>;
   /** Stops a running download (its downloadFiles call rejects CANCELLED) and deletes its folder. */
   cancelDownload(opts: { id: string }): Promise<void>;
   /** Deletes a saved download's folder (a running download for that id is cancelled first). */

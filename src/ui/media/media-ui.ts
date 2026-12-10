@@ -135,19 +135,21 @@ function downloadIdOf(sourceId: string, postId: string): string {
 }
 
 /**
- * Downloads a post's videos (whole files; streams in pieces are skipped), photos and cover into the app's private
- * Downloads, and records it. Throws when there's nothing to download. Used by the post page and Saved › Download All.
+ * Downloads a post's videos (whole files, and streams in pieces saved natively as one MP4), photos and cover into the
+ * app's private Downloads, and records it. A stream the app refuses (protected/DRM, live, unreadable) is left out and
+ * counted in `skipped` (`reason`: the first one's message). Throws when nothing but the cover could be saved. Used by
+ * the post page, tiles and Saved › Download All.
  */
-async function downloadPost(source: MediaSourceInfo, post: MediaPost, d: MediaPostDetail, dlId: string, onFraction: (f: number) => void): Promise<{ skipped: number }> {
+async function downloadPost(source: MediaSourceInfo, post: MediaPost, d: MediaPostDetail, dlId: string, onFraction: (f: number) => void): Promise<{ skipped: number; reason?: string }> {
   const headers: Record<string, string> = source.imageHeaders ?? {};
-  const files: { url: string; headers: Record<string, string>; name: string; kind: 'photo' | 'video'; retag?: boolean }[] = [];
-  let skipped = 0;
+  const files: { url: string; headers: Record<string, string>; name: string; kind: 'photo' | 'video'; retag?: boolean; hls?: boolean }[] = [];
   for (let i = 0; i < d.videos.length; i++) {
     const v = d.videos[i];
     if (!v) continue;
     const s = await callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref });
     if (s.type === 'hls') {
-      skipped++; // a stream in pieces: the native downloader takes whole files only
+      // A stream in pieces: the native side fetches every piece and saves one MP4 (GalleryHLS.swift).
+      files.push({ url: s.url, headers: s.headers ?? {}, name: `v${String(i + 1).padStart(2, '0')}.mp4`, kind: 'video', hls: true });
       continue;
     }
     files.push({ url: s.url, headers: s.headers ?? {}, name: `v${String(i + 1).padStart(2, '0')}.${fileExt(s.url, 'mp4')}`, kind: 'video', ...(s.retag ? { retag: true } : {}) });
@@ -156,22 +158,35 @@ async function downloadPost(source: MediaSourceInfo, post: MediaPost, d: MediaPo
   // The cover too (named cover.*), so the Downloads tile has a picture offline even for a video-only post.
   const coverUrl = post.cover ?? d.cover;
   if (files.length && coverUrl && /^https:/i.test(coverUrl)) files.push({ url: coverUrl, headers, name: `cover.${fileExt(coverUrl, 'jpg')}`, kind: 'photo' });
-  if (!files.length) throw new Error(skipped ? 'This video streams in pieces and can’t be downloaded yet.' : 'Nothing to download in this post.');
+  if (!files.length) throw new Error('Nothing to download in this post.');
   const sub = TachiNative.addListener('galleryDownloadProgress', (e) => {
     if (e.id === dlId) onFraction(e.fraction);
   }).catch(() => null);
-  let res: { files: { name: string; bytes: number }[] };
+  let res: { files: { name: string; bytes: number }[]; skipped?: { name: string; message: string }[] };
   try {
-    res = await TachiNative.downloadFiles({ id: dlId, files: files.map(({ url, headers: h, name, retag }) => ({ url, headers: h, name, ...(retag ? { retag } : {}) })) });
+    res = await TachiNative.downloadFiles({ id: dlId, files: files.map(({ url, headers: h, name, retag, hls }) => ({ url, headers: h, name, ...(retag ? { retag } : {}), ...(hls ? { hls } : {}) })) });
   } finally {
     void sub.then((h) => h?.remove());
+  }
+  const skipped = res.skipped ?? [];
+  // Every video and photo was left out (at most the cover saved): keep nothing and say why.
+  if (skipped.length && !res.files.some((f) => !f.name.startsWith('cover.'))) {
+    await TachiNative.deleteDownload({ id: dlId }).catch(() => undefined);
+    throw new Error(skipped[0]?.message ?? 'This video can’t be downloaded.');
   }
   const kinds = new Map(files.map((f) => [f.name, f.kind]));
   // The length for the Downloads tile: the post page's, else the one read from the video (remembered by the core).
   const len = d.durationSec ?? post.durationSec ?? (d.videos.length ? (await callCore<Record<string, number>>('media.lengths', { sourceId: source.id, ids: [post.id] }).catch((): Record<string, number> => ({})))[post.id] : undefined);
   const keep: MediaPost = { ...post, ...(len !== undefined ? { durationSec: len } : {}), ...(post.cover || !d.cover ? {} : { cover: d.cover }), ...(d.photos.length ? { photoCount: d.photos.length } : {}) };
   await callCore('media.downloadAdd', { sourceId: source.id, post: keep, id: dlId, files: res.files.map((f) => ({ name: f.name, bytes: f.bytes, kind: kinds.get(f.name) ?? 'photo' })) });
-  return { skipped };
+  const reason = skipped[0]?.message;
+  return { skipped: skipped.length, ...(reason ? { reason } : {}) };
+}
+
+/** The toast after a download: how many videos were left out, and why (the first one's reason). */
+function downloadedToast(r: { skipped: number; reason?: string }): string {
+  if (!r.skipped) return 'Downloaded';
+  return `Downloaded · ${r.skipped} video${r.skipped === 1 ? '' : 's'} skipped${r.reason ? ` (${r.reason.replace(/\.$/, '')})` : ''}`;
 }
 
 /** A post with both videos and photos (the Both list): opens its page instead of playing. */
@@ -271,6 +286,7 @@ const CSS = `
 .tn-m-tdl:active{transform:scale(.85)}
 .tn-m-tdl.run i{position:absolute;width:22px;height:22px;border-radius:50%;background:conic-gradient(var(--tint) var(--p,0%),rgba(255,255,255,.3) 0);-webkit-mask:radial-gradient(circle,transparent 8px,#000 8.5px);mask:radial-gradient(circle,transparent 8px,#000 8.5px)}
 .tn-m-tile:has(.tn-m-tdl) .tn-m-cap{padding-left:36px}
+.tn-m-chipsep{flex:none;width:1px;align-self:stretch;margin:6px 2px;background:var(--separator,rgba(128,128,128,.4))}
 .tn-m-dlall{display:flex;align-items:center;gap:10px;margin-top:10px}
 .tn-v .tn-m-dlall .btn{flex:none;width:auto;margin:0;min-height:36px;padding:0 16px;display:flex;align-items:center;gap:6px}
 .tn-m-dlall span{flex:1;min-width:0;font-size:var(--fs-footnote,13px);color:var(--label-2)}
@@ -530,13 +546,13 @@ function tileDownload(key: string): void {
   void (async () => {
     try {
       const d = await callCore<MediaPostDetail>('media.post', { sourceId: source.id, postId: post.id, peek: true });
-      const { skipped } = await downloadPost(source, post, d, id, (f) => {
+      const done = await downloadPost(source, post, d, id, (f) => {
         if (!tileRuns.has(id)) return;
         tileRuns.set(id, f);
         drawTileDls(key);
       });
       downloadedTiles.add(id);
-      toast(skipped ? `Downloaded (${skipped} streamed video${skipped === 1 ? '' : 's'} skipped)` : 'Downloaded');
+      toast(downloadedToast(done));
       tileRuns.delete(id);
       for (const w of downloadWatchers) w();
     } catch (err) {
@@ -943,7 +959,8 @@ function fadeIn(root: HTMLElement): void {
 
 function img(url: string | undefined, alt = '', relay?: string): string {
   if (!url) return '';
-  if (relay) return `<img data-relay="${esc(url)}" data-sid="${esc(relay)}" alt="${esc(alt)}" decoding="async" data-fade>`;
+  // Only site images go through the relay; a downloaded (local) picture loads directly.
+  if (relay && /^https:/i.test(url)) return `<img data-relay="${esc(url)}" data-sid="${esc(relay)}" alt="${esc(alt)}" decoding="async" data-fade>`;
   return `<img src="${esc(url)}" alt="${esc(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fade>`;
 }
 
@@ -2198,13 +2215,13 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     dlState = 'running';
     drawDl();
     try {
-      const { skipped } = await downloadPost(source, post, d, dlId, (f) => {
+      const done = await downloadPost(source, post, d, dlId, (f) => {
         if (dlState === 'running') drawDl(f);
       });
       dlState = 'done';
       drawDl();
       for (const w of downloadWatchers) w();
-      toast(skipped ? `Downloaded (${skipped} streamed video${skipped === 1 ? '' : 's'} skipped)` : 'Downloaded');
+      toast(downloadedToast(done));
     } catch (err) {
       dlState = 'none';
       drawDl();
@@ -3198,7 +3215,7 @@ function seekTaps(onSingle: (target: Element, x: number, y: number) => void, vid
 
 /** A feed slide: a post, or one video of a post with several (videoIndex). */
 /** A feed slide; `src` is set when one feed mixes sources (ERO → Watch). */
-type FeedPost = MediaPost & { videoIndex?: number; src?: MediaSourceInfo };
+type FeedPost = MediaPost & { videoIndex?: number; src?: MediaSourceInfo; local?: string };
 
 /**
  * Hide a person/series (on this source) or a genre (everywhere): asks first, then their posts and pages are left
@@ -3390,7 +3407,37 @@ export function openDownloads(): Panel {
   p.body.addEventListener('click', (ev) => {
     const t = (ev.target as Element).closest<HTMLElement>('[data-didx]');
     const x = t ? list[Number(t.dataset.didx)] : undefined;
-    if (x && tapOk()) openLocalPost(x);
+    if (!x || !tapOk()) return;
+    const isVideoOnly = (d: DownloadEntry): boolean => d.files.some((f) => f.kind === 'video') && !d.files.some((f) => f.kind === 'photo' && !f.name.startsWith('cover.'));
+    if (!isVideoOnly(x)) {
+      openLocalPost(x);
+      return;
+    }
+    // Video downloads open as a swipe feed (like reels), from the phone: every downloaded video, one slide each.
+    void (async () => {
+      const byId = new Map((sources ?? []).map((s) => [s.id, s]));
+      const slides: FeedPost[] = [];
+      let index = 0;
+      for (const d of list.filter(isVideoOnly)) {
+        const src = byId.get(d.sourceId);
+        if (!src) continue;
+        const firstPhoto = d.files.find((f) => f.name.startsWith('cover.'));
+        const cover = firstPhoto ? (await localFile(d.id, firstPhoto.name).catch(() => null))?.src : undefined;
+        const vids = d.files.filter((f) => f.kind === 'video');
+        for (let k = 0; k < vids.length; k++) {
+          const f = vids[k] as DownloadEntry['files'][number];
+          const local = (await localFile(d.id, f.name)).src;
+          if (d === x && k === 0) index = slides.length;
+          slides.push({ ...d.post, ...(cover ? { cover } : {}), ...(vids.length > 1 ? { videoIndex: k, title: `${d.post.title} · Video ${k + 1}` } : {}), src, local });
+        }
+      }
+      const first = slides[index]?.src;
+      if (!first) {
+        openLocalPost(x);
+        return;
+      }
+      openFeed(first, 'Downloads', () => Promise.resolve({ items: [], hasNext: false }), { posts: slides, index, nextPage: 2, hasNext: false });
+    })().catch((err: unknown) => toast(errText(err), true));
   });
   p.body.innerHTML = `<div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div>`;
   void draw();
@@ -3459,7 +3506,7 @@ async function downloadAll(list: { source: MediaSourceInfo; post: MediaPost }[])
     toast('Everything here is downloaded');
     return;
   }
-  if (!(await confirmStep(`Download ${todo.length} Post${todo.length === 1 ? '' : 's'}?`, 'They are kept inside this app only (never in Photos or phone search). Videos that stream in pieces are skipped.', 'Download', false))) return;
+  if (!(await confirmStep(`Download ${todo.length} Post${todo.length === 1 ? '' : 's'}?`, 'They are kept inside this app only (never in Photos or phone search). Protected videos are skipped.', 'Download', false))) return;
   const run = { n: todo.length, i: 0, ok: 0, failed: 0, frac: 0, stop: false, id: '' };
   bulkDl = run;
   bulkChanged();
@@ -3492,10 +3539,18 @@ export function openSaved(): Panel {
   ensureStyle();
   const p = mediaPanel('Saved', 'media-saved');
   let kind: PostFilter = 'all';
+  // Sources whose posts can come from the user's account bookmarks (e.g. X): only those, or everything but them.
+  let acct: 'any' | 'only' | 'none' = 'any';
+  const acctSources = (sources ?? []).filter((x) => x.accountSave);
+  const acctName = acctSources.length === 1 ? (acctSources[0] as MediaSourceInfo).name : 'Account';
   let shown: { source: MediaSourceInfo; post: MediaPost }[] = [];
   p.body.innerHTML = `<div class="tn-m-chips" style="margin-top:10px">${(['all', 'video', 'photo', 'both'] as const)
     .map((k) => `<button type="button" class="tn-m-chip${k === kind ? ' on' : ''}" data-skind="${k}">${{ all: 'All', video: 'Videos', photo: 'Photos', both: 'Both' }[k]}</button>`)
-    .join('')}</div><div class="tn-m-dlall"><button type="button" class="btn alt" data-dlall></button><span data-dlall-note></span></div><div data-saved><div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(6)}</div></div>`;
+    .join('')}${
+    acctSources.length
+      ? `<span class="tn-m-chipsep" aria-hidden="true"></span><button type="button" class="tn-m-chip" data-sacct="only" aria-pressed="false">${esc(acctName)}</button><button type="button" class="tn-m-chip" data-sacct="none" aria-pressed="false">No ${esc(acctName)}</button>`
+      : ''
+  }</div><div class="tn-m-dlall"><button type="button" class="btn alt" data-dlall></button><span data-dlall-note></span></div><div data-saved><div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(6)}</div></div>`;
   const host = p.body.querySelector('[data-saved]') as HTMLElement;
   const dlBtn = p.body.querySelector('[data-dlall]') as HTMLButtonElement;
   const dlNote = p.body.querySelector('[data-dlall-note]') as HTMLElement;
@@ -3515,6 +3570,7 @@ export function openSaved(): Panel {
       const byId = new Map((sources ?? []).map((s) => [s.id, s]));
       shown = list
         .filter((x) => byId.has(x.sourceId) && (kind === 'all' || kindOf(x.post) === kind))
+        .filter((x) => acct === 'any' || (acct === 'only') === (byId.get(x.sourceId)?.accountSave === true))
         .map((x) => ({ source: byId.get(x.sourceId) as MediaSourceInfo, post: x.post }));
       host.innerHTML = shown.length
         ? `<div class="tn-m-grid">${shown.map(({ source, post }, i) => postTile(post, undefined, source).replace('data-post=', `data-sidx="${i}" data-x=`)).join('')}</div>`
@@ -3536,6 +3592,17 @@ export function openSaved(): Panel {
         bulkDl.stop = true;
         void TachiNative.cancelDownload({ id: bulkDl.id }).catch(() => undefined);
       } else void downloadAll(shown);
+      return;
+    }
+    const ac = t.closest<HTMLElement>('[data-sacct]');
+    if (ac) {
+      // Tap again to clear: back to every source.
+      acct = acct === ac.dataset.sacct ? 'any' : (ac.dataset.sacct as typeof acct);
+      for (const c of p.body.querySelectorAll<HTMLElement>('[data-sacct]')) {
+        c.classList.toggle('on', c.dataset.sacct === acct);
+        c.setAttribute('aria-pressed', String(c.dataset.sacct === acct));
+      }
+      void draw();
       return;
     }
     const chip = t.closest<HTMLElement>('[data-skind]');
@@ -3737,6 +3804,11 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   const streamOf = (i: number): Promise<MediaStream> => {
     let s = streams.get(i);
     const x = posts[i];
+    // A downloaded video: played from the phone (no site request).
+    if (!s && x?.local) {
+      s = Promise.resolve<MediaStream>({ url: x.local, type: 'mp4' });
+      streams.set(i, s);
+    }
     if (!s && x) {
       const sid = srcOf(x).id;
       s = callCore<MediaPostDetail>('media.post', { sourceId: sid, postId: x.id, peek: true }).then((d) => {
@@ -3835,7 +3907,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
         // Low-res video: sharpened on a canvas over it (the setting Sharpen Low-Res Videos; it turns itself off
         // when the phone can't keep up or the frames can't be read).
         const vv = v;
-        if (vv && sharpOn && vv.crossOrigin === 'anonymous' && !sharpeners.has(vv)) {
+        if (vv && sharpOn && (vv.crossOrigin === 'anonymous' || vv.currentSrc.startsWith(location.origin)) && !sharpeners.has(vv)) {
           const sh = sharpenVideo(vv, el);
           if (sh) sharpeners.set(vv, sh);
         }
