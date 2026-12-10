@@ -9,9 +9,10 @@ import path from 'node:path';
 import { cbc } from '@noble/ciphers/aes.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MEDIA_FORMAT } from '../src/core/media/contract.ts';
-import { adapterProblems, base64ToBytes, createMediaAdapter, createMediaContext, evaluateMediaModule, limiter, MediaAdapterError, utf8Decode, utf8Encode } from '../src/core/media/host.ts';
+import { adapterProblems, base64ToBytes, createMediaAdapter, createMediaContext, evaluateMediaModule, limiter, MediaAdapterError, type MediaHostDeps, utf8Decode, utf8Encode } from '../src/core/media/host.ts';
 import { isBlockedHost, mediaUrl } from '../src/core/media/blocklist.ts';
-import { applyFilters, byPopularity, cleanDetail, cleanPost, cleanStream, filterSupportOf, filtersOf, genreKey, longForm, mergedKey, postPasses, signInOf, streamHeaders, tidyGenreName } from '../src/core/media/service.ts';
+import { applyFilters, byPopularity, cleanDetail, cleanPost, cleanStream, filterSupportOf, filtersOf, genreKey, longForm, lookupBudgetOf, mergedKey, MediaService, postPasses, signInOf, streamHeaders, tidyGenreName } from '../src/core/media/service.ts';
+import type { FileStore } from '@v1/shared/contracts/platform.ts';
 import { activeCount, fitTo, formatDuration, qualityLabel, sectionsFor, summary } from '../src/ui/media/media-filters.ts';
 import { clock, peekStart, resumeAt } from '../src/ui/media/media-time.ts';
 import { buildAll } from '../tools/build.ts';
@@ -45,7 +46,7 @@ module.exports = {
       },
       async search(q, page) { const { data } = await ctx.http.json(api + '/posts?q=' + encodeURIComponent(q)); return { items: data.map(post), hasNext: false }; },
       async groups(kind, page, q) {
-        return { items: [{ kind, id: 'p1', name: 'Ann', count: 3 }, { kind, id: 'p2', name: 'Bea' }].filter((g) => !q || g.name.includes(q)), hasNext: false };
+        return { items: [{ kind, id: 'p2', name: 'Bea' }, { kind, id: 'p3', name: 'Cy', count: 1 }, { kind, id: 'p1', name: 'Ann', count: 3 }].filter((g) => !q || g.name.includes(q)), hasNext: false };
       },
       async groupPosts(group, page, filter) { const { data } = await ctx.http.json(api + '/posts?group=' + group.id + '&f=' + filter); return { items: data.map(post), hasNext: false }; },
       async post(id) {
@@ -255,9 +256,10 @@ describe('gallery filters', () => {
     expect(postPasses(p({ date: '2026-11-01' }), { within: 'week' }, now)).toBe(false);
     expect(postPasses(p({ hasVideo: false }), { type: 'video' }, now)).toBe(false);
     expect(postPasses(p({ hasVideo: true }), { type: 'photo' }, now)).toBe(false);
-    // Videos, Photos and Both don't overlap: a post with videos and photos is only under Both.
+    // Videos holds every post with a video, Both only those that also have photos, Photos those without a video
+    // (a site whose videos all come with photos must not show an empty Videos list).
     expect(postPasses(p({ hasVideo: true, photoCount: 12 }), { type: 'photo' }, now)).toBe(false);
-    expect(postPasses(p({ hasVideo: true, photoCount: 12 }), { type: 'video' }, now)).toBe(false);
+    expect(postPasses(p({ hasVideo: true, photoCount: 12 }), { type: 'video' }, now)).toBe(true);
     expect(postPasses(p({ hasVideo: true, photoCount: 12 }), { type: 'both' }, now)).toBe(true);
     expect(postPasses(p({ hasVideo: true }), { type: 'both' }, now)).toBe(false);
     expect(postPasses(p({ hasVideo: true }), { type: 'video' }, now)).toBe(true);
@@ -362,6 +364,11 @@ describe('Galleries inside the personal core', () => {
       router: (req): Route | undefined => {
         const u = new URL(req.url);
         if (u.host === 'media.test' && u.pathname === '/api/posts') {
+          const q = u.searchParams.get('q');
+          const looseTitles: Record<string, string[]> = { cos: ['Cos night', 'Co op', 'Coffee'], cosplay: ['Cosplay set', 'Cosmo'] };
+          if (q && looseTitles[q]) {
+            return { body: JSON.stringify(looseTitles[q].map((title, i) => ({ id: `${q}${i}`, title, cover: `https://media.test/c/${i + 1}.webp` }))), headers: { 'content-type': 'application/json' } };
+          }
           return { body: posts(3, u.searchParams.get('f') !== 'photo'), headers: { 'content-type': 'application/json', 'x-pages': '2', 'x-total': '6' } };
         }
         if (u.host === 'media.test' && u.pathname.startsWith('/api/post/')) {
@@ -411,15 +418,21 @@ describe('Galleries inside the personal core', () => {
     expect(photos.items.every((p) => !p.hasVideo)).toBe(true);
     const groups = await core.call<{ items: { name: string }[] }>('media.groups', { sourceId: 'test-media', kind: 'person', page: 1, query: 'Be' });
     expect(groups.items.map((g) => g.name)).toEqual(['Bea']);
+    // Most posts first; groups without a count after the counted ones.
+    const all = await core.call<{ items: { name: string }[] }>('media.groups', { sourceId: 'test-media', kind: 'person', page: 1 });
+    expect(all.items.map((g) => g.name)).toEqual(['Ann', 'Cy', 'Bea']);
     const cover = await core.call<{ cover: string | null }>('media.groupCover', { sourceId: 'test-media', group: { kind: 'person', id: 'p2', name: 'Bea' } });
     expect(cover.cover).toBe('https://media.test/c/1.webp');
     expect((await core.call<{ items: unknown[] }>('media.search', { sourceId: 'test-media', query: 'x' })).items).toHaveLength(3);
+    // "cos" also searches "cosplay", and the site's loose matches ("Co op", "Coffee") are dropped.
+    const cos = await core.call<{ items: { title: string }[] }>('media.search', { sourceId: 'test-media', query: 'cos' });
+    expect(cos.items.map((x) => x.title).sort()).toEqual(['Cos night', 'Cosmo', 'Cosplay set']);
   });
 
   it('merges genres from every source for the universal genre search', async () => {
     const r = await core.call<{ genres: { key: string; name: string; sources: { sourceId: string; group: { kind: string; id: string } }[] }[]; failed: string[] }>('media.genres');
     expect(r.failed).toEqual([]);
-    expect(r.genres.map((g) => g.name)).toEqual(['Ann', 'Bea']);
+    expect(r.genres.map((g) => g.name)).toEqual(['Ann', 'Cy', 'Bea']);
     expect(r.genres[0]?.sources).toEqual([{ sourceId: 'test-media', group: { kind: 'genre', id: 'p1', name: 'Ann' }, count: 3 }]);
     const n = core.requests.length;
     await core.call('media.genres');
@@ -478,6 +491,42 @@ describe('Galleries inside the personal core', () => {
     expect(short.items.map((x) => x.id)).toEqual(['1', '2', '3']);
     const best = await core.call<Page>('media.latest', { sourceId: 'test-media', page: 1, filter: 'all', filters: { sort: 'quality' } });
     expect(best.items[0]?.id).toBe('3');
+  });
+
+  it('enhances downloads to 4K at 60 fps by default; file sizes, frame rates and the enhance queue are kept', async () => {
+    type Prefs = { enhanceTarget: string; enhanceFps: number };
+    const prefs = await core.call<Prefs>('media.prefs');
+    expect(prefs.enhanceTarget).toBe('4k');
+    expect(prefs.enhanceFps).toBe(120);
+    expect((await core.call<Prefs>('media.setPrefs', { enhanceTarget: '1440p' })).enhanceTarget).toBe('1440p');
+    expect((await core.call<Prefs>('media.setPrefs', { enhanceTarget: 'off' })).enhanceTarget).toBe('off');
+    expect((await core.call<Prefs>('media.setPrefs', { enhanceTarget: '8k' })).enhanceTarget).toBe('off');
+    expect((await core.call<Prefs>('media.setPrefs', { enhanceFps: 120 })).enhanceFps).toBe(120);
+    expect((await core.call<Prefs>('media.setPrefs', { enhanceFps: 90 })).enhanceFps).toBe(120);
+    await core.call('media.setPrefs', { enhanceTarget: '4k', enhanceFps: 60 });
+
+    const files = [{ name: 'v01.mp4', kind: 'video', bytes: 1000 }, { name: 'p01.jpg', kind: 'photo', bytes: 10 }];
+    await core.call('media.downloadAdd', { sourceId: 'test-media', post: { id: '7', title: 'Seven', hasVideo: true }, id: 'test-media_7', files });
+    type Up = { updated: boolean; entry?: { files: { name: string; bytes: number; width?: number; height?: number; fps?: number; enhanced?: string }[] } };
+    const up = await core.call<Up>('media.downloadUpdate', { id: 'test-media_7', name: 'v01.mp4', bytes: 5000, width: 3840, height: 2160, fps: 59.94, enhanced: '4k' });
+    expect(up.updated).toBe(true);
+    expect(up.entry?.files[0]).toEqual({ name: 'v01.mp4', kind: 'video', bytes: 5000, width: 3840, height: 2160, fps: 59.94, enhanced: '4k' });
+    expect((await core.call<Up>('media.downloadUpdate', { id: 'test-media_7', name: 'v01.mp4', width: -5, enhanced: null })).entry?.files[0]?.width).toBe(3840);
+    expect((await core.call<Up>('media.downloadUpdate', { id: 'test-media_7', name: 'v01.mp4' })).entry?.files[0]?.enhanced).toBeUndefined();
+    expect((await core.call<Up>('media.downloadUpdate', { id: 'test-media_7', name: 'nope.mp4', width: 10 })).updated).toBe(false);
+
+    type Job = { id: string; name: string; target: string };
+    const jobs = [
+      { id: 'test-media_7', name: 'v01.mp4', target: '4k' },
+      { id: 'test-media_7', name: 'v01.mp4', target: '1440p' },
+      { id: 'test-media_7', name: '../x', target: '4k' },
+      { id: 'test-media_7', name: 'p01.jpg', target: '8k' },
+      { id: 'gone_1', name: 'v.mp4', target: '4k' },
+    ];
+    expect((await core.call<Job[]>('media.setEnhanceQueue', { jobs })).length).toBe(2);
+    expect(await core.call<Job[]>('media.enhanceQueue')).toEqual([{ id: 'test-media_7', name: 'v01.mp4', target: '4k' }]);
+    await core.call('media.downloadRemove', { id: 'test-media_7' });
+    expect(await core.call<Job[]>('media.enhanceQueue')).toEqual([]);
   });
 
   it('searches default to most popular first (views, then rating; unknowns keep their place)', async () => {
@@ -629,8 +678,17 @@ describe('genre categories from the bundled genre map', () => {
     expect(hats?.members?.map((m) => m.name).sort()).toEqual(['Blue Hat', 'Green Hat', 'Red Hat']);
     // One row per source: its biggest genre in the category.
     expect(hats?.sources.map((s) => `${s.sourceId}:${s.group.name}`).sort()).toEqual(['ga:Blue Hat', 'gb:Green Hat']);
+    // Compact: members by key only (resolved against genres); the old shape above keeps members and adds the keys.
+    type Compact = { version: string; unchanged?: boolean; genres: { key: string; name: string }[]; categories: { members?: unknown; memberKeys?: string[] }[] };
+    const compact = await core.call<Compact>('media.genres', { compact: true });
+    expect(compact.categories[0]?.members).toBeUndefined();
+    const byKey = new Map(compact.genres.map((g) => [g.key, g.name]));
+    expect(compact.categories[0]?.memberKeys?.map((k) => byKey.get(k)).sort()).toEqual(['Blue Hat', 'Green Hat', 'Red Hat']);
+    expect((r as unknown as Compact).categories[0]?.memberKeys).toHaveLength(3);
+    const same = await core.call<Compact>('media.genres', { compact: true, since: compact.version });
+    expect(same).toMatchObject({ unchanged: true, genres: [], categories: [] });
     const groups = await core.call<{ items: { name: string }[] }>('media.groups', { sourceId: 'ga', kind: 'genre', page: 1 });
-    expect(groups.items.map((g) => g.name)).toEqual(['Red Hat', 'Blue Hat', 'Plain']);
+    expect(groups.items.map((g) => g.name)).toEqual(['Plain', 'Blue Hat', 'Red Hat']); // most posts first
     const post = await core.call<{ groups: { name: string }[] }>('media.post', { sourceId: 'ga', postId: 'x' });
     expect(post.groups.map((g) => g.name)).toEqual(['Red Hats']);
   });
@@ -696,5 +754,208 @@ describe('Galleries in the store flavor', () => {
   it('refuses every media call and keeps video blocked by the CSP', async () => {
     for (const m of ['media.sources', 'media.add', 'media.history', 'media.follows']) expect((await core.callRaw(m)).error?.code, m).toBe('UNKNOWN_METHOD');
     expect((await core.callRaw('media.latest', { sourceId: 'x' })).error?.code).toBe('UNKNOWN_METHOD');
+  });
+});
+
+/** Minimal in-memory FileStore (flat map of relative paths). */
+function memoryStore(): FileStore & { files: Map<string, string> } {
+  const files = new Map<string, string>();
+  return {
+    files,
+    root: '/mem',
+    isSynced: false,
+    readText: (p) => Promise.resolve(files.get(p) ?? null),
+    writeText: (p, t) => {
+      files.set(p, t);
+      return Promise.resolve();
+    },
+    readBase64: () => Promise.resolve(null),
+    writeBase64: () => Promise.resolve(),
+    exists: (p) => files.has(p),
+    remove: (p) => {
+      files.delete(p);
+    },
+    move: (from, to) => {
+      files.set(to, files.get(from) ?? '');
+      files.delete(from);
+    },
+    list: () => [],
+    size: (p) => files.get(p)?.length ?? 0,
+    modifiedAt: () => null,
+    mkdirp: () => undefined,
+    absolute: (p) => `/mem/${p}`,
+  };
+}
+
+describe('rate-limited sources: lookups, account sync, adapter storage', () => {
+  /**
+   * An adapter driven by the mock site below: lists from /list?page=N, the bookmarks feed from /bm?page=N, post pages
+   * from /post/<id>. Every request is counted, so the tests see exactly what the app asks the site for.
+   */
+  const SRC = (extra: string) => `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) {
+    const json = async (u) => JSON.parse((await ctx.http.get('https://rl.test' + u)).text);
+    return { id: 'rl-media', name: 'RL', site: 'https://rl.test', version: '1.0.0', ${extra}
+      feeds: [{ id: 'bookmarks', name: 'Bookmarks' }],
+      async feed(id, page) { return json('/bm?page=' + page); },
+      async bookmark() {},
+      async latest(page) { return json('/list?page=' + page); },
+      async search() { return { items: [], hasNext: false }; },
+      async groups() { return { items: [], hasNext: false }; },
+      async groupPosts() { return { items: [], hasNext: false }; },
+      async post(id) { return json('/post/' + id); },
+      async resolveVideo() { return { url: 'https://rl.test/v.mp4', type: 'mp4' }; },
+      async flush() { await ctx.storage.set('rl-media.flushed', 'yes'); },
+      async probeStore(key, value) { if (value !== undefined) await ctx.storage.set(key, value); return { got: await ctx.storage.get(key), sleep: typeof ctx.sleep }; },
+    }; } };`;
+
+  interface Site {
+    requests: string[];
+    bm: (page: number) => unknown;
+  }
+  function setup(local = memoryStore()): { svc: MediaService; site: Site; local: ReturnType<typeof memoryStore>; sleeps: number[] } {
+    const site: Site = { requests: [], bm: () => ({ items: [], hasNext: false }) };
+    const sleeps: number[] = [];
+    const lib = {
+      createMediaAdapter: (code: string, deps: Omit<MediaHostDeps, 'loadHtml' | 'wrapHtml' | 'aesCbcDecrypt'>, label?: string) =>
+        createMediaAdapter(code, { ...deps, loadHtml: () => { throw new Error('unused'); }, wrapHtml: () => { throw new Error('unused'); }, aesCbcDecrypt: () => new Uint8Array() }, label),
+    };
+    const reply = (body: unknown) => ({ status: 200, url: '', text: JSON.stringify(body), headers: {} });
+    const svc = new MediaService({
+      local,
+      synced: memoryStore(),
+      loadLib: () => Promise.resolve(lib),
+      get: (url) => {
+        const u = new URL(url);
+        site.requests.push(u.pathname + u.search);
+        const page = Number(u.searchParams.get('page') ?? '1');
+        if (u.pathname === '/list') return Promise.resolve(reply({ items: ['a', 'b', 'c'].map((x) => ({ id: `${x}${page}`, title: x, hasVideo: true })), hasNext: true }));
+        if (u.pathname === '/bm') {
+          try {
+            return Promise.resolve(reply(site.bm(page)));
+          } catch (err) {
+            return Promise.reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        }
+        if (u.pathname.startsWith('/post/')) return Promise.resolve(reply({ id: u.pathname.slice(6), title: 't', hasVideo: true, durationSec: 120, photos: [{ url: 'https://rl.test/p.jpg' }], videos: [{ ref: 'v' }], groups: [] }));
+        return Promise.resolve({ status: 404, url, text: '', headers: {} });
+      },
+      getBytes: () => Promise.resolve({ status: 404, headers: {}, base64: '' }),
+      pickFile: () => Promise.resolve(null),
+      readAbsolute: () => null,
+      confirm: () => Promise.resolve(true),
+      log: () => undefined,
+      now: () => Date.now(),
+      sleep: (ms) => {
+        sleeps.push(ms);
+        return Promise.resolve();
+      },
+    });
+    return { svc, site, local, sleeps };
+  }
+  const posts = (r: Site) => r.requests.filter((x) => x.startsWith('/post/')).length;
+
+  it('reads an adapter lookup budget (default, capped, 0, junk ignored)', () => {
+    expect(lookupBudgetOf({}, 24)).toBe(24);
+    expect(lookupBudgetOf({ lookupBudget: 0 }, 24)).toBe(0);
+    expect(lookupBudgetOf({ lookupBudget: 2.7 }, 24)).toBe(2);
+    expect(lookupBudgetOf({ lookupBudget: 100 }, 12)).toBe(12);
+    expect(lookupBudgetOf({ lookupBudget: -1 }, 24)).toBe(24);
+    expect(lookupBudgetOf({ lookupBudget: Number.NaN }, 24)).toBe(24);
+  });
+
+  it('opens no post pages for lengths or photo counts when the adapter says lookupBudget 0', async () => {
+    const { svc, site } = setup();
+    await svc.add({ code: SRC('lookupBudget: 0,') }, { silent: true });
+    await svc.latest('rl-media', 1, 'all', { type: 'both' });
+    await svc.latest('rl-media', 1, 'all', { minMinutes: 1 });
+    expect(await svc.lengths('rl-media', ['a1', 'b1'])).toEqual({});
+    expect(posts(site)).toBe(0);
+  });
+
+  it('caps post-page lookups at the adapter budget, and keeps the default without one', async () => {
+    const capped = setup();
+    await capped.svc.add({ code: SRC('lookupBudget: 2,') }, { silent: true });
+    await capped.svc.latest('rl-media', 1, 'all', { minMinutes: 1 });
+    expect(posts(capped.site)).toBe(2);
+    expect(Object.keys(await capped.svc.lengths('rl-media', ['a2', 'b2', 'c2']))).toHaveLength(2);
+    const plain = setup();
+    await plain.svc.add({ code: SRC('') }, { silent: true });
+    await plain.svc.latest('rl-media', 1, 'all', { minMinutes: 1 });
+    expect(posts(plain.site)).toBe(3);
+  });
+
+  it('account sync: the first error ends the run and keeps what it found, unmarked', async () => {
+    const { svc, site } = setup();
+    await svc.add({ code: SRC('') }, { silent: true });
+    site.bm = (page) => {
+      if (page === 2) throw new Error('rate limited');
+      return { items: [{ id: `p${page}`, title: 'x', hasVideo: true }], hasNext: true };
+    };
+    // The mock's get() rejects for page 2: the adapter's feed() fails like a rate-limited call.
+    expect((await svc.syncAccountSaves(true)).added).toBe(1);
+    expect(site.requests.filter((x) => x.startsWith('/bm'))).toEqual(['/bm?page=1', '/bm?page=2']);
+    expect((await svc.saved()).map((x) => x.post.id)).toEqual(['p1']);
+    // Nothing marked as copied: the next run is still a first run and reads on past page 2 once it works.
+    site.bm = (page) => ({ items: page <= 3 ? [{ id: `p${page}`, title: 'x', hasVideo: true }] : [], hasNext: page < 3 });
+    expect((await svc.syncAccountSaves(true)).added).toBe(2);
+    expect((await svc.saved()).map((x) => x.post.id).sort()).toEqual(['p1', 'p2', 'p3']);
+  });
+
+  it('account sync: a first run stops after 2 pages in a row with nothing new (not 25)', async () => {
+    const { svc, site } = setup();
+    await svc.add({ code: SRC('') }, { silent: true });
+    site.bm = (page) => ({ items: page === 1 ? [{ id: 'only', title: 'x', hasVideo: true }] : [], hasNext: true });
+    await svc.syncAccountSaves(true);
+    expect(site.requests.filter((x) => x.startsWith('/bm'))).toEqual(['/bm?page=1', '/bm?page=2', '/bm?page=3']);
+  });
+
+  it('account sync: what was copied survives a relaunch (no first-run paging, removed posts stay removed)', async () => {
+    const first = setup();
+    await first.svc.add({ code: SRC('') }, { silent: true });
+    first.site.bm = (page) => ({ items: [{ id: `q${page}`, title: 'x', hasVideo: true }], hasNext: page < 3 });
+    expect((await first.svc.syncAccountSaves(true)).added).toBe(3);
+    await first.svc.save('rl-media', { id: 'q2', title: 'x', hasVideo: true }, false);
+    // Relaunch: a new service over the same device files.
+    const again = setup(first.local);
+    again.site.bm = first.site.bm;
+    expect((await again.svc.syncAccountSaves(true)).added).toBe(0);
+    expect(again.site.requests.filter((x) => x.startsWith('/bm'))).toEqual(['/bm?page=1']);
+    expect((await again.svc.saved()).map((x) => x.post.id).sort()).toEqual(['q1', 'q3']);
+  });
+
+  it("gives adapters ctx.storage (device files, keys checked) and ctx.sleep", async () => {
+    const { svc, local } = setup();
+    await svc.add({ code: SRC('') }, { silent: true });
+    const a = (await (svc as unknown as { loadAdapter(id: string): Promise<{ probeStore(k: string, v?: string | null): Promise<{ got: string | null; sleep: string }> }> }).loadAdapter('rl-media'));
+    expect(await a.probeStore('rl-media.state', '{"n":1}')).toEqual({ got: '{"n":1}', sleep: 'function' });
+    expect(local.files.get('media/adapter-store/rl-media.state.txt')).toBe('{"n":1}');
+    expect((await a.probeStore('rl-media.state', null)).got).toBeNull();
+    expect(local.files.has('media/adapter-store/rl-media.state.txt')).toBe(false);
+    await expect(a.probeStore('../escape', 'x')).rejects.toThrow(/storage keys/);
+    await expect(a.probeStore('Bad Key', 'x')).rejects.toThrow(/storage keys/);
+  });
+
+  it('asks loaded adapters to write their batched state when the app goes to the background', async () => {
+    const { svc, local } = setup();
+    await svc.background(); // nothing loaded yet: no-op
+    expect(local.files.has('media/adapter-store/rl-media.flushed.txt')).toBe(false);
+    await svc.add({ code: SRC('') }, { silent: true });
+    await svc.background();
+    expect(local.files.get('media/adapter-store/rl-media.flushed.txt')).toBe('yes');
+  });
+
+  it('host: ctx.storage falls back to memory, ctx.sleep only with a timer, sleeps are capped', async () => {
+    const sleeps: number[] = [];
+    const base = { get: () => Promise.resolve({ status: 200, url: '', text: '', headers: {} }), loadHtml: () => { throw new Error('unused'); }, wrapHtml: () => { throw new Error('unused'); }, aesCbcDecrypt: () => new Uint8Array(), log: () => undefined };
+    const bare = createMediaContext(base, 't');
+    expect('sleep' in bare).toBe(false);
+    await bare.storage?.set('k1', 'v');
+    expect(await bare.storage?.get('k1')).toBe('v');
+    await expect(bare.storage?.set('k1', 'x'.repeat(2_000_001))).rejects.toThrow(/under 2 MB/);
+    const timed = createMediaContext({ ...base, sleep: (ms) => (sleeps.push(ms), Promise.resolve()) }, 't');
+    const nap = timed.sleep ? (ms: number) => timed.sleep?.(ms) : null;
+    await nap?.(5_000_000);
+    await nap?.(-5);
+    expect(sleeps).toEqual([60_000, 0]);
   });
 });

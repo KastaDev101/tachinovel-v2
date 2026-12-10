@@ -111,7 +111,8 @@ final class NativeHostAPI {
             return HTTPCookieStorage.shared.cookies(for: url)?.first(where: { $0.name == name })?.value ?? ""
         }
         set(obj, "cookie", fn(cookie))
-        let clearCookies: @convention(block) (String, JSVal) -> Void = { [self] host, cb in
+        nonisolated(unsafe) let api = self
+        let clearCookies: @convention(block) (String, JSVal) -> Void = { host, cb in
             let jar = HTTPCookieStorage.shared
             for c in jar.cookies ?? [] where cookieDomainMatches(host: host, domain: c.domain) { jar.deleteCookie(c) }
             DispatchQueue.main.async {
@@ -123,7 +124,7 @@ final class NativeHostAPI {
                         group.enter()
                         store.delete(c) { group.leave() }
                     }
-                    group.notify(queue: .main) { self.reply(cb, error: nil, result: mine.count) }
+                    group.notify(queue: .main) { api.reply(cb, error: nil, result: mine.count) }
                 }
             }
         }

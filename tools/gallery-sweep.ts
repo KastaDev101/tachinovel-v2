@@ -106,6 +106,24 @@ await step('chips-videos', async () => {
   await wait(1500);
   const labels = await top().locator('.tn-m-grid .tn-m-tile').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? ''));
   check('Videos chip shows only videos', labels.length > 0 && labels.every((l) => l.includes(', video')), `${labels.length} tiles`);
+  // Owner's rule: under Videos every post with a video plays in the swipe feed, photos or not.
+  // In the fake gallery an odd-numbered video post also has 5 photos and 3 videos (fake-gallery.ts post()).
+  const bothId = (await tileIds()).find((id) => Number(id.slice(1)) % 2 === 1 && isVideo(Number(id.slice(1))));
+  if (bothId) {
+    const both = top().locator(`.tn-m-grid .tn-m-tile[data-post="${bothId}"]`).first();
+    await both.scrollIntoViewIfNeeded();
+    await both.click();
+    await wait(2500);
+    const id = await topId();
+    check('on the Videos chip a post with video and photos opens the feed, not its page', id === 'media-feed', `${bothId}: ${id}`);
+    if (id === 'media-feed') {
+      // Its 3 videos are 3 slides (like Downloads).
+      const titles = await top().locator('[data-slide]').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? ''));
+      check('a post with several videos gets one slide per video', titles.filter((t) => /^Clip [23]$/.test(t)).length === 2, titles.slice(0, 6).join(' | '));
+      await top().locator('[data-fclose]').click().catch(() => undefined);
+    } else await back();
+    await wait(800);
+  } else check('on the Videos chip a post with video and photos opens the feed, not its page', false, 'no video+photos post listed under Videos');
 });
 await step('chips-photos', async () => {
   await top().locator('[data-filter="photo"]').click();
@@ -129,21 +147,85 @@ await step('chips-photos', async () => {
   // below covers it on this same list).
 });
 
-// 5. Filter sheet: Longest
-await step('filter-longest', async () => {
+// 5. Filter sheet: sorts and filters over the whole list (the core's media.list), not page by page.
+// Gallery One sorts by length only on a person's/genre's page, so on Latest the app sorts every page it read.
+// Its lengths interleave across the site's pages (45 + (n*53 mod 1500) s), so a per-page sort would show here.
+const pickFilters = async (labels: string[]): Promise<void> => {
   await top().locator('[data-filters]').first().click();
   await wait(700);
-  await page.locator('#overlay-root button', { hasText: /^Longest$/ }).first().click();
+  for (const l of labels) await page.locator('#overlay-root button', { hasText: new RegExp(`^${l}$`) }).first().click();
   await page.locator('[data-testid="gallery-filters-done"]').click();
+};
+const clearFilters = async (): Promise<void> => { await top().locator('[data-fclear]').first().click().catch(() => undefined); await wait(1500); };
+/** Each listed tile's length in seconds (null: none shown), in screen order. */
+const tileSecs = async (): Promise<(number | null)[]> =>
+  (await top().locator('.tn-m-grid .tn-m-tile[data-post]').evaluateAll((els) => els.map((e) => e.querySelector('.tn-m-meta span:last-child, .tn-m-meta')?.textContent ?? ''))).map((m) => {
+    const r = /(\d+):(\d\d)(?::(\d\d))?/.exec(m);
+    return r ? (r[3] ? Number(r[1]) * 3600 + Number(r[2]) * 60 + Number(r[3]) : Number(r[1]) * 60 + Number(r[2])) : null;
+  });
+/** Scrolls to the end until the list stops growing. */
+const toEnd = async (): Promise<void> => {
+  let n = -1;
+  for (let k = 0; k < 15; k++) {
+    await scrollTop(1e6);
+    await wait(700);
+    const m = (await tileIds()).length;
+    if (m === n) break;
+    n = m;
+  }
+};
+const descending = (xs: number[]): boolean => xs.every((x, i) => i === 0 || x <= (xs[i - 1] as number));
+const moreText = async (): Promise<string> => (await top().locator('.tn-m-grid + .tn-m-more').first().textContent().catch(() => '')) ?? '';
+const waitFor = async (fn: () => Promise<boolean>, ms: number): Promise<boolean> => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await fn()) return true;
+    await wait(100);
+  }
+  return false;
+};
+/** Gallery One's true lengths (the model in tests/crawler/fake-gallery.ts): videos are n % 3 != 0; n = 7 is AI-made (hidden). */
+const modelLens = Array.from({ length: 60 }, (_, k) => k + 1).filter((n) => n % 3 !== 0 && n !== 7).map((n) => 45 + ((n * 53) % 1500));
+await step('filter-longest', async () => {
+  await pickFilters(['Longest']);
   await wait(2500);
-  const metas = await top().locator('.tn-m-grid .tn-m-tile').evaluateAll((els) => els.map((e) => e.querySelector('.tn-m-meta span:last-child, .tn-m-meta')?.textContent ?? ''));
-  const secs = metas.map((m) => /(\d+):(\d\d)(?::(\d\d))?/.exec(m)).filter(Boolean).map((r) => (r?.[3] ? Number(r[1]) * 3600 + Number(r[2]) * 60 + Number(r[3]) : Number(r?.[1]) * 60 + Number(r?.[2])));
-  const sorted = secs.every((s, i) => i === 0 || s <= (secs[i - 1] as number));
-  check('Longest sorts by length, longest first', secs.length > 3 && sorted, secs.slice(0, 6).join(','));
+  await toEnd();
+  const secs = await tileSecs();
+  const known = secs.filter((x): x is number => x !== null);
+  const firstGap = secs.indexOf(null);
+  const lastKnown = secs.map((x) => x !== null).lastIndexOf(true);
+  const want = [...modelLens].sort((x, y) => y - x);
+  check(
+    'Longest sorts the whole list: page 1 + page 2 in one longest-first order',
+    secs.length > 48 && descending(known) && known.length === want.length && known.every((x, i) => x === want[i]) && (firstGap < 0 || firstGap > lastKnown),
+    `${secs.length} tiles, ${known.length}/${want.length} lengths, first ${known.slice(0, 5).join(',')}, from site page 2 on ${known.slice(10, 16).join(',')}, unknown from ${firstGap}`,
+  );
   const sum = await top().locator('[data-fsum]').textContent().catch(() => '');
   check('active filter is summarised on screen', /Longest/i.test(sum ?? ''), sum ?? '');
-  await top().locator('[data-fclear]').first().click().catch(() => undefined);
-  await wait(1500);
+  await clearFilters();
+});
+await step('filter-length-only', async () => {
+  await pickFilters(['20–40 min']);
+  await wait(2500);
+  await toEnd();
+  const secs = await tileSecs();
+  const want = modelLens.filter((x) => x >= 1200 && x <= 40 * 60 + 59).length;
+  check('a length filter alone lists every match from every page (20–40 min)', secs.length === want && secs.every((x) => x !== null && x >= 1200 && x <= 2459), `${secs.length} tiles (model ${want}): ${secs.join(',')}`);
+  await clearFilters();
+});
+await step('filter-length-and-sort', async () => {
+  await pickFilters(['5–20 min', 'Longest']);
+  await wait(2500);
+  await toEnd();
+  const secs = await tileSecs();
+  const known = secs.filter((x): x is number => x !== null);
+  const want = modelLens.filter((x) => x >= 300 && x <= 20 * 60 + 59).sort((x, y) => y - x);
+  check(
+    'a length filter + Longest: every match, longest first',
+    known.length === secs.length && known.length === want.length && known.every((x, i) => x === want[i]),
+    `${secs.length} tiles (model ${want.length}): ${known.slice(0, 8).join(',')}`,
+  );
+  await clearFilters();
 });
 
 // 6. Infinite scroll + top bar
@@ -153,6 +235,8 @@ await step('infinite-scroll', async () => {
   const after = (await tileIds()).length;
   const dbg = await top().evaluate((e) => { const b = e.querySelector('.body') as HTMLElement; return `body ${b.scrollTop}/${b.scrollHeight}/${b.clientHeight} sentinel=${!!e.querySelector('[data-more],.tn-m-more,.tn-sentinel')} active=${e.querySelector('.tn-m-chip.is-on,[data-filter].is-on,[data-filter][aria-pressed=true]')?.getAttribute('data-filter')} fsum=${e.querySelector('[data-fsum]')?.textContent ?? ''}`; });
   check('scrolling to the end loads the next page', after > before, `${before} -> ${after} ${dbg}`);
+  const ids = await tileIds();
+  check('no post shows twice in a list', new Set(ids).size === ids.length, `${ids.length} tiles, ${ids.length - new Set(ids).size} repeats`);
   check('header gets its scrolled hairline', await top().evaluate((e) => e.classList.contains('is-scrolled')));
   await scrollTop(0);
 });
@@ -223,6 +307,47 @@ await step('source-search', async () => {
   const vids = await top().locator('.tn-m-grid .tn-m-tile').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? ''));
   check('a search keeps the Videos chip', vids.length > 0 && vids.every((l) => l.includes(', video')), `${vids.length} tiles`);
   await top().locator('[data-filter="all"]').click();
+  await top().locator('[data-search]').fill('');
+  await top().locator('[data-search]').press('Enter');
+  await wait(1200);
+});
+// 7b. A list longer than one reading budget (search "endless": a list that never ends, 150 ms a page): the app sorts
+// it, shows how far it read while sorting, and ends with "Sort More", which reads on.
+await step('deep-sort-progress', async () => {
+  await top().locator('[data-search]').fill('endless');
+  await top().locator('[data-search]').press('Enter');
+  await wait(1500);
+  await pickFilters(['Longest']);
+  let seen = '';
+  const progressed = await waitFor(async () => {
+    seen = await moreText();
+    return /Sorting across \d+ pages…/.test(seen);
+  }, 5000);
+  check('a sort still reading shows a progress line', progressed, seen || '(nothing shown)');
+  await waitFor(async () => (await tileIds()).length > 0, 25000);
+  const first = (await tileSecs()).filter((x): x is number => x !== null);
+  check('the sorted list comes longest first', first.length >= 24 && descending(first), `${first.length} tiles: ${first.slice(0, 6).join(',')}`);
+  await toEnd();
+  const ext = top().locator('[data-extend]');
+  const label = (await ext.first().textContent().catch(() => '')) ?? '';
+  const n0 = (await tileIds()).length;
+  check('a list not read to the end ends with "Sort More"', (await ext.count()) === 1 && /^Sorted the first \d+ posts · Sort More$/.test(label.trim()), `${label.trim() || '(no footer)'} after ${n0} tiles`);
+  if (await ext.count()) {
+    await ext.first().click();
+    let again = '';
+    const reading = await waitFor(async () => {
+      again = await moreText();
+      return /Sorting across \d+ pages…/.test(again) || (await tileIds()).length > n0;
+    }, 5000);
+    const grew = await waitFor(async () => {
+      await scrollTop(1e6);
+      return (await tileIds()).length > n0;
+    }, 25000);
+    check('Sort More reads on and the list grows', reading && grew, `${again || 'no progress line'}, ${n0} -> ${(await tileIds()).length} tiles`);
+  }
+  const ids = await tileIds();
+  check('no post shows twice after Sort More', new Set(ids).size === ids.length, `${ids.length} tiles`);
+  await clearFilters();
   await top().locator('[data-search]').fill('');
   await top().locator('[data-search]').press('Enter');
   await wait(1200);
@@ -354,8 +479,69 @@ await step('feed', async () => {
     check('a second tap brings them back', !(await top().evaluate((e) => e.classList.contains('is-bare'))));
   }
   check('feed has the timeline strip', (await top().locator('[data-slide] [data-scrub]').count()) >= 1);
+  // Poster and video share one box: nothing moves when the video starts (both orientations).
+  const fitCheck = async (label: string): Promise<void> => {
+    let r: { ok: boolean; detail: string } = { ok: false, detail: 'no slide' };
+    for (let k = 0; k < 8; k++) {
+      r = await top().locator('[data-feed]').evaluate((f) => {
+        const el = f as HTMLElement;
+        const i = Math.round(el.scrollTop / Math.max(1, el.clientHeight));
+        const sl = el.querySelector<HTMLElement>(`[data-slide="${i}"]`);
+        const im = sl?.querySelector<HTMLImageElement>(':scope > img');
+        const v = sl?.querySelector<HTMLVideoElement>(':scope > video');
+        if (!sl || !im || !v) return { ok: false, detail: `slide ${i}: img ${!!im} video ${!!v}` };
+        const a = im.getBoundingClientRect();
+        const b = v.getBoundingClientRect();
+        const d = Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width), Math.abs(a.height - b.height));
+        const playing = v.readyState >= 2 && !v.error;
+        return { ok: d <= 1 && playing, detail: `${playing ? 'playing' : v.error ? 'video failed in this test browser' : 'loading'}, poster ${a.width.toFixed(0)}x${a.height.toFixed(0)}@${a.left.toFixed(0)},${a.top.toFixed(0)} video ${b.width.toFixed(0)}x${b.height.toFixed(0)}@${b.left.toFixed(0)},${b.top.toFixed(0)} diff ${d.toFixed(1)}px` };
+      });
+      if (r.ok) break;
+      // WebKit on Windows may not decode the test mp4: then the boxes are compared as laid out (same CSS box).
+      if (/failed/.test(r.detail)) {
+        r.ok = /diff (0|1)(\.\d)?px/.test(r.detail);
+        break;
+      }
+      await wait(400);
+    }
+    check(`poster and video line up (${label})`, r.ok, r.detail);
+  };
+  await fitCheck('portrait');
   await top().locator('[data-feed]').evaluate((f) => { (f as HTMLElement).scrollTop = (f as HTMLElement).clientHeight; });
   await wait(1200);
+  // Turning the phone (and back) keeps the same slide on screen.
+  const onSlide = (): Promise<number> =>
+    top().locator('[data-feed]').evaluate((f) => {
+      const el = f as HTMLElement;
+      const mid = el.scrollTop + el.clientHeight / 2;
+      const s = [...el.querySelectorAll<HTMLElement>('[data-slide]')].find((x) => x.offsetTop <= mid && x.offsetTop + x.offsetHeight > mid);
+      return Number(s?.dataset.slide ?? -1);
+    });
+  const before = await onSlide();
+  const vp = page.viewportSize();
+  if (vp) {
+    await page.setViewportSize({ width: vp.height, height: vp.width });
+    await wait(1200);
+    const turned = await onSlide();
+    await page.setViewportSize(vp);
+    await wait(1200);
+    const back = await onSlide();
+    check('turning the phone keeps the same video', before >= 0 && turned === before && back === before, `slide ${before} -> ${turned} -> ${back}`);
+    await page.setViewportSize({ width: vp.height, height: vp.width });
+    await wait(1500);
+    await fitCheck('landscape');
+    await page.setViewportSize(vp);
+    await wait(1200);
+  }
+  // A long swipe session keeps only a few slides in the page (the rest is data).
+  const total = await top().locator('[data-feed]').evaluate((f) => Math.round((f.querySelector<HTMLElement>('.tn-m-fsize')?.offsetHeight ?? 0) / Math.max(1, (f as HTMLElement).clientHeight)));
+  for (let k = 2; k < Math.min(total, 14); k++) {
+    await top().locator('[data-feed]').evaluate((f, kk) => { (f as HTMLElement).scrollTop = kk * (f as HTMLElement).clientHeight; }, k);
+    await wait(350);
+  }
+  await wait(800);
+  const inDom = await top().locator('[data-slide]').count();
+  check('feed keeps at most 9 slides in the page', inDom <= 9 && total >= 2, `${inDom} slides in the page, ${total} videos loaded`);
 });
 await noShare('feed');
 await top().locator('[data-fclose]').click().catch(() => undefined);
@@ -443,6 +629,23 @@ await step('downloads', async () => {
   await wait(1500);
   const n = await top().locator('[data-didx], .tn-m-tile').count();
   check('Downloads lists the download', n === 1, `${n}`);
+  const opts = await top().locator('[data-enh-target] option').evaluateAll((els) => els.map((e) => (e as HTMLOptionElement).value).join(','));
+  check('Downloads has the Enhance To select (4K / 1440p / Off)', opts === '4k,1440p,off', opts);
+  check('Downloads has Enhance All', (await top().locator('[data-enh-all]').count()) === 1);
+  // This build has no native enhancer (like the PC): Enhance All must answer with a toast, queue nothing, and leave
+  // no status card or page error behind.
+  const errsBefore = consoleErrors.length;
+  await top().locator('[data-enh-all]').click();
+  await wait(1500);
+  const q = await env.core.call<unknown[]>('media.enhanceQueue');
+  const cardShown = await top().locator('[data-enh-card]:not([hidden])').count();
+  check('Enhance All without a native enhancer is quiet (no queue, no card, no errors)', q.length === 0 && cardShown === 0 && consoleErrors.length === errsBefore, `queue ${q.length} card ${cardShown} errors ${consoleErrors.length - errsBefore}`);
+  await top().locator('[data-enh-target]').selectOption('1440p');
+  await wait(600);
+  const t = (await env.core.call<{ enhanceTarget: string }>('media.prefs')).enhanceTarget;
+  check('Enhance To saves the setting', t === '1440p', t);
+  await top().locator('[data-enh-target]').selectOption('4k');
+  await wait(400);
 });
 await noShare('Downloads');
 await back();
@@ -478,6 +681,15 @@ await step('setting-reel-end', async () => {
   await wait(600);
   check('When a Reel Ends saves', (await env.core.call<{ feedEnd: string }>('media.prefs')).feedEnd === 'loop');
   await page.locator('[data-feed-end]').selectOption('next');
+});
+await step('setting-enhance', async () => {
+  check('Settings has Enhance Downloads To', (await page.locator('[data-enhance] option').count()) === 3);
+  await page.locator('[data-enhance]').selectOption('off');
+  await wait(600);
+  check('Enhance Downloads To saves', (await env.core.call<{ enhanceTarget: string }>('media.prefs')).enhanceTarget === 'off');
+  await page.locator('[data-enhance]').selectOption('4k');
+  await wait(400);
+  check('Smoothness is hidden on a 60 Hz screen', (await page.locator('[data-smooth-row]').isHidden()));
 });
 
 // 16. Broken source: error state with Retry

@@ -70,6 +70,24 @@ export function galleryAdapter(id: string, name: string, variant: number): strin
   const all = Array.from({ length: TOTAL }, (_, k) => mk(k + 1));
   const pageOf = (list, page) => ({ items: list.slice((page - 1) * 12, page * 12), hasNext: page * 12 < list.length });
   const byFilter = (list, f) => list.filter((p) => f === 'video' ? p.hasVideo : f === 'photo' ? !p.hasVideo : true);
+  // A post's real length (the list leaves some out; the post page always has it). The site applies length filters.
+  const trueLen = (p) => (p.hasVideo && V === 0 ? 45 + ((Number(String(p.id).slice(1)) * 53) % 1500) : undefined);
+  const byLength = (list, filters) => {
+    const lo = filters && filters.minMinutes !== undefined ? filters.minMinutes * 60 : undefined;
+    const hi = filters && filters.maxMinutes !== undefined ? filters.maxMinutes * 60 + 59 : undefined;
+    if (lo === undefined && hi === undefined) return list;
+    return list.filter((p) => { const d = trueLen(p); return d !== undefined && (lo === undefined || d >= lo) && (hi === undefined || d <= hi); });
+  };
+  // Search "endless": a list that never ends (unique posts, lengths all over, 150 ms a page), for the core's
+  // gather budget (Sort More / Look Further) and the progress line.
+  const endless = async (page) => {
+    if (ctx.sleep) await ctx.sleep(150);
+    const items = Array.from({ length: 12 }, (_, k) => {
+      const n = (page - 1) * 12 + k + 1;
+      return { id: 'e' + n, title: 'Endless reel ' + n, cover: SITE + '/c/' + (n % 9) + '.png', hasVideo: true, durationSec: 60 + ((n * 7919) % 1700), height: 720, date: new Date(NOW - n * 3600000).toISOString(), views: (n * 31) % 997 };
+    });
+    return { items, hasNext: true };
+  };
   const sorted = (list, filters) => {
     const s = filters && filters.sort;
     if (s === 'views') return list.slice().sort((a, b) => b.views - a.views);
@@ -79,15 +97,16 @@ export function galleryAdapter(id: string, name: string, variant: number): strin
   };
   return { id: '${id}', name: '${name}', site: SITE, version: '1.0.0', icon: SITE + '/i/' + V + '.png',
     kinds: ['person', 'genre'], groupLabels: { person: 'People', genre: 'Genres' },
-    filters: { sorts: ['newest', 'views', 'rating', 'longest'], duration: true, quality: true, type: true },
-    async latest(page, filter, filters) { return pageOf(sorted(byFilter(all, filter), filters), page); },
-    async search(q, page, filters) { const t = String(q).toLowerCase(); return pageOf(sorted(all.filter((p) => p.title.toLowerCase().includes(t) || p.groups.some((g) => g.name.toLowerCase().includes(t))), filters), page); },
+    // Gallery One sorts by length only on a person's/genre's page: on Latest and in search the app sorts (media.list).
+    filters: { sorts: ['newest', 'views', 'rating', 'longest'], ...(V === 0 ? { sortsOn: { latest: ['newest', 'views', 'rating'], search: ['newest', 'views', 'rating'] } } : {}), duration: true, quality: true, type: true },
+    async latest(page, filter, filters) { return pageOf(sorted(byLength(byFilter(all, filter), filters), filters), page); },
+    async search(q, page, filters) { const t = String(q).toLowerCase(); if (t === 'endless') return endless(page); return pageOf(sorted(byLength(all.filter((p) => p.title.toLowerCase().includes(t) || p.groups.some((g) => g.name.toLowerCase().includes(t))), filters), filters), page); },
     async groups(kind, page, query) {
       const list = kind === 'genre' ? genres.map((n, i) => ({ kind: 'genre', id: 'g' + i, name: n, count: 10 })) : people.map((n, i) => ({ kind: 'person', id: 'a' + i, name: n, count: 7 + (i % 2), cover: SITE + '/c/' + i + '.png' }));
       const t = query ? String(query).toLowerCase() : '';
       return { items: list.filter((g) => !t || g.name.toLowerCase().includes(t)), hasNext: false };
     },
-    async groupPosts(g, page, filter, filters) { return pageOf(sorted(byFilter(all.filter((p) => p.groups.some((x) => x.kind === g.kind && x.id === g.id)), filter), filters), page); },
+    async groupPosts(g, page, filter, filters) { return pageOf(sorted(byLength(byFilter(all.filter((p) => p.groups.some((x) => x.kind === g.kind && x.id === g.id)), filter), filters), filters), page); },
     async post(pid) {
       const p = all.find((x) => x.id === pid);
       if (!p) throw new Error('No such post');

@@ -2,7 +2,7 @@
 //  GalleryHLS.swift — saves a gallery video that streams as HLS (an .m3u8 playlist of pieces) as ONE ordinary MP4 in
 //  the post's private downloads folder, so it plays in the web view's <video> and the native player like any saved
 //  MP4. GalleryDownloader runs it for a files[] entry with `hls: true` (CorePlugin.downloadFiles).
-//    master playlist → the highest-BANDWIDTH variant → its media playlist (VOD only) →
+//    multivariant playlist → the highest-BANDWIDTH variant → its media playlist (VOD only) →
 //      MPEG-TS pieces: fetched one after another and remuxed on the fly (GalleryTSDemux.swift → GalleryMP4Mux.swift);
 //      fMP4 pieces (EXT-X-MAP): the init section + every piece appended into one fragmented MP4.
 //    The result must load as playable in AVFoundation before it is kept.
@@ -39,7 +39,7 @@ struct HLSVariant {
     let audioGroup: String?
 }
 
-struct HLSMasterPlaylist {
+struct HLSMultivariantPlaylist {
     var variants: [HLSVariant] = []
     /// Audio GROUP-IDs that have a rendition with its own URI (sound streamed separately).
     var separateAudioGroups: Set<String> = []
@@ -55,7 +55,7 @@ struct HLSMediaPlaylist {
 }
 
 enum HLSPlaylist {
-    case master(HLSMasterPlaylist)
+    case multivariant(HLSMultivariantPlaylist)
     case media(HLSMediaPlaylist)
 
     /// KEY=VALUE pairs of a tag's attribute list; quoted values keep their commas.
@@ -115,13 +115,13 @@ enum HLSPlaylist {
             throw GalleryDownloadFailure(message: "The video's stream is not a playlist", code: "NETWORK")
         }
         if lines.contains(where: { $0.hasPrefix("#EXT-X-STREAM-INF") }) {
-            return try .master(master(lines, base: base))
+            return try .multivariant(multivariant(lines, base: base))
         }
         return try .media(media(lines, base: base))
     }
 
-    private static func master(_ lines: [String], base: URL) throws -> HLSMasterPlaylist {
-        var out = HLSMasterPlaylist()
+    private static func multivariant(_ lines: [String], base: URL) throws -> HLSMultivariantPlaylist {
+        var out = HLSMultivariantPlaylist()
         var pending: [String: String]?
         for line in lines {
             if line.hasPrefix("#EXT-X-STREAM-INF:") {
@@ -311,8 +311,8 @@ final class GalleryHLSTask: @unchecked Sendable {
         switch stage {
         case .top:
             switch try HLSPlaylist.parse(body, base: url) {
-            case .master(let master):
-                try pickVariant(master)
+            case .multivariant(let multivariant):
+                try pickVariant(multivariant)
             case .media(let media):
                 try begin(media)
             }
@@ -346,10 +346,10 @@ final class GalleryHLSTask: @unchecked Sendable {
         GalleryDownloadFailure(message: "This video is larger than 4 GB and can't be downloaded.", code: "TOO_LARGE")
     }
 
-    private func pickVariant(_ master: HLSMasterPlaylist) throws {
-        if master.keyMethods.contains(where: { $0 != "NONE" }) { throw Self.protected() }
-        guard let best = master.variants.max(by: { $0.bandwidth < $1.bandwidth }) else { throw Self.unsupported() }
-        if let group = best.audioGroup, master.separateAudioGroups.contains(group) { throw Self.unsupported() }
+    private func pickVariant(_ multivariant: HLSMultivariantPlaylist) throws {
+        if multivariant.keyMethods.contains(where: { $0 != "NONE" }) { throw Self.protected() }
+        guard let best = multivariant.variants.max(by: { $0.bandwidth < $1.bandwidth }) else { throw Self.unsupported() }
+        if let group = best.audioGroup, multivariant.separateAudioGroups.contains(group) { throw Self.unsupported() }
         bandwidth = best.bandwidth
         stage = .variant
         send(HLSResource(url: best.url, range: nil))

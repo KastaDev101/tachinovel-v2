@@ -57,8 +57,11 @@ function wordScore(q: string, w: string): number {
  * below 2 = only some words found (share of the typed words, weighted by how well each matched).
  */
 export function matchScore(text: string, query: string): number {
-  const t = norm(text);
-  const q = norm(query);
+  return scoreNorm(norm(text), norm(query));
+}
+
+/** matchScore on text and query already normalised (norm): lists matched on every search normalise once. */
+function scoreNorm(t: string, q: string): number {
   if (!t || !q) return 0;
   if (t === q) return 4;
   if (` ${t} `.includes(` ${q} `)) return 3;
@@ -99,13 +102,37 @@ export function bestMatches<T>(items: T[], query: string, namesOf: (x: T) => str
     .map((r) => r.x);
 }
 
+/**
+ * bestMatches over names normalised ahead of time (`names[i]` = norm() of item i's name and aliases): a long genre
+ * list is normalised once instead of on every search.
+ */
+export function bestMatchesNorm<T>(items: T[], names: string[][], query: string, min = 2, limit = 8): T[] {
+  const q = norm(query);
+  if (!q) return [];
+  const hits: { x: T; s: number }[] = [];
+  for (let i = 0; i < items.length; i++) {
+    let s = 0;
+    for (const n of names[i] ?? []) {
+      const v = scoreNorm(n, q);
+      if (v > s) s = v;
+    }
+    if (s >= min) hits.push({ x: items[i] as T, s });
+  }
+  return hits
+    .sort((a, b) => b.s - a.s)
+    .slice(0, limit)
+    .map((r) => r.x);
+}
+
 /** "Did you mean": the closest known name when the query is one or two typos away from it (and isn't it). */
-export function didYouMean(query: string, names: string[]): string | null {
+export function didYouMean(query: string, names: string[], normed?: string[]): string | null {
   const q = norm(query);
   if (q.length < 4) return null;
   let best: { n: string; d: number } | null = null;
-  for (const n of names) {
-    const k = norm(n);
+  for (let i = 0; i < names.length; i++) {
+    const n = names[i] as string;
+    // `normed[i]` = norm(names[i]) when the caller has it already (a long genre list).
+    const k = normed?.[i] ?? norm(n);
     if (!k || k === q) continue;
     const cap = q.length >= 8 ? 2 : 1;
     const d = dist(q, k, cap);

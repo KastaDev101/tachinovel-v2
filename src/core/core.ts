@@ -27,7 +27,7 @@ import { createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { type CheckResult, Ota } from './ota/ota.ts';
 import type { GroupKind, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
-import { type FollowEntry, type GenreEntry, type HistoryEntry, type MediaHostLib, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, MediaService, type MediaSourceInfo } from './media/service.ts';
+import { type FollowEntry, type GenresResult, type HistoryEntry, type MediaHostLib, type MediaListPage, type ListPage, type MixPage, type MixPart, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, type EnhanceJob, MediaService, type MediaSourceInfo } from './media/service.ts';
 
 /** v2-only methods (not in v1's BridgeMethods). Same envelope format. */
 export interface V2Methods {
@@ -82,11 +82,51 @@ export interface V2Methods {
   /** Add a media source from Files (or `code`); null when cancelled. */
   'media.add': { args: { code?: string } | undefined; result: MediaSourceInfo | null };
   'media.remove': { args: { sourceId: string }; result: { removed: boolean } };
-  'media.latest': { args: { sourceId: string; page?: number; filter?: PostFilter; filters?: MediaFilters }; result: MediaPage<MediaPost> };
-  'media.feed': { args: { sourceId: string; feedId: string; page?: number; filter?: PostFilter; filters?: MediaFilters }; result: MediaPage<MediaPost> };
-  'media.search': { args: { sourceId: string; query: string; page?: number; filters?: MediaFilters }; result: MediaPage<MediaPost> };
+  /**
+   * Post lists. `lane`: a name for the list on screen (e.g. "<sourceId>:latest"); a newer call in the same lane, or
+   * media.cancel, stops the older call's post-page lookups. `pending` (MediaListPage): posts whose check ran out of time.
+   */
+  'media.latest': { args: { sourceId: string; page?: number; filter?: PostFilter; filters?: MediaFilters; lane?: string }; result: MediaListPage };
+  'media.feed': { args: { sourceId: string; feedId: string; page?: number; filter?: PostFilter; filters?: MediaFilters; lane?: string }; result: MediaListPage };
+  'media.search': { args: { sourceId: string; query: string; page?: number; filters?: MediaFilters; lane?: string }; result: MediaListPage };
+  /** One page of a feed over several sources (Watch, Cosplay, a genre everywhere): interleaved, each post once by source + id. */
+  'media.mix': { args: { parts: MixPart[]; page?: number; videoOnly?: boolean; lane?: string; skip?: string[] }; result: MixPage };
+  /**
+   * The one entry for a filtered or sorted post list (one stable order across pages; see MediaService.list).
+   * `list`: latest | search | group | feed | mix (with `parts`). Page by offset/limit (limit ≤ 200, default 60).
+   * `waitMs` (default 15 s) caps how long a call waits for the gather; `refresh` drops the kept buffer.
+   */
+  'media.list': {
+    args: {
+      list: 'latest' | 'search' | 'group' | 'feed' | 'mix';
+      sourceId?: string;
+      parts?: MixPart[];
+      query?: string;
+      group?: { kind: 'person' | 'series' | 'genre'; id: string; name?: string };
+      feedId?: string;
+      filter?: PostFilter;
+      filters?: MediaFilters;
+      lane?: string;
+      offset?: number;
+      limit?: number;
+      waitMs?: number;
+      refresh?: boolean;
+    };
+    result: ListPage;
+  };
+  /** Same as media.list (the first name it had). */
+  'media.sorted': { args: V2Methods['media.list']['args']; result: ListPage };
+  /** Read another budget (25 pages / 1,000 posts / 20 s) of the lane's list and re-sort; answers like media.list. */
+  'media.more': { args: { lane: string; offset?: number; limit?: number; waitMs?: number }; result: ListPage };
+  'media.sortedMore': { args: V2Methods['media.more']['args']; result: ListPage };
+  /** Stop a lane's post-page lookups and its media.list gather (the UI left the list). */
+  'media.cancel': { args: { lane: string }; result: { cancelled: boolean } };
+  /** Photo counts of video posts (a page's `pending` posts under "Both"), at most 12 a call. */
+  'media.photoCounts': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
+  /** Write batched state now (positions, learned lengths, covers), e.g. when the player closes. */
+  'media.flush': { args: void; result: void };
   'media.groups': { args: { sourceId: string; kind: GroupKind; page?: number; query?: string }; result: MediaPage<MediaGroupRef & { count?: number; cover?: string }> };
-  'media.groupPosts': { args: { sourceId: string; group: MediaGroupRef; page?: number; filter?: PostFilter; filters?: MediaFilters }; result: MediaPage<MediaPost> };
+  'media.groupPosts': { args: { sourceId: string; group: MediaGroupRef; page?: number; filter?: PostFilter; filters?: MediaFilters; lane?: string }; result: MediaListPage };
   'media.signIn': { args: { sourceId: string }; result: { signedIn: boolean } };
   'media.genreMerge': { args: { from: string; into: string | null }; result: { ok: true } };
   'media.genreMerged': { args: { key: string }; result: string[] };
@@ -94,16 +134,29 @@ export interface V2Methods {
   'media.groupCover': { args: { sourceId: string; group: MediaGroupRef }; result: { cover: string | null } };
   /** A post's photos and videos (also records it in history); `position` = saved video resume point. */
   'media.post': { args: { sourceId: string; postId: string; peek?: boolean }; result: MediaPostDetail & { position?: number; duration?: number; following: string[]; saved: boolean } };
-  'media.saved': { args: void; result: SavedEntry[] };
+  /** My Saved list; with offset/limit one page of it (no args = all of it, as before). */
+  'media.saved': { args: { offset?: number; limit?: number } | undefined; result: SavedEntry[] };
+  /** Saved as "sourceId|postId" keys + count (no post data): ~8x smaller than media.saved. */
+  'media.savedKeys': { args: void; result: { keys: string[]; count: number } };
+  /** Which of these "sourceId|postId" keys are saved (tiles on screen, at most 2000). */
+  'media.savedHas': { args: { keys: string[] }; result: string[] };
   'media.lengths': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
   'media.downloads': { args: void; result: DownloadEntry[] };
   'media.downloadAdd': { args: { sourceId: string; post: MediaPost; id: string; files: { name: string; kind: 'photo' | 'video'; bytes: number }[] }; result: DownloadEntry };
   'media.downloadRemove': { args: { id: string }; result: { removed: boolean } };
-  'media.save': { args: { sourceId: string; post: MediaPost; on: boolean }; result: { saved: boolean } };
+  'media.downloadUpdate': {
+    args: { id: string; name: string; bytes?: number; width?: number; height?: number; fps?: number; enhanced?: '4k' | '1440p' | null; fpsKept?: boolean };
+    result: { updated: boolean; entry?: DownloadEntry };
+  };
+  'media.enhanceQueue': { args: void; result: EnhanceJob[] };
+  'media.setEnhanceQueue': { args: { jobs: EnhanceJob[] }; result: EnhanceJob[] };
+  /** count = Saved's size after it, key = the post's "sourceId|postId" (no need to re-read media.saved). */
+  'media.save': { args: { sourceId: string; post: MediaPost; on: boolean }; result: { saved: boolean; count: number; key: string } };
   'media.accountBookmark': { args: { sourceId: string; postId: string; on: boolean }; result: { saved: boolean } };
   'media.syncAccountSaves': { args: { force?: boolean }; result: { added: number } };
   'media.video': { args: { sourceId: string; ref: string }; result: MediaStream };
-  'media.progress': { args: { sourceId: string; postId: string; position: number; duration?: number }; result: void };
+  /** A video position; written batched. quiet: true = no other screen changed (don't broadcast a state refresh). */
+  'media.progress': { args: { sourceId: string; postId: string; position: number; duration?: number }; result: { quiet: true } };
   'media.history': { args: void; result: HistoryEntry[] };
   'media.history.clear': { args: { sourceId?: string; postId?: string } | undefined; result: { removed: number } };
   'media.follows': { args: void; result: FollowEntry[] };
@@ -113,7 +166,8 @@ export interface V2Methods {
   'media.hide': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: HiddenEntry[] };
   'media.setPrefs': { args: Partial<MediaPrefs>; result: MediaPrefs };
   'media.durations': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
-  'media.genres': { args: { refresh?: boolean } | undefined; result: { genres: GenreEntry[]; categories: GenreEntry[]; sources: string[]; failed: string[] } };
+  /** compact: categories carry memberKeys only; since: the version held (unchanged → { unchanged: true }, empty lists). */
+  'media.genres': { args: { refresh?: boolean; compact?: boolean; since?: string } | undefined; result: GenresResult };
   'media.follow': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: { following: boolean } };
 }
 
@@ -237,6 +291,10 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     cookie: (u, n) => platform.cookie(u, n),
     // Personal app files packed on Kasta's PC carry his gallery sources (public/media-sources/, never in this repo).
     readBundled: (rel) => host.bundle.read(`media-sources/${rel}`),
+    // Adapters wait out a site's short rate-limit window with this (ctx.sleep).
+    sleep: (ms) => platform.sleep(ms),
+    // The service's own cancellable timer: 20 s adapter call deadline, ~1.2 s lookup budget, batched writes.
+    timer: host.timers,
   });
   const personal = (): void => {
     if (__FLAVOR__ !== 'personal') throw Object.assign(new Error('Galleries are not part of this build'), { code: 'UNKNOWN_METHOD' });
@@ -345,6 +403,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     },
     'app.background': async () => {
       await app.flush();
+      // Gallery sources write their batched state (rate budgets, caches); at most 2 s.
+      await Promise.race([media.background(), platform.sleep(2000)]).catch(() => undefined);
       await platform.flushLogs();
     },
     'app.openLink': (args) => {
@@ -382,10 +442,20 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.sources': () => (personal(), media.sources()),
     'media.add': (args) => (personal(), media.add(args)),
     'media.remove': (args) => media.remove(sid(args)),
-    'media.latest': (args) => media.latest(sid(args), args.page, args.filter, args.filters),
-    'media.search': (args) => media.search(sid(args), text(args.query, 'query'), args.page, args.filters),
+    'media.latest': (args) => media.latest(sid(args), args.page, args.filter, args.filters, args.lane),
+    'media.search': (args) => media.search(sid(args), text(args.query, 'query'), args.page, args.filters, args.lane),
+    'media.mix': (args) => (personal(), media.mix(args?.parts, args?.page, { videoOnly: args?.videoOnly, lane: args?.lane, skip: args?.skip })),
+    'media.list': (args) => (personal(), media.list(args)),
+    'media.sorted': (args) => (personal(), media.list(args)),
+    'media.more': (args) => (personal(), media.more(args?.lane, args)),
+    'media.sortedMore': (args) => (personal(), media.more(args?.lane, args)),
+    'media.cancel': (args) => (personal(), Promise.resolve(media.cancel(args?.lane))),
+    'media.photoCounts': (args) => (personal(), media.photoCountsOf(sid(args), args.ids)),
+    'media.flush': () => (personal(), media.flush()),
+    'media.savedKeys': () => (personal(), media.savedKeys()),
+    'media.savedHas': (args) => (personal(), media.savedHas(args?.keys)),
     'media.groups': (args) => media.groups(sid(args), args.kind, args.page, args.query),
-    'media.groupPosts': (args) => media.groupPosts(sid(args), args.group, args.page, args.filter, args.filters),
+    'media.groupPosts': (args) => media.groupPosts(sid(args), args.group, args.page, args.filter, args.filters, args.lane),
     // The user signs in themself in the visible site sheet; the app only checks the session cookie afterwards.
     'media.signIn': async (args) => {
       const s = await media.signInOf(sid(args));
@@ -401,17 +471,20 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     },
     'media.groupCover': (args) => media.groupCover(sid(args), args.group),
     'media.post': (args) => media.post(sid(args), text(args.postId, 'postId'), args.peek === true),
-    'media.feed': (args) => media.feed(sid(args), text(args.feedId, 'feedId'), args.page, args.filter, args.filters),
+    'media.feed': (args) => media.feed(sid(args), text(args.feedId, 'feedId'), args.page, args.filter, args.filters, args.lane),
     'media.video': (args) => media.video(sid(args), text(args.ref, 'ref')),
     'media.progress': (args) => media.progress(sid(args), text(args.postId, 'postId'), args.position, args.duration),
     'media.history': () => (personal(), media.history()),
     'media.history.clear': (args) => (personal(), media.clearHistory(typeof args?.sourceId === 'string' ? args.sourceId : undefined, typeof args?.postId === 'string' ? args.postId : undefined)),
     'media.follows': () => (personal(), media.follows()),
-    'media.saved': () => (personal(), media.saved()),
+    'media.saved': (args) => (personal(), media.saved(args ?? undefined)),
     'media.lengths': (args) => (personal(), media.lengths(sid(args), args.ids)),
     'media.downloads': () => (personal(), media.downloads()),
     'media.downloadAdd': (args) => (personal(), media.downloadAdd(sid(args), args.post, args.id, args.files)),
     'media.downloadRemove': (args) => (personal(), media.downloadRemove(args.id)),
+    'media.downloadUpdate': (args) => (personal(), media.downloadUpdate(args.id, args.name, args)),
+    'media.enhanceQueue': () => (personal(), media.enhanceQueue()),
+    'media.setEnhanceQueue': (args) => (personal(), media.setEnhanceQueue(args.jobs)),
     'media.save': (args) => (personal(), media.save(sid(args), args.post, args.on)),
     'media.syncAccountSaves': (args) => (personal(), media.syncAccountSaves(args.force === true)),
     'media.accountBookmark': (args) => (personal(), media.accountBookmark(sid(args), text(args.postId, 'postId'), args.on)),
@@ -419,7 +492,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.hide': (args) => (personal(), media.hide(typeof args.sourceId === 'string' ? args.sourceId : '', args.group, args.on)),
     'media.setPrefs': (args) => (personal(), media.setPrefs(args)),
     'media.durations': (args) => (personal(), media.durationsOf(sid(args), args.ids)),
-    'media.genres': (args) => (personal(), media.genres(args?.refresh === true)),
+    'media.genres': (args) => (personal(), media.genres(args?.refresh === true, { compact: args?.compact, since: args?.since })),
     'media.genreMerge': (args) => (personal(), media.genreMerge(args?.from, args?.into ?? null)),
     'media.genreMerged': (args) => (personal(), media.genreMergedInto(args?.key)),
     'media.image': (args) => media.image(sid(args), args.url),

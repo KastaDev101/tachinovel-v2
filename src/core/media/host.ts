@@ -42,6 +42,10 @@ export interface MediaHostDeps {
   log(level: LogLevel, message: string): void;
   /** Requests in flight per adapter (default 4). */
   maxConcurrent?: number;
+  /** The adapter's small on-device values (ctx.storage; keys already checked). Missing: kept in memory. */
+  storage?: { get(key: string): Promise<string | null>; set(key: string, value: string | null): Promise<void> };
+  /** A timer (ctx.sleep). Missing: adapters get no ctx.sleep. */
+  sleep?(ms: number): Promise<void>;
 }
 
 export class MediaAdapterError extends Error {
@@ -184,6 +188,36 @@ export function limiter(max: number): <T>(task: () => Promise<T>) => Promise<T> 
 export const MAX_RESPONSE_CHARS = 8_000_000;
 /** An adapter's POST body (a "load more" form) at most this long. */
 export const MAX_POST_CHARS = 65_536;
+/** ctx.storage: key format and the largest value. */
+export const STORAGE_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export const MAX_STORAGE_CHARS = 2_000_000;
+/** ctx.sleep waits at most this long. */
+export const MAX_SLEEP_MS = 60_000;
+
+/** ctx.storage over the host's store (or memory), with keys and sizes checked. */
+function adapterStorage(deps: MediaHostDeps, label: string): NonNullable<MediaContext['storage']> {
+  const memory = new Map<string, string>();
+  const backing = deps.storage ?? {
+    get: (k: string) => Promise.resolve(memory.get(k) ?? null),
+    set: (k: string, v: string | null) => {
+      if (v === null) memory.delete(k);
+      else memory.set(k, v);
+      return Promise.resolve();
+    },
+  };
+  const checkKey = (key: unknown): string => {
+    if (typeof key !== 'string' || !STORAGE_KEY_RE.test(key)) throw new MediaAdapterError(`${label}: storage keys are lower-case letters, digits, . _ - (max 64)`);
+    return key;
+  };
+  return {
+    get: async (key) => backing.get(checkKey(key)),
+    set: async (key, value) => {
+      const k = checkKey(key);
+      if (value !== null && (typeof value !== 'string' || value.length > MAX_STORAGE_CHARS)) throw new MediaAdapterError(`${label}: a stored value must be text under 2 MB`);
+      await backing.set(k, value);
+    },
+  };
+}
 
 export function createMediaContext(deps: MediaHostDeps, label: string): MediaContext {
   const limit = limiter(Math.max(1, deps.maxConcurrent ?? 4));
@@ -228,6 +262,15 @@ export function createMediaContext(deps: MediaHostDeps, label: string): MediaCon
       return deps.cookie ? String(deps.cookie(url, name) ?? '') : '';
     },
     log: (message) => deps.log('info', `[${label}] ${String(message)}`),
+    storage: adapterStorage(deps, label),
+    ...(deps.sleep
+      ? {
+          sleep: (ms: number) => {
+            const n = typeof ms === 'number' && Number.isFinite(ms) ? Math.min(MAX_SLEEP_MS, Math.max(0, ms)) : 0;
+            return deps.sleep?.(n) ?? Promise.resolve();
+          },
+        }
+      : {}),
   };
 }
 

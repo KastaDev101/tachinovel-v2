@@ -85,6 +85,13 @@ class MainViewController: CAPBridgeViewController {
     override open func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
         let config = super.webViewConfiguration(for: instanceConfiguration)
         config.setURLSchemeHandler(Self.videoProxy, forURLScheme: GalleryVideoProxy.scheme)
+        // ProMotion: WebKit holds page animations near 60 fps unless told otherwise (Info.plist's
+        // CADisableMinimumFrameDurationOnPhone lets the app itself run at 120 Hz). Only when this WebKit has it.
+        let near60 = NSSelectorFromString("_setPreferPageRenderingUpdatesNear60FPSEnabled:")
+        if config.preferences.responds(to: near60), let imp = config.preferences.method(for: near60) {
+            typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
+            unsafeBitCast(imp, to: SetBool.self)(config.preferences, near60, false)
+        }
         return config
     }
 

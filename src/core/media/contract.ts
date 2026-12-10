@@ -54,9 +54,18 @@ export interface MediaFilters {
   type?: PostFilter;
 }
 
+/** The lists a sort can be declared for in MediaFilterSupport.sortsOn (groups = a person/series/genre's posts). */
+export type MediaSortEntry = 'latest' | 'search' | 'groups' | 'feed';
+
 /** Which MediaFilters the adapter applies on the site (the app shows only those controls). */
 export interface MediaFilterSupport {
   sorts?: MediaSort[];
+  /**
+   * Where each sort works, when it differs per list (e.g. most viewed only in search). A list named here sorts
+   * only by the sorts listed for it; a list not named uses `sorts`. A sort the site doesn't do on a list is done by
+   * the app over a gathered buffer (media.list). A site sort is taken as one order across pages, even if loose.
+   */
+  sortsOn?: Partial<Record<MediaSortEntry, MediaSort[]>>;
   duration?: boolean;
   quality?: boolean;
   within?: boolean;
@@ -101,6 +110,8 @@ export interface MediaPost {
 
 export interface MediaPhoto {
   url: string;
+  /** A small version for the post's photo grid (optional; the grid falls back to `url`). */
+  thumb?: string;
   width?: number;
   height?: number;
 }
@@ -163,6 +174,14 @@ export interface MediaAdapter {
   latestLabel?: string;
   /** The site's own search order is best (personal ranking): the app never swaps in a most-popular sort. */
   keepsOrder?: boolean;
+  /**
+   * Post pages the app may open per list page (and per tile-length request) to learn lengths or photo counts the
+   * list didn't show (default 24 per page, 12 per request). 0 = the lists already carry everything the site knows
+   * (e.g. a rate-limited site where every post page is a counted call): the app never opens posts for that.
+   */
+  lookupBudget?: number;
+  /** The app is going to the background: write any state the adapter batches (ctx.storage) now. */
+  flush?(): Promise<void>;
   /** Bookmarks (on) or un-bookmarks a post on the user's own site account. */
   bookmark?(postId: string, on: boolean): Promise<void>;
   /** More post lists shown as their own tabs after latest (e.g. the user's bookmarks): id + tab name, at most 4. */
@@ -223,6 +242,17 @@ export interface MediaContext {
   /** A cookie the app holds for an https URL's site ('' when none), e.g. a CSRF token the site wants echoed in a header. */
   cookie(url: string, name: string): string;
   log(message: string): void;
+  /**
+   * Small text values the adapter keeps on the device between launches (e.g. a site's rate-limit budget, a response
+   * cache). Keys: lower-case letters, digits, . _ - (max 64; start them with the adapter id); values up to 2 MB;
+   * set(key, null) deletes. Missing in app builds before it: adapters keep such state in memory then.
+   */
+  storage?: {
+    get(key: string): Promise<string | null>;
+    set(key: string, value: string | null): Promise<void>;
+  };
+  /** Resolves after ms (at most 60 s), e.g. to wait for a rate-limit window. Missing in app builds before it. */
+  sleep?(ms: number): Promise<void>;
 }
 
 export interface MediaModule {

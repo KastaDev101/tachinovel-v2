@@ -75,6 +75,9 @@
 		92E94E3E64A6749DB72C3452 /* GalleryHLS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FBB92DE14B01039109DD116 /* GalleryHLS.swift */; };
 		9441125A4A7100093E9A2940 /* GalleryMP4Mux.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1067B960033F7ECD39B76B6B /* GalleryMP4Mux.swift */; };
 		2CD6BF0DEE9C6CD1744FF48F /* GalleryTSDemux.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3DFAE3F3E4C944F1FD7FFFD /* GalleryTSDemux.swift */; };
+		50E18203AEF19C4D8F883DBD /* GalleryEnhance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E2C921C6876E35A3F1C39C5 /* GalleryEnhance.swift */; };
+		14C2040F74975EE75F71C8BE /* GalleryEnhanceRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F1FEACE2D3460E809CC9C4 /* GalleryEnhanceRun.swift */; };
+		F1864060F53680DB440F11C8 /* GalleryEnhanceScalers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13A1EF6F2E037DB4C35B0879 /* GalleryEnhanceScalers.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -157,6 +160,9 @@
 		4FBB92DE14B01039109DD116 /* GalleryHLS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryHLS.swift"; sourceTree = "<group>"; };
 		1067B960033F7ECD39B76B6B /* GalleryMP4Mux.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryMP4Mux.swift"; sourceTree = "<group>"; };
 		B3DFAE3F3E4C944F1FD7FFFD /* GalleryTSDemux.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryTSDemux.swift"; sourceTree = "<group>"; };
+		0E2C921C6876E35A3F1C39C5 /* GalleryEnhance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryEnhance.swift"; sourceTree = "<group>"; };
+		B6F1FEACE2D3460E809CC9C4 /* GalleryEnhanceRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryEnhanceRun.swift"; sourceTree = "<group>"; };
+		13A1EF6F2E037DB4C35B0879 /* GalleryEnhanceScalers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryEnhanceScalers.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -276,6 +282,9 @@
 				4FBB92DE14B01039109DD116 /* GalleryHLS.swift */,
 				1067B960033F7ECD39B76B6B /* GalleryMP4Mux.swift */,
 				B3DFAE3F3E4C944F1FD7FFFD /* GalleryTSDemux.swift */,
+				0E2C921C6876E35A3F1C39C5 /* GalleryEnhance.swift */,
+				B6F1FEACE2D3460E809CC9C4 /* GalleryEnhanceRun.swift */,
+				13A1EF6F2E037DB4C35B0879 /* GalleryEnhanceScalers.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -461,6 +470,9 @@
 				92E94E3E64A6749DB72C3452 /* GalleryHLS.swift in Sources */,
 				9441125A4A7100093E9A2940 /* GalleryMP4Mux.swift in Sources */,
 				2CD6BF0DEE9C6CD1744FF48F /* GalleryTSDemux.swift in Sources */,
+				50E18203AEF19C4D8F883DBD /* GalleryEnhance.swift in Sources */,
+				14C2040F74975EE75F71C8BE /* GalleryEnhanceRun.swift in Sources */,
+				F1864060F53680DB440F11C8 /* GalleryEnhanceScalers.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

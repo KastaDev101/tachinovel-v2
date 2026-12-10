@@ -185,7 +185,16 @@ export function installV1Hooks(): void {
     queued = true;
     requestAnimationFrame(apply);
   };
-  new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });
+  // Only v1's own DOM needs the hooks (share hiding, extra rows): changes inside v2's own screens (panels, class
+  // tn-v: galleries, feed time labels, tiles) never draw a share control, and re-scanning every button on each of
+  // them cost 100-1450 ms of main-thread time while scrolling grids and swiping reels.
+  new MutationObserver((records) => {
+    if (queued) return;
+    for (const r of records) {
+      const t = r.target instanceof Element ? r.target : r.target.parentElement;
+      if (!t?.closest('.tn-v')) return schedule();
+    }
+  }).observe(document.body, { childList: true, subtree: true });
   const refresh = (): void =>
     void Narration.voiceSettings()
       .then((v) => {

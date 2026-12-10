@@ -32,7 +32,7 @@ describe('Diagnostics with crash reports (PC shell)', () => {
     await shell?.close();
   });
 
-  it('lists the MetricKit problems and shares the reports', async () => {
+  it('lists the MetricKit problems and builds the crash-report row (never shown: no sharing)', async () => {
     const page = shell.page;
     await page.getByTestId('screen-library').waitFor({ timeout: 20_000 });
     const skip = page.getByTestId('onboarding-skip');
@@ -44,29 +44,34 @@ describe('Diagnostics with crash reports (PC shell)', () => {
     await screen.waitFor({ timeout: 5000 });
 
     await expect.poll(() => screen.getByText(/MetricKit 2026-10-05 Crash: EXC_BAD_ACCESS \(SIGSEGV\)/).count(), { timeout: 5000 }).toBeGreaterThan(0);
+    // The crash-report row is still built and counted, but never shown: sharing is off app-wide (owner's rule,
+    // 2026-12-09, src/ui/native/no-share.ts hides it and the transport refuses diagnostics.shareReports).
     const share = page.getByTestId('diagnostics-share-crash-reports');
-    await expect.poll(() => share.isVisible(), { timeout: 5000 }).toBe(true);
+    await expect.poll(() => share.getAttribute('hidden'), { timeout: 5000 }).not.toBeNull();
     expect(await share.textContent()).toBe('Share 5 Crash & Hang Reports');
+    expect(await share.isVisible()).toBe(false);
     await page.screenshot({ path: path.join(shots, 'diagnostics.png') });
 
-    // A tinted row of the list right under Copy Full Diagnostics (cleanup 1, 2026-10-15: no floating bar over it).
+    // The rows sit right under Copy Full Diagnostics (cleanup 1, 2026-10-15: no floating bar over them).
     expect(await screen.evaluate((el) => el.querySelector('[data-testid="diagnostics-copy"]')?.nextElementSibling?.getAttribute('data-testid'))).toBe('diagnostics-share-crash-reports');
     expect(await share.locator('.row-title.is-tint').count()).toBe(1);
-    // Dynamic Type: at the largest size the UI follows (root 1.6 × 17 px, see src/ui/native/type.ts) the
-    // row's text scales with v1's and still fits (the row grows instead of clipping).
-    const metrics = () => share.locator('.row-title').evaluate((el) => ({ font: parseFloat(getComputedStyle(el).fontSize), clipped: el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight }));
+    // Dynamic Type: at the largest size the UI follows (root 1.6 × 17 px, see src/ui/native/type.ts) a row's text
+    // scales with v1's and still fits (the row grows instead of clipping). Measured on the visible Voice Speed Test row.
+    const row = page.getByTestId('diagnostics-voice-speed');
+    await expect.poll(() => row.isVisible(), { timeout: 5000 }).toBe(true);
+    const metrics = () => row.locator('.row-title').evaluate((el) => ({ font: parseFloat(getComputedStyle(el).fontSize), clipped: el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight }));
     const base = (await metrics()).font;
     await page.addStyleTag({ content: 'html{font-size:27.2px !important}' });
     await expect.poll(async () => (await metrics()).font).toBeCloseTo(base * 1.6, 1);
     expect((await metrics()).clipped).toBe(false);
     await page.screenshot({ path: path.join(shots, 'diagnostics-large-text.png') });
 
-    await share.click();
-    await expect.poll(() => existsSync(path.join(shell.core.localAppDir, 'logs', 'metrickit-export.json')), { timeout: 5000 }).toBe(true);
+    // Nothing was shared: the export file is only written by diagnostics.shareReports.
+    expect(existsSync(path.join(shell.core.localAppDir, 'logs', 'metrickit-export.json'))).toBe(false);
 
-    // Leaving the screen takes the row with it.
+    // Leaving the screen takes the rows with it.
     await screen.getByTestId('nav-back').click();
-    await expect.poll(() => share.isVisible(), { timeout: 3000 }).toBe(false);
+    await expect.poll(() => row.isVisible(), { timeout: 3000 }).toBe(false);
     expect(shell.pageErrors).toEqual([]);
   });
 });

@@ -5,15 +5,21 @@
  * Files:
  *   local  media/sources/index.json   [{ id, name, site, version, icon, groupLabels, file, addedAt }]
  *   local  media/sources/<id>.js      the adapter file as added (device only, never synced or bundled)
- *   local  media/state.json           follows, history, resume points (device only: never synced to iCloud;
- *                                     an older synced copy is moved here once and removed from iCloud)
- *   local  media/covers.json          group → cover URL cache (the newest post's cover)
+ *   local  media/state.json           v2: follows + the enhance queue (device only: never synced to iCloud; an older
+ *                                     synced copy is moved here once and removed from iCloud). A v1 file (everything
+ *                                     in one) is split once into the files below; the original is kept as
+ *                                     media/state.v1.bak.json.
+ *   local  media/saved.json, downloads.json, history.json, progress.json (video positions, written batched),
+ *          account-synced.json        the other parts of the state, one file each (a change writes only its part)
+ *   local  media/covers.json          group → cover URL cache (the newest post's cover; LRU, MAX_COVERS; batched)
+ *   local  media/adapter-store/<key>  an adapter's own small values (ctx.storage: rate budgets, response caches;
+ *                                     LRU-capped at MAX_ADAPTER_KEYS keys / MAX_ADAPTER_STORE_CHARS)
  */
 import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
 import type { GroupKind, MediaAdapter, MediaFilterSupport, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaSort, MediaStream, MediaWithin, PostFilter } from './contract.ts';
 import { probeLength } from './probe.ts';
 import { mediaUrl } from './blocklist.ts';
-import { APP_SORTS, DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN } from './contract.ts';
+import { APP_SORTS, DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN, type MediaSortEntry } from './contract.ts';
 import type { MediaHttpResponse } from './contract.ts';
 import { isAiMade, isAiTag } from './ai-filter.ts';
 
@@ -53,7 +59,31 @@ export interface GenreEntry {
   sources: { sourceId: string; group: MediaGroupRef; count?: number }[];
   /** A category (umbrella tag): one line about it, and the genres it holds. */
   description?: string;
+  /** Full copies of the category's genres (left out when media.genres is asked `compact`). */
   members?: GenreEntry[];
+  /** The category's genres by key (always on categories): resolve them against `genres`. */
+  memberKeys?: string[];
+}
+
+export interface GenresResult {
+  genres: GenreEntry[];
+  categories: GenreEntry[];
+  sources: string[];
+  failed: string[];
+  /** Changes whenever the merged list would; hand it back as `since` to skip an unchanged list. */
+  version: string;
+  /** `since` matched: nothing changed, the lists are empty (keep the copy you have). */
+  unchanged?: true;
+}
+
+/** A short, stable fingerprint of a string (FNV-1a, 32 bit, plus its length). */
+export function shortHash(s: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${(h >>> 0).toString(36)}-${s.length.toString(36)}`;
 }
 
 /** Site filler words that don't change what a genre is ("Asian Videos" = "Asian"). */
@@ -119,6 +149,20 @@ export interface MediaPrefs {
   searchOrder: 'popular' | 'match';
   /** People/series I never want to see (by source + id) and genres (by name, every source). */
   hidden: HiddenEntry[];
+  /** Downloaded videos are enhanced (AI upscale) to this size; 'off' keeps the original. */
+  enhanceTarget: EnhanceTarget;
+  /** Enhanced videos slower than this are made this smooth (in-between frames): 60, or 120 on 120 Hz screens. */
+  enhanceFps: 60 | 120;
+}
+
+export type EnhanceTarget = '4k' | '1440p' | 'off';
+
+/** One video waiting to be enhanced (ERO › Downloads; the queue survives a relaunch). */
+export interface EnhanceJob {
+  /** Download folder id and the file's name in it. */
+  id: string;
+  name: string;
+  target: '4k' | '1440p';
 }
 
 export interface HiddenEntry {
@@ -134,6 +178,19 @@ const MAX_DURATIONS = 5000;
 /** Post pages read per list page to learn lengths (3 at a time) while a length filter is on. */
 const DURATION_LOOKUPS = 24;
 const LENGTHS_PER_CALL = 12;
+/** ctx.storage files (one per key) and the key format (host.ts checks it too). */
+const ADAPTER_STORE = 'media/adapter-store';
+const ADAPTER_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+/** Account bookmark sync: pages read on the first run / later runs, and pages in a row with nothing new before it stops. */
+const SYNC_FIRST_PAGES = 25;
+const SYNC_PAGES = 8;
+const SYNC_FIRST_EMPTY_STOP = 2;
+
+/** How many post pages the app may open per list page for this adapter (its lookupBudget, else the default). */
+export function lookupBudgetOf(a: Pick<MediaAdapter, 'lookupBudget'>, fallback: number): number {
+  const b = a.lookupBudget;
+  return typeof b === 'number' && Number.isFinite(b) && b >= 0 ? Math.min(fallback, Math.floor(b)) : fallback;
+}
 /** ~15 MB images at most (base64). */
 const MAX_IMAGE_BASE64 = 20_000_000;
 
@@ -158,7 +215,7 @@ export interface HistoryEntry {
 }
 
 export interface MediaState {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   follows: FollowEntry[];
   history: HistoryEntry[];
   /** My Saved list (newest first), across every source; on this device only, like follows and history. */
@@ -168,6 +225,21 @@ export interface MediaState {
   /** Per source: post ids already copied from the user's account bookmarks into Saved (never copied twice, so a
    *  post removed from Saved stays removed). */
   accountSynced?: Record<string, string[]>;
+  /** Videos waiting to be enhanced, in order. */
+  enhanceQueue?: EnhanceJob[];
+}
+
+/** A downloaded file. width/height/fps: the video as saved (read from the file); enhanced: the size it was enhanced to. */
+export interface DownloadFile {
+  name: string;
+  kind: 'photo' | 'video';
+  bytes: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+  enhanced?: '4k' | '1440p';
+  /** Enhanced, but the phone couldn't make in-between frames: the frame rate is the source's (not asked again). */
+  fpsKept?: boolean;
 }
 
 export interface DownloadEntry {
@@ -176,7 +248,7 @@ export interface DownloadEntry {
   at: number;
   /** Folder id under the app's downloads folder and its files (names only: the app's folder path can change). */
   id: string;
-  files: { name: string; kind: 'photo' | 'video'; bytes: number }[];
+  files: DownloadFile[];
 }
 
 export interface SavedEntry {
@@ -201,6 +273,8 @@ export interface MediaHostLib {
       log(level: LogLevel, message: string): void;
       sha256Hex?(text: string): string;
       cookie?(url: string, name: string): string;
+      storage?: { get(key: string): Promise<string | null>; set(key: string, value: string | null): Promise<void> };
+      sleep?(ms: number): Promise<void>;
     },
     label?: string,
   ): MediaAdapter;
@@ -225,6 +299,71 @@ export interface MediaServiceDeps {
   cookie?(url: string, name: string): string;
   /** A file baked into this app file under public/media-sources/ (relative to it), or null. */
   readBundled?(rel: string): string | null;
+  /** A timer for adapters (ctx.sleep: waiting out a site's rate-limit window). */
+  sleep?(ms: number): Promise<void>;
+  /**
+   * A cancellable timer for the service itself (adapter call timeouts, the lookup time budget, batched state writes).
+   * Missing (old hosts, some tests): no timeouts, no lookup time budget, and batched writes wait for flush().
+   */
+  timer?: { set(ms: number, cb: () => void): number; clear(id: number): void };
+  /** Overrides for tests: adapter call timeout, lookup time budget per page, progress write interval (ms). */
+  limits?: Partial<MediaLimits>;
+}
+
+export interface MediaLimits {
+  /** Every adapter call (lists, posts, videos, bookmarks) fails with a retryable TIMEOUT after this. */
+  callMs: number;
+  /** Post-page lookups for "Both" and length filters stop starting new reads after this, per list page. */
+  lookupMs: number;
+  /** Video positions are written at most this often (and on flush / background). */
+  progressMs: number;
+  /** Other batched writes (group covers, learned lengths) wait this long. */
+  batchMs: number;
+  /** One media.list gather run (and each media.more) reads at most this many pages, posts and milliseconds. */
+  listPages: number;
+  listPosts: number;
+  listMs: number;
+}
+
+/**
+ * A post list page as the core answers it. `pending`: posts whose check (photos for "Both", length for a length filter)
+ * didn't finish within the page's time budget; they are not in `items`. The UI may ask media.photoCounts /
+ * media.lengths for them and add those that pass (older UIs ignore the field: those posts simply don't show).
+ */
+export interface MediaListPage extends MediaPage<MediaPost> {
+  pending?: MediaPost[];
+}
+
+interface LookupCtl {
+  /** Out of time, or a newer request in the same lane. */
+  over(): boolean;
+  /** Waits for `p`, or until the time budget ends. */
+  wait(p: Promise<unknown>): Promise<void>;
+  end(): void;
+  ended: boolean;
+}
+
+export const DEFAULT_LIMITS: MediaLimits = { callMs: 20_000, lookupMs: 1200, progressMs: 10_000, batchMs: 3000, listPages: 25, listPosts: 1000, listMs: 20_000 };
+/** A list page carries at most this many posts (a broken or hostile adapter can't push megabyte pages over the bridge). */
+export const MAX_PAGE_ITEMS = 500;
+/** Group pages (people, series, genres) at most this many (a group is ~10x smaller than a post). */
+export const MAX_GROUP_ITEMS = 1000;
+/** ctx.storage: at most this many keys and this many characters in all; the least recently used go first. */
+export const MAX_ADAPTER_KEYS = 200;
+export const MAX_ADAPTER_STORE_CHARS = 16_000_000;
+/** Group cover cache size (least recently used dropped). */
+export const MAX_COVERS = 3000;
+
+/** Adapter methods that call the site (each gets the call deadline). flush() is capped by its caller. */
+const GUARDED = ['latest', 'search', 'groups', 'groupPosts', 'post', 'resolveVideo', 'feed', 'bookmark'] as const;
+
+/** The key a post is known by across sources (ids collide between sites: "p1" on two sources are two posts). */
+export function postKey(sourceId: string, postId: string): string {
+  return `${sourceId}|${postId}`;
+}
+
+function timeoutError(what: string): Error {
+  return Object.assign(new Error(`${what} took too long to answer. Try again.`), { code: 'TIMEOUT', retryable: true });
 }
 
 function invalid(message: string): Error {
@@ -249,9 +388,15 @@ function filterOf(v: unknown): PostFilter {
 export function filterSupportOf(v: unknown): MediaFilterSupport | undefined {
   const o = v as Partial<Record<keyof MediaFilterSupport, unknown>> | null;
   if (!o || typeof o !== 'object') return undefined;
-  const sorts = Array.isArray(o.sorts) ? MEDIA_SORTS.filter((s) => (o.sorts as unknown[]).includes(s)) : [];
+  const sortsOf = (v: unknown): MediaSort[] => (Array.isArray(v) ? MEDIA_SORTS.filter((s) => (v as unknown[]).includes(s)) : []);
+  const sorts = sortsOf(o.sorts);
+  // Per list: an empty array is kept (the site sorts nothing on that list).
+  const on = o.sortsOn && typeof o.sortsOn === 'object' ? (o.sortsOn as Record<string, unknown>) : null;
+  const sortsOn: Partial<Record<MediaSortEntry, MediaSort[]>> = {};
+  if (on) for (const e of SORT_ENTRIES) if (Array.isArray(on[e])) sortsOn[e] = sortsOf(on[e]);
   const out: MediaFilterSupport = {
     ...(sorts.length > 0 ? { sorts } : {}),
+    ...(Object.keys(sortsOn).length > 0 ? { sortsOn } : {}),
     ...(o.duration === true ? { duration: true } : {}),
     ...(o.quality === true ? { quality: true } : {}),
     ...(o.within === true ? { within: true } : {}),
@@ -279,13 +424,34 @@ export function byPopularity(items: MediaPost[]): MediaPost[] {
     .map((x) => x.p);
 }
 
-/** The filters a source sees: the app's own sorts (shortest, highest quality) stay in the app. */
-function forSite(f: MediaFilters): MediaFilters {
+/**
+ * The filters a source sees: the app's own sorts (shortest, highest quality) stay in the app unless the adapter
+ * declares it sorts that way itself (filters.sorts).
+ */
+function forSite(f: MediaFilters, a?: Pick<MediaAdapter, 'filters'>, entry?: MediaSortEntry): MediaFilters {
   // Sites know videos and photos only: "both" asks for videos, and the app keeps those that also have photos.
   const g: MediaFilters = f.type === 'both' ? { ...f, type: 'video' } : f;
-  if (!g.sort || !APP_SORTS.includes(g.sort)) return g;
+  if (!g.sort || !APP_SORTS.includes(g.sort) || siteSorts(a, g.sort, entry)) return g;
   const { sort: _s, ...rest } = g;
   return rest;
+}
+
+const SORT_ENTRIES: MediaSortEntry[] = ['latest', 'search', 'groups', 'feed'];
+
+/** The sorts an adapter does on the site for one list (sortsOn for that list, else sorts). */
+export function siteSortsOf(a: Pick<MediaAdapter, 'filters'> | undefined, entry?: MediaSortEntry): MediaSort[] {
+  const sup = a ? filterSupportOf(a.filters) : undefined;
+  return (entry ? sup?.sortsOn?.[entry] : undefined) ?? sup?.sorts ?? [];
+}
+
+/** Does the adapter sort this way on the site itself for this list (taken as one order across pages)? */
+export function siteSorts(a: Pick<MediaAdapter, 'filters'> | undefined, sort: MediaSort | undefined, entry?: MediaSortEntry): boolean {
+  return !!sort && siteSortsOf(a, entry).includes(sort);
+}
+
+/** The sortsOn list a MixPart reads from. */
+function entryOf(list: MixPart['list']): MediaSortEntry {
+  return list === 'groupPosts' ? 'groups' : list;
 }
 
 /** The kind an adapter is asked for (sites know videos and photos only). */
@@ -323,9 +489,11 @@ const WITHIN_MS: Record<MediaWithin, number> = { day: 86_400_000, week: 7 * 86_4
 
 /** Does a post fit the filters, as far as its known fields tell? (Unknown fields pass: the adapter filtered on the site.) */
 export function postPasses(p: MediaPost, f: MediaFilters, now: number): boolean {
-  // The four kinds don't overlap: a post with videos and photos is under Both, not Videos or Photos.
+  // Videos = every post with a video (Both is the part of it that also has photos); Photos = posts without one.
+  // Videos used to leave out posts with photos too, which emptied it on sites whose videos all come with a photo
+  // set (the owner saw "No matches" on Latest > Videos).
   const both = p.hasVideo && (p.photoCount ?? 0) > 0;
-  if (f.type === 'video' && (!p.hasVideo || both)) return false;
+  if (f.type === 'video' && !p.hasVideo) return false;
   if (f.type === 'photo' && p.hasVideo) return false;
   if (f.type === 'both' && !both) return false;
   if (p.durationSec !== undefined && (f.minMinutes !== undefined || f.maxMinutes !== undefined)) {
@@ -371,7 +539,8 @@ export function cleanPost(p: unknown): MediaPost | null {
     ...(typeof o.date === 'string' ? { date: o.date } : {}),
     hasVideo: o.hasVideo === true,
     ...(typeof o.photoCount === 'number' && o.photoCount >= 0 ? { photoCount: Math.floor(o.photoCount) } : {}),
-    ...(num(o.durationSec, 0, 100_000) !== undefined ? { durationSec: Math.round(num(o.durationSec, 0, 100_000) ?? 0) } : {}),
+    // 0 s is a site's "unknown", not a length: left out so the length lookups fill it in.
+    ...(num(o.durationSec, 1, 100_000) !== undefined ? { durationSec: Math.round(num(o.durationSec, 1, 100_000) ?? 0) } : {}),
     ...(num(o.height, 100, 10_000) !== undefined ? { height: Math.round(num(o.height, 100, 10_000) ?? 0) } : {}),
     ...(num(o.views, 0, 1e13) !== undefined ? { views: Math.round(num(o.views, 0, 1e13) ?? 0) } : {}),
     ...(num(o.rating, 0, 100) !== undefined ? { rating: Math.round(num(o.rating, 0, 100) ?? 0) } : {}),
@@ -397,11 +566,19 @@ function cleanGroup(g: unknown): (MediaGroupRef & { count?: number; cover?: stri
   };
 }
 
-function cleanPage<T>(p: unknown, clean: (x: unknown) => T | null): MediaPage<T> {
+/** An adapter's page, cleaned; at most `max` items are kept (cleaning stops there, so a huge page costs little). */
+export function cleanPage<T>(p: unknown, clean: (x: unknown) => T | null, max = MAX_PAGE_ITEMS): MediaPage<T> {
   const o = p as Partial<MediaPage<unknown>> | null;
   if (!o || typeof o !== 'object' || !Array.isArray(o.items)) throw new Error('The source returned no list');
+  const items: T[] = [];
+  for (const x of o.items) {
+    const c = clean(x);
+    if (c === null) continue;
+    items.push(c);
+    if (items.length >= max) break;
+  }
   return {
-    items: o.items.flatMap((x) => clean(x) ?? []),
+    items,
     hasNext: o.hasNext === true,
     ...(typeof o.total === 'number' ? { total: o.total } : {}),
   };
@@ -414,7 +591,9 @@ export function cleanDetail(p: unknown): MediaPostDetail {
   const photos = (Array.isArray(o.photos) ? o.photos : []).flatMap((ph) => {
     const url = safeUrl(ph?.url);
     if (!url) return [];
-    return [{ url, ...(typeof ph.width === 'number' && ph.width > 0 ? { width: ph.width } : {}), ...(typeof ph.height === 'number' && ph.height > 0 ? { height: ph.height } : {}) }];
+    // A small version for the photo grid; same URL checks as the full photo (dropped when bad or the same).
+    const thumb = safeUrl(ph.thumb);
+    return [{ url, ...(thumb && thumb !== url ? { thumb } : {}), ...(typeof ph.width === 'number' && ph.width > 0 ? { width: ph.width } : {}), ...(typeof ph.height === 'number' && ph.height > 0 ? { height: ph.height } : {}) }];
   });
   const videos = (Array.isArray(o.videos) ? o.videos : []).flatMap((v) => {
     if (!v || typeof v.ref !== 'string' || !v.ref) return [];
@@ -485,6 +664,152 @@ export function feedsOf(v: unknown): { id: string; name: string }[] | undefined 
   return out.length ? out : undefined;
 }
 
+/** One list in a mixed feed (media.mix). */
+export interface MixPart {
+  sourceId: string;
+  list: 'latest' | 'search' | 'feed' | 'groupPosts';
+  query?: string;
+  feedId?: string;
+  group?: MediaGroupRef;
+  filter?: PostFilter;
+  filters?: MediaFilters;
+}
+
+/** A mixed feed page: posts carry their sourceId; `done`: sources whose list ended (or failed); `failed`: failed now. */
+export interface MixPage extends MediaPage<MediaPost & { sourceId: string }> {
+  done: string[];
+  failed: string[];
+}
+
+function mixPartOf(v: unknown): MixPart | null {
+  const o = v as Partial<Record<keyof MixPart, unknown>> | null;
+  if (!o || typeof o !== 'object' || typeof o.sourceId !== 'string' || !o.sourceId) return null;
+  const list = o.list === 'search' || o.list === 'feed' || o.list === 'groupPosts' ? o.list : 'latest';
+  if (list === 'search' && (typeof o.query !== 'string' || !o.query)) return null;
+  if (list === 'feed' && (typeof o.feedId !== 'string' || !o.feedId)) return null;
+  if (list === 'groupPosts' && (!o.group || typeof o.group !== 'object')) return null;
+  return {
+    sourceId: o.sourceId,
+    list,
+    ...(typeof o.query === 'string' ? { query: o.query } : {}),
+    ...(typeof o.feedId === 'string' ? { feedId: o.feedId } : {}),
+    ...(o.group && typeof o.group === 'object' ? { group: o.group as MediaGroupRef } : {}),
+    filter: filterOf(o.filter),
+    ...(o.filters && typeof o.filters === 'object' ? { filters: o.filters } : {}),
+  };
+}
+
+/** media.list: what to list (one source's list, or several mixed) and the filters; `key` names its buffer. */
+interface ListSpec {
+  key: string;
+  lane: string | null;
+  parts: MixPart[];
+  filters: MediaFilters;
+}
+
+/** A post in a media.list answer (its source is on it: lists can mix sources). */
+export type ListItem = MediaPost & { sourceId: string };
+
+/**
+ * A media.list answer. `items`: the slice [offset, offset+limit) of the list in its final order (site order: may be
+ * short while gathering, never reordered; app sort: empty until the gather ends). `done`: this slice won't change.
+ * `exhaustive`: the whole list was read. `more`: media.more can read further. `order`: who ordered it.
+ */
+export interface ListPage {
+  items: ListItem[];
+  total: number;
+  done: boolean;
+  exhaustive: boolean;
+  more: boolean;
+  scanned: { pages: number; posts: number };
+  order: 'site' | 'app';
+  failed: string[];
+}
+
+interface Gather {
+  key: string;
+  spec: ListSpec;
+  /** The sort the app does over the whole buffer (null: the site's order / the site sorts). */
+  appSort: MediaSort | null;
+  /** Per list: the filters the site is asked for. */
+  plans: MediaFilters[];
+  buf: ListItem[];
+  seen: Set<string>;
+  sorted: ListItem[] | null;
+  next: number[];
+  open: boolean[];
+  /** Lists (part indexes) whose last page failed: retried on media.more or the next ask after an error. */
+  failed: Set<number>;
+  pages: number;
+  posts: number;
+  running: boolean;
+  stop: 'exhausted' | 'budget' | 'demand' | 'cancelled' | 'error' | null;
+  exhaustive: boolean;
+  /** How far the UI has asked (offset + limit). */
+  demand: number;
+  waiters: Set<() => void>;
+  error: unknown;
+  /** Bumped to stop the running gather (cancel, eviction). */
+  gen: number;
+}
+
+/** About a screen of tiles: a site-order call answers once this much of its slice is in. */
+export const LIST_SCREEN = 24;
+/** Gathered lists kept per session. */
+const LIST_BUFFERS = 4;
+
+/** media.list arguments → what to list. `list`: latest | search | group | feed | mix (with parts). */
+function listSpecOf(v: unknown): ListSpec {
+  const o = (v ?? {}) as Record<string, unknown>;
+  const filters = filtersOf(o.filters);
+  const filter = filterOf(o.filter);
+  let parts: MixPart[];
+  if (o.list === 'mix') {
+    parts = (Array.isArray(o.parts) ? o.parts : []).map(mixPartOf).filter((x): x is MixPart => x !== null).slice(0, 30);
+    if (!parts.length) throw invalid('parts are required');
+  } else {
+    const list = o.list === 'search' ? 'search' : o.list === 'group' || o.list === 'groupPosts' ? 'groupPosts' : o.list === 'feed' ? 'feed' : 'latest';
+    const part = mixPartOf({ sourceId: o.sourceId, list, query: o.query, feedId: o.feedId, group: o.group, filter });
+    if (!part) throw invalid(typeof o.sourceId !== 'string' || !o.sourceId ? 'sourceId is required' : 'query, group or feedId is required');
+    if (part.list === 'groupPosts') part.group = groupRef(part.group);
+    parts = [part];
+  }
+  if (filter !== 'all' && !filters.type) filters.type = filter;
+  const lane = typeof o.lane === 'string' && o.lane ? o.lane.slice(0, 200) : null;
+  const key = JSON.stringify([parts.map((p) => [p.sourceId, p.list, p.query ?? '', p.feedId ?? '', p.group ? `${p.group.kind}|${p.group.id}` : '', p.filter ?? 'all']), filters]);
+  return { key, lane, parts, filters };
+}
+
+/** Sort value of a post (undefined = unknown: those go last, in the order they came). */
+function sortValue(x: MediaPost, sort: MediaSort): number | undefined {
+  switch (sort) {
+    case 'longest':
+      return x.durationSec;
+    case 'shortest':
+      return x.durationSec === undefined ? undefined : -x.durationSec;
+    case 'quality':
+      return x.height;
+    case 'views':
+      return x.views;
+    case 'rating':
+      return x.rating;
+    case 'newest': {
+      const t = x.date ? Date.parse(x.date) : Number.NaN;
+      return Number.isFinite(t) ? t : undefined;
+    }
+    case 'relevance':
+      return undefined;
+  }
+}
+
+/** A stable sort of the whole buffer: biggest value first, unknowns last, ties (and unknowns) in gathered order. */
+export function sortPosts<T extends MediaPost>(items: T[], sort: MediaSort): T[] {
+  return items
+    .map((x, i) => ({ x, i, v: sortValue(x, sort) }))
+    .sort((a, b) => (a.v === undefined ? (b.v === undefined ? a.i - b.i : 1) : b.v === undefined ? -1 : b.v - a.v || a.i - b.i))
+    .map((e) => e.x);
+}
+
 function kindsOf(k: unknown): GroupKind[] {
   const list = Array.isArray(k) ? k.filter((x): x is GroupKind => GROUP_KINDS.includes(x as GroupKind)) : [];
   return list.length ? [...new Set(list)] : [...DEFAULT_KINDS];
@@ -496,7 +821,7 @@ function coverKey(sourceId: string, g: Pick<MediaGroupRef, 'kind' | 'id'>): stri
 }
 
 function emptyState(): MediaState {
-  return { schemaVersion: 1, follows: [], history: [] };
+  return { schemaVersion: 2, follows: [], history: [] };
 }
 
 export class MediaService {
@@ -538,6 +863,51 @@ export class MediaService {
   }
 
   private build(lib: MediaHostLib, code: string, label: string): MediaAdapter {
+    return this.guard(this.create(lib, code, label));
+  }
+
+  /**
+   * The adapter with a deadline on every site call (limits.callMs, 20 s): a call that hangs fails with a retryable
+   * TIMEOUT instead of holding a spinner and one of the source's request slots forever. Everything else on the adapter
+   * (ids, labels, its own extra methods) reads through unchanged.
+   */
+  private guard(a: MediaAdapter): MediaAdapter {
+    if (!this.d.timer) return a;
+    const g = Object.create(a) as MediaAdapter;
+    const slots = g as unknown as Record<string, unknown>;
+    for (const m of GUARDED) {
+      const fn = (a as unknown as Record<string, unknown>)[m];
+      if (typeof fn !== 'function') continue;
+      slots[m] = (...args: unknown[]): Promise<unknown> => this.deadline(Promise.resolve().then(() => (fn as (...x: unknown[]) => unknown).apply(a, args)), this.limit('callMs'), a.name);
+    }
+    return g;
+  }
+
+  private limit(k: keyof MediaLimits): number {
+    const v = this.d.limits?.[k];
+    return typeof v === 'number' && v >= 0 ? v : DEFAULT_LIMITS[k];
+  }
+
+  /** `p`, or a TIMEOUT error after `ms` (no timer: `p` as it is). */
+  private deadline<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+    const t = this.d.timer;
+    if (!t) return p;
+    return new Promise<T>((resolve, reject) => {
+      const id = t.set(ms, () => reject(timeoutError(what)));
+      p.then(
+        (v) => {
+          t.clear(id);
+          resolve(v);
+        },
+        (err: unknown) => {
+          t.clear(id);
+          reject(err instanceof Error ? err : new Error(String(err)));
+        },
+      );
+    });
+  }
+
+  private create(lib: MediaHostLib, code: string, label: string): MediaAdapter {
     return lib.createMediaAdapter(
       code,
       {
@@ -545,10 +915,77 @@ export class MediaService {
         log: (l, m) => this.d.log(l, m),
         ...(this.d.sha256Hex ? { sha256Hex: (t: string) => this.d.sha256Hex?.(t) ?? '' } : {}),
         ...(this.d.cookie ? { cookie: (u: string, n: string) => this.d.cookie?.(u, n) ?? '' } : {}),
+        storage: this.adapterStore,
+        ...(this.d.sleep ? { sleep: (ms: number) => this.d.sleep?.(ms) ?? Promise.resolve() } : {}),
       },
       label,
     );
   }
+
+  /**
+   * ctx.storage: one local file per key under media/adapter-store/ (device only), at most MAX_ADAPTER_KEYS keys and
+   * MAX_ADAPTER_STORE_CHARS in all: past that the least recently used keys are deleted (adapters treat a missing key
+   * as "start fresh"). Recency starts from the files' modified times, then follows gets and sets.
+   */
+  private storeUse: Map<string, number> | null = null;
+  private storeChars = 0;
+
+  private storeIndex(): Map<string, number> {
+    if (this.storeUse) return this.storeUse;
+    const files = this.d.local
+      .list(ADAPTER_STORE)
+      .filter((n) => n.endsWith('.txt'))
+      .map((n) => ({ key: n.slice(0, -4), at: this.d.local.modifiedAt(`${ADAPTER_STORE}/${n}`) ?? 0, size: this.d.local.size(`${ADAPTER_STORE}/${n}`) }))
+      .sort((x, y) => x.at - y.at);
+    this.storeUse = new Map(files.map((f) => [f.key, f.size]));
+    this.storeChars = files.reduce((n, f) => n + f.size, 0);
+    return this.storeUse;
+  }
+
+  private storeTouch(key: string, size: number | null): void {
+    const m = this.storeIndex();
+    this.storeChars -= m.get(key) ?? 0;
+    m.delete(key);
+    if (size === null) return;
+    m.set(key, size);
+    this.storeChars += size;
+    for (const old of m.keys()) {
+      if (m.size <= MAX_ADAPTER_KEYS && this.storeChars <= MAX_ADAPTER_STORE_CHARS) break;
+      if (old === key) continue;
+      this.storeChars -= m.get(old) ?? 0;
+      m.delete(old);
+      try {
+        this.d.local.remove(`${ADAPTER_STORE}/${old}.txt`);
+      } catch {
+        // already gone
+      }
+    }
+  }
+
+  private readonly adapterStore = {
+    get: async (key: string): Promise<string | null> => {
+      if (!ADAPTER_KEY_RE.test(key)) return null;
+      const v = await this.d.local.readText(`${ADAPTER_STORE}/${key}.txt`).catch(() => null);
+      if (v !== null) this.storeTouch(key, v.length);
+      return v;
+    },
+    set: async (key: string, value: string | null): Promise<void> => {
+      if (!ADAPTER_KEY_RE.test(key)) throw invalid('bad storage key');
+      const file = `${ADAPTER_STORE}/${key}.txt`;
+      if (value === null) {
+        this.storeTouch(key, null);
+        try {
+          this.d.local.remove(file);
+        } catch {
+          // already gone
+        }
+        return;
+      }
+      this.d.local.mkdirp(ADAPTER_STORE);
+      await this.d.local.writeText(file, value);
+      this.storeTouch(key, value.length);
+    },
+  };
 
   /** The source's adapter; a source that needs an account and has no session throws reason needs-account (the UI offers Sign In). */
   private async adapter(sourceId: string): Promise<MediaAdapter> {
@@ -627,6 +1064,26 @@ export class MediaService {
 
   private signedIn(s: { url: string; cookie: string }): boolean {
     return !!this.d.cookie && this.d.cookie(s.url, s.cookie) !== '';
+  }
+
+  /**
+   * The app is going to the background: adapters that batch their stored state (ctx.storage) write it now. Only
+   * adapters already loaded this session; one that fails or hangs is skipped (the caller caps the wait).
+   */
+  async background(): Promise<void> {
+    // The app's own batched writes first (positions, learned lengths, covers): they are small and must not be lost.
+    await this.flush().catch((err: unknown) => this.d.log('warn', `media: state not saved: ${String(err)}`));
+    const loaded =await Promise.all([...this.adapters.values()].map((p) => p.catch(() => null)));
+    await Promise.all(
+      loaded.map(async (a) => {
+        if (!a || typeof a.flush !== 'function') return;
+        try {
+          await a.flush();
+        } catch (err) {
+          this.d.log('warn', `media: ${a.id} could not save its state: ${String(err)}`);
+        }
+      }),
+    );
   }
 
   /** Adds (or updates) a source from adapter code: from the file picker, or `code` directly (tests, paste). */
@@ -722,7 +1179,14 @@ export class MediaService {
     return found;
   }
 
-  async genres(refresh = false): Promise<{ genres: GenreEntry[]; categories: GenreEntry[]; sources: string[]; failed: string[] }> {
+  /**
+   * The merged genre list. `opts.compact`: categories carry `memberKeys` (their genres' keys, resolved against
+   * `genres` by the UI) instead of full copies of every member (which doubled a ~3 MB answer). `opts.since`: the
+   * `version` the UI already holds; when nothing changed the answer is `{ unchanged: true }` with empty lists (a
+   * reopen costs ~100 bytes instead of megabytes). The merged index is computed once and kept until a source's list,
+   * a merge, a hidden genre or the AI filter changes.
+   */
+  async genres(refresh = false, opts?: { compact?: unknown; since?: unknown }): Promise<GenresResult> {
     const list = (await this.sources()).filter((s) => s.kinds.includes('genre'));
     this.genreCache ??= await this.readJson<NonNullable<MediaService['genreCache']>>(this.d.local, GENRES, {});
     const cache = this.genreCache;
@@ -736,7 +1200,7 @@ export class MediaService {
           const items: { group: MediaGroupRef; count?: number }[] = [];
           const adapter = await this.adapter(s.id);
           for (let p = 1; p <= GENRE_MAX_PAGES; p++) {
-            const res = cleanPage(await adapter.groups('genre', p), cleanGroup);
+            const res = cleanPage(await adapter.groups('genre', p), cleanGroup, Number.POSITIVE_INFINITY);
             for (const g of res.items) items.push({ group: { kind: 'genre', id: g.id, name: g.name }, ...(g.count !== undefined ? { count: g.count } : {}) });
             if (!res.hasNext) break;
           }
@@ -761,6 +1225,26 @@ export class MediaService {
     const prefsNow = await this.prefs();
     const { hideAi } = prefsNow;
     const hiddenGenres = new Set(prefsNow.hidden.filter((h) => h.kind === 'genre').map((h) => hideKey(h.name)));
+    const sig = [JSON.stringify(aliases), hideAi ? 1 : 0, [...hiddenGenres].sort().join(''), list.map((s) => `${s.id}@${s.version}@${cache[s.id]?.at ?? 0}`).join(',')].join('');
+    if (this.genreIndex?.sig !== sig) this.genreIndex = { sig, version: shortHash(sig), ...this.mergeGenres(list, cache, aliases, hideAi, hiddenGenres) };
+    const ix = this.genreIndex;
+    const sources = list.map((s) => s.id);
+    if (!refresh && typeof opts?.since === 'string' && opts.since === ix.version) return { genres: [], categories: [], sources, failed, version: ix.version, unchanged: true };
+    const compact = opts?.compact === true;
+    const categories = ix.categories.map((c) => (compact ? c.entry : { ...c.entry, members: c.members }));
+    return { genres: ix.genres, categories, sources, failed, version: ix.version };
+  }
+
+  private genreIndex: { sig: string; version: string; genres: GenreEntry[]; categories: { entry: GenreEntry & { memberKeys: string[] }; members: GenreEntry[] }[] } | null = null;
+
+  /** Every source's genres merged by key (the user's merges applied), tidied, filtered and grouped into categories. */
+  private mergeGenres(
+    list: MediaSourceInfo[],
+    cache: NonNullable<MediaService['genreCache']>,
+    aliases: Record<string, string>,
+    hideAi: boolean,
+    hiddenGenres: Set<string>,
+  ): { genres: GenreEntry[]; categories: { entry: GenreEntry & { memberKeys: string[] }; members: GenreEntry[] }[] } {
     const merged = new Map<string, GenreEntry & { total: number; names: Map<string, number> }>();
     for (const s of list) {
       for (const it of cache[s.id]?.items ?? []) {
@@ -784,22 +1268,26 @@ export class MediaService {
         e.total += it.count ?? 0;
       }
     }
+    // Each genre's category is looked up once (it used to be twice, every name and alias re-keyed each time).
+    const catOf = new Map<string, number | undefined>();
     const genres = [...merged.values()]
       .sort((a, b) => b.sources.length - a.sources.length || b.total - a.total || a.name.localeCompare(b.name))
       .map(({ total: _t, names, ...g }) => {
         const byUse = [...names.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([n]) => n);
         const name = tidyGenreName(byUse[0] ?? g.name);
         const aka = [...new Set(byUse.slice(1).map(tidyGenreName))].filter((n) => n.toLowerCase() !== name.toLowerCase());
-        return { ...g, name, ...(aka.length ? { aka: aka.slice(0, 12) } : {}) };
+        const out: GenreEntry = { ...g, name, ...(aka.length ? { aka: aka.slice(0, 12) } : {}) };
+        catOf.set(out.key, this.categoryOf([out.name, ...(out.aka ?? [])]));
+        return out;
       })
-      .filter((g) => this.categoryOf([g.name, ...(g.aka ?? [])]) !== -1 && !(hideAi && isAiTag(g.name)) && !hiddenGenres.has(hideKey(g.name)));
+      .filter((g) => catOf.get(g.key) !== -1 && !(hideAi && isAiTag(g.name)) && !hiddenGenres.has(hideKey(g.name)));
     // Categories: each holds its genres; a category's row per source is that source's biggest genre in it.
     const t = this.taxonomy();
-    const categories: GenreEntry[] = [];
+    const categories: { entry: GenreEntry & { memberKeys: string[] }; members: GenreEntry[] }[] = [];
     if (t) {
       const buckets = t.cats.map(() => [] as GenreEntry[]);
       for (const g of genres) {
-        const c = this.categoryOf([g.name, ...(g.aka ?? [])]);
+        const c = catOf.get(g.key);
         if (c !== undefined && c >= 0) buckets[c]?.push(g);
       }
       t.cats.forEach((cat, i) => {
@@ -811,11 +1299,11 @@ export class MediaService {
             const have = best.get(s.sourceId);
             if (!have || (s.count ?? 0) > (have.count ?? 0)) best.set(s.sourceId, s);
           }
-        categories.push({ key: `cat:${i}`, name: cat.name, ...(cat.description ? { description: cat.description } : {}), sources: [...best.values()], members });
+        categories.push({ entry: { key: `cat:${i}`, name: cat.name, ...(cat.description ? { description: cat.description } : {}), sources: [...best.values()], memberKeys: members.map((m) => m.key) }, members });
       });
-      categories.sort((a, b) => b.sources.length - a.sources.length || (b.members?.length ?? 0) - (a.members?.length ?? 0));
+      categories.sort((a, b) => b.entry.sources.length - a.entry.sources.length || b.members.length - a.members.length);
     }
-    return { genres, categories, sources: list.map((s) => s.id), failed };
+    return { genres, categories };
   }
 
   private async genreAliases(): Promise<Record<string, string>> {
@@ -879,31 +1367,32 @@ export class MediaService {
     const s = await this.loadState();
     s.follows = s.follows.filter((f) => f.sourceId !== sourceId);
     s.history = s.history.filter((h) => h.sourceId !== sourceId);
-    await this.saveState();
+    if (s.accountSynced?.[sourceId]) delete s.accountSynced[sourceId];
+    await this.saveState('state', 'history', 'progress', 'synced');
     return { removed: true };
   }
 
-  async latest(sourceId: string, p: unknown, filter: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
+  async latest(sourceId: string, p: unknown, filter: unknown, filters?: unknown, lane?: unknown): Promise<MediaListPage> {
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
     const a = await this.adapter(sourceId);
     // A source whose main list is my account feed (latestLabel, e.g. Following) keeps its own order.
-    const plan = a.latestLabel ? { site: forSite(f), popular: false } : await this.popularPlan(a, f);
+    const plan = a.latestLabel ? { site: forSite(f, a, 'latest'), popular: false } : await this.popularPlan(a, f, 'latest');
     const res = cleanPage(await a.latest(page(p), siteKind(kind), plan.site), cleanPost);
-    return this.ordered(plan.popular, await this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }));
+    return this.ordered(plan.popular, await this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }, lane));
   }
 
   /** No sort picked and "most popular first" on: ask the site for its most viewed (else top rated) posts. */
-  private async popularPlan(a: MediaAdapter, f: MediaFilters): Promise<{ site: MediaFilters; popular: boolean }> {
-    const site = forSite(f);
+  private async popularPlan(a: MediaAdapter, f: MediaFilters, entry: MediaSortEntry): Promise<{ site: MediaFilters; popular: boolean }> {
+    const site = forSite(f, a, entry);
     if (f.sort || a.keepsOrder === true || (await this.prefs()).searchOrder !== 'popular') return { site, popular: false };
-    const sorts = a.filters?.sorts ?? [];
+    const sorts = siteSortsOf(a, entry);
     const pick = sorts.includes('views') ? 'views' : sorts.includes('rating') ? 'rating' : undefined;
     return { site: pick ? { ...site, sort: pick } : site, popular: true };
   }
 
   /** Orders a page by views, then rating, when most-popular-first applies. */
-  private ordered(popular: boolean, res: MediaPage<MediaPost>): MediaPage<MediaPost> {
+  private ordered<T extends MediaPage<MediaPost>>(popular: boolean, res: T): T {
     return popular ? { ...res, items: byPopularity(res.items) } : res;
   }
 
@@ -912,8 +1401,103 @@ export class MediaService {
    * (remembered in media/durations.json; at most DURATION_LOOKUPS reads per page, 3 at a time). Once a page has known
    * lengths, a video whose length stays unknown is left out, so the filter means what it says.
    */
-  private async filtered(sourceId: string, a: MediaAdapter, res: MediaPage<MediaPost>, f: MediaFilters): Promise<MediaPage<MediaPost>> {
-    const wantsLength = f.minMinutes !== undefined || f.maxMinutes !== undefined || f.sort === 'longest' || f.sort === 'shortest';
+  private async filtered(sourceId: string, a: MediaAdapter, res: MediaPage<MediaPost>, f: MediaFilters, lane?: unknown, ms?: number): Promise<MediaListPage> {
+    const ctl = this.lookupCtl(lane, ms);
+    try {
+      return await this.filteredIn(sourceId, a, res, f, ctl);
+    } finally {
+      ctl.end();
+    }
+  }
+
+  /**
+   * One list page's post-page lookups: they stop starting new reads once the time budget (limits.lookupMs, ~1.2 s) is
+   * spent or a newer request in the same lane (or media.cancel) makes this one stale. Reads already running finish
+   * in the background and are remembered (a later page or media.photoCounts / media.lengths picks them up).
+   */
+  private lookupCtl(lane: unknown, ms?: number): LookupCtl {
+    const name = typeof lane === 'string' && lane ? lane.slice(0, 200) : null;
+    const gen = name ? this.bumpLane(name) : 0;
+    const t = this.d.timer;
+    let timedOut = false;
+    let id: number | undefined;
+    let wake: (() => void) | undefined;
+    const deadline = t
+      ? new Promise<void>((resolve) => {
+          wake = resolve;
+          id = t.set(ms ?? this.limit('lookupMs'), () => {
+            timedOut = true;
+            resolve();
+          });
+        })
+      : null;
+    const ctl: LookupCtl = {
+      over: () => timedOut || (name !== null && this.lanes.get(name) !== gen),
+      wait: async (p) => {
+        await (deadline ? Promise.race([p, deadline]) : p);
+      },
+      end: () => {
+        if (id !== undefined) t?.clear(id);
+        wake?.();
+        ctl.ended = true;
+      },
+      ended: false,
+    };
+    return ctl;
+  }
+
+  /** Lookups for one page, 3 at a time, under the page's control; returns once done or the budget is over. */
+  private async runLookups(todo: MediaPost[], ctl: LookupCtl, job: (x: MediaPost) => Promise<void>, what: string): Promise<void> {
+    let i = 0;
+    const worker = async (): Promise<void> => {
+      while (i < todo.length && !ctl.over()) {
+        const x = todo[i++] as MediaPost;
+        try {
+          await job(x);
+        } catch (err) {
+          this.d.log('warn', `media: ${what}: ${String(err)}`);
+        }
+        // Finished after its page went back: what it learned is written with the next batch.
+        if (ctl.ended) void this.scheduleBatch();
+      }
+    };
+    await ctl.wait(Promise.all([worker(), worker(), worker()]));
+  }
+
+  private lanes = new Map<string, number>();
+
+  private bumpLane(name: string): number {
+    const gen = (this.lanes.get(name) ?? 0) + 1;
+    this.lanes.delete(name);
+    this.lanes.set(name, gen);
+    while (this.lanes.size > 200) this.lanes.delete(this.lanes.keys().next().value as string);
+    return gen;
+  }
+
+  /** The UI left a list (back, another chip): its post-page lookups stop starting new reads. */
+  cancel(lane: unknown): { cancelled: boolean } {
+    if (typeof lane !== 'string') return { cancelled: false };
+    const name = lane.slice(0, 200);
+    let hit = false;
+    // A media.list gather in this lane stops after the page it is reading (its buffer is kept; asking again resumes).
+    const key = this.listLanes.get(name);
+    const g = key ? this.gathers.get(key) : undefined;
+    if (g?.running) {
+      g.gen++;
+      hit = true;
+    }
+    for (const l of [...this.lanes.keys()]) {
+      if (l !== name && !l.startsWith(`${name}#`)) continue;
+      this.bumpLane(l);
+      hit = true;
+    }
+    return { cancelled: hit };
+  }
+
+  private async filteredIn(sourceId: string, a: MediaAdapter, res: MediaPage<MediaPost>, f: MediaFilters, ctl: LookupCtl): Promise<MediaListPage> {
+    // A length range the site filters itself (filters.duration declared) needs no post-page reads here.
+    const lengthRange = (f.minMinutes !== undefined || f.maxMinutes !== undefined) && filterSupportOf(a.filters)?.duration !== true;
+    const wantsLength = lengthRange || f.sort === 'longest' || f.sort === 'shortest';
     const known = await this.knownDurations();
     for (const x of res.items) {
       if (x.durationSec !== undefined) this.rememberDuration(sourceId, x.id, x.durationSec);
@@ -931,59 +1515,56 @@ export class MediaService {
         if (c !== undefined) x.photoCount = c;
       }
     }
-    if (f.type === 'both') {
+    // Post pages this adapter lets the app open for this page (0 = its lists carry all it knows).
+    const budget = lookupBudgetOf(a, DURATION_LOOKUPS);
+    // Posts whose check didn't finish in time (or was cancelled): left out of the page, handed back as `pending`.
+    let unchecked: MediaPost[] = [];
+    if (f.type === 'both' && budget > 0) {
       // Lists rarely say whether a video post has photos too: read the post pages (remembered).
-      const todo = res.items.filter((x) => x.hasVideo && x.photoCount === undefined).slice(0, DURATION_LOOKUPS);
-      let j = 0;
-      const worker = async (): Promise<void> => {
-        while (j < todo.length) {
-          const x = todo[j++] as MediaPost;
-          try {
-            const d = cleanDetail(await a.post(x.id));
-            x.photoCount = d.photos.length;
-            this.rememberPhotoCount(sourceId, x.id, d.photos.length);
-            if (x.durationSec === undefined && d.durationSec !== undefined) {
-              x.durationSec = d.durationSec;
-              this.rememberDuration(sourceId, x.id, d.durationSec);
-            }
-          } catch (err) {
-            this.d.log('warn', `media: photos of ${sourceId} post not found: ${String(err)}`);
+      const todo = res.items.filter((x) => x.hasVideo && x.photoCount === undefined).slice(0, budget);
+      await this.runLookups(
+        todo,
+        ctl,
+        async (x) => {
+          const d = cleanDetail(await a.post(x.id));
+          x.photoCount = d.photos.length;
+          this.rememberPhotoCount(sourceId, x.id, d.photos.length);
+          if (x.durationSec === undefined && d.durationSec !== undefined) {
+            x.durationSec = d.durationSec;
+            this.rememberDuration(sourceId, x.id, d.durationSec);
           }
-        }
-      };
-      await Promise.all([worker(), worker(), worker()]);
+        },
+        `photos of a ${sourceId} post not found`,
+      );
+      if (ctl.over()) unchecked = todo.filter((x) => x.photoCount === undefined);
     }
-    if (this.photoCountsDirty) await this.savePhotoCounts();
     if (wantsLength) {
-      const todo = res.items.filter((x) => x.hasVideo && x.durationSec === undefined).slice(0, DURATION_LOOKUPS);
-      let i = 0;
-      const worker = async (): Promise<void> => {
-        while (i < todo.length) {
-          const x = todo[i++] as MediaPost;
-          try {
-            const d = await this.lengthOf(a, x.id);
-            if (d !== undefined) {
-              x.durationSec = d;
-              this.rememberDuration(sourceId, x.id, d);
-            }
-          } catch (err) {
-            this.d.log('warn', `media: length of ${sourceId} post not found: ${String(err)}`);
-          }
-        }
-      };
-      await Promise.all([worker(), worker(), worker()]);
-      await this.saveDurations();
-      if ((f.minMinutes !== undefined || f.maxMinutes !== undefined) && res.items.some((x) => x.hasVideo && x.durationSec !== undefined)) {
+      const todo = res.items.filter((x) => x.hasVideo && x.durationSec === undefined).slice(0, budget);
+      await this.runLookups(
+        todo,
+        ctl,
+        async (x) => {
+          const d = await this.lengthOf(a, x.id);
+          if (d === undefined) return;
+          x.durationSec = d;
+          this.rememberDuration(sourceId, x.id, d);
+        },
+        `length of a ${sourceId} post not found`,
+      );
+      if (lengthRange && res.items.some((x) => x.hasVideo && x.durationSec !== undefined)) {
+        if (ctl.over()) unchecked = [...new Set([...unchecked, ...todo.filter((x) => x.durationSec === undefined)])];
         res = { ...res, items: res.items.filter((x) => !x.hasVideo || x.durationSec !== undefined) };
       }
-    } else if (this.durationsDirty) await this.saveDurations();
-    const prefs = await this.prefs();
-    if (prefs.hideAi) res = { ...res, items: res.items.filter((x) => !isAiMade(x)) };
-    if (prefs.hidden.length) {
-      const hid = this.hiddenTest(prefs, sourceId);
-      res = { ...res, items: res.items.filter((x) => !(x.groups ?? []).some(hid)) };
     }
-    return applyFilters(res, f, this.d.now());
+    await this.scheduleBatch();
+    const prefs = await this.prefs();
+    const hid = prefs.hidden.length ? this.hiddenTest(prefs, sourceId) : null;
+    const shown = (x: MediaPost): boolean => !(prefs.hideAi && isAiMade(x)) && !(hid && (x.groups ?? []).some(hid));
+    res = { ...res, items: res.items.filter(shown) };
+    const out: MediaListPage = applyFilters(res, f, this.d.now());
+    const kept = new Set(out.items);
+    const pending = unchecked.filter((x) => !kept.has(x) && shown(x));
+    return pending.length ? { ...out, pending } : out;
   }
 
   /**
@@ -1003,6 +1584,8 @@ export class MediaService {
     // A source whose posts keep giving no length (not even from the video) is left alone this session.
     if (!todo.length || (this.noLengths.get(sourceId) ?? 0) >= 6) return out;
     const a = await this.adapter(sourceId);
+    // An adapter whose lists carry every length it knows (lookupBudget 0) is never asked to open posts for them.
+    todo.splice(lookupBudgetOf(a, LENGTHS_PER_CALL));
     let i = 0;
     const worker = async (): Promise<void> => {
       while (i < todo.length) {
@@ -1021,7 +1604,44 @@ export class MediaService {
       }
     };
     await Promise.all([worker(), worker(), worker()]);
-    if (this.durationsDirty) await this.saveDurations();
+    await this.scheduleBatch();
+    return out;
+  }
+
+  /**
+   * Photo counts of video posts a list didn't say (the UI's "Both" fill-in for a page's `pending` posts): remembered
+   * ones at once, the rest read from their post pages (at most LENGTHS_PER_CALL a call, within the adapter's budget).
+   */
+  async photoCountsOf(sourceId: string, ids: unknown): Promise<Record<string, number>> {
+    const list = (Array.isArray(ids) ? ids : []).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length < 300).slice(0, LENGTHS_PER_CALL);
+    const known = await this.knownPhotoCounts();
+    await this.knownDurations();
+    const out: Record<string, number> = {};
+    const todo: string[] = [];
+    for (const id of list) {
+      const c = known.get(postKey(sourceId, id));
+      if (c !== undefined) out[id] = c;
+      else todo.push(id);
+    }
+    if (!todo.length) return out;
+    const a = await this.adapter(sourceId);
+    todo.splice(lookupBudgetOf(a, LENGTHS_PER_CALL));
+    let i = 0;
+    const worker = async (): Promise<void> => {
+      while (i < todo.length) {
+        const id = todo[i++] as string;
+        try {
+          const d = cleanDetail(await a.post(id));
+          out[id] = d.photos.length;
+          this.rememberPhotoCount(sourceId, id, d.photos.length);
+          if (d.durationSec !== undefined) this.rememberDuration(sourceId, id, d.durationSec);
+        } catch (err) {
+          this.d.log('warn', `media: photos of a ${sourceId} post not found: ${String(err)}`);
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    await this.scheduleBatch();
     return out;
   }
 
@@ -1038,8 +1658,9 @@ export class MediaService {
 
   /**
    * Copies the user's account bookmarks (sources with bookmark() and a 'bookmarks' list) into Saved: newest
-   * first, each post once. Pages until a page brings nothing new (first run: up to 25 pages). A source that
-   * fails (signed out, offline) is skipped. At most once a minute unless `force`; one run at a time.
+   * first, each post once. Pages until a page brings nothing new (first run: up to 25 pages, stopping after 2
+   * pages in a row with nothing new). A page that fails (rate limit, signed out, offline) ends that source's run
+   * at once, keeping what it found. At most once a minute unless `force`; one run at a time.
    */
   async syncAccountSaves(force: unknown): Promise<{ added: number }> {
     if (this.syncRun) return this.syncRun;
@@ -1071,14 +1692,25 @@ export class MediaService {
     const first = done.size === 0;
     const fresh: MediaPost[] = [];
     const seen = new Set<string>();
-    for (let pg = 1; pg <= (first ? 25 : 8); pg++) {
-      const res = cleanPage(await a.feed('bookmarks', pg, 'all', {}), cleanPost);
+    let failed = false;
+    let empty = 0;
+    for (let pg = 1; pg <= (first ? SYNC_FIRST_PAGES : SYNC_PAGES); pg++) {
+      let res: MediaPage<MediaPost>;
+      try {
+        res = cleanPage(await a.feed('bookmarks', pg, 'all', {}), cleanPost, Number.POSITIVE_INFINITY);
+      } catch (err) {
+        // A rate limit (or any failure) ends this run: no more pages until the next sync.
+        this.d.log('warn', `media: account bookmarks of ${sourceId} stopped at page ${pg}: ${String(err)}`);
+        failed = true;
+        break;
+      }
       const news = res.items.filter((x) => !done.has(x.id) && !seen.has(x.id));
       for (const x of news) {
         seen.add(x.id);
         fresh.push(x);
       }
-      if (!res.hasNext || (!first && news.length === 0)) break;
+      empty = news.length ? 0 : empty + 1;
+      if (!res.hasNext || empty >= (first ? SYNC_FIRST_EMPTY_STOP : 1)) break;
     }
     if (!fresh.length) return 0;
     const st = await this.loadState();
@@ -1095,8 +1727,10 @@ export class MediaService {
         return { sourceId, post: keep, at: now - i };
       });
     st.saved = [...adds, ...(st.saved ?? [])].sort((x, y) => y.at - x.at).slice(0, MAX_SAVED);
-    st.accountSynced = { ...(st.accountSynced ?? {}), [sourceId]: [...done, ...fresh.map((p) => p.id)].slice(-20_000) };
-    await this.saveState();
+    // A run that stopped on an error marks nothing as copied: the next run pages over these again (Saved keeps
+    // one copy of each) and goes on past where this one stopped.
+    if (!failed) st.accountSynced = { ...(st.accountSynced ?? {}), [sourceId]: [...done, ...fresh.map((p) => p.id)].slice(-20_000) };
+    await this.saveState('saved', 'synced');
     return adds.length;
   }
 
@@ -1144,6 +1778,8 @@ export class MediaService {
         feedEnd: raw?.feedEnd === 'loop' || raw?.feedEnd === 'shuffle' ? raw.feedEnd : 'next',
         searchOrder: raw?.searchOrder === 'match' ? 'match' : 'popular',
         hidden: Array.isArray(raw?.hidden) ? raw.hidden.filter((h) => h && typeof h.name === 'string' && GROUP_KINDS.includes(h.kind)).slice(0, 2000) : [],
+        enhanceTarget: raw?.enhanceTarget === '1440p' || raw?.enhanceTarget === 'off' ? raw.enhanceTarget : '4k',
+        enhanceFps: raw?.enhanceFps === 60 ? 60 : 120, // 120 by default (the UI sends 60 on a 60 Hz screen)
       };
     }
     return this.prefsCache;
@@ -1155,6 +1791,8 @@ export class MediaService {
     if (typeof o.upscale === 'boolean') p.upscale = o.upscale;
     if (o.feedEnd === 'loop' || o.feedEnd === 'next' || o.feedEnd === 'shuffle') p.feedEnd = o.feedEnd;
     if (o.searchOrder === 'popular' || o.searchOrder === 'match') p.searchOrder = o.searchOrder;
+    if (o.enhanceTarget === '4k' || o.enhanceTarget === '1440p' || o.enhanceTarget === 'off') p.enhanceTarget = o.enhanceTarget;
+    if (o.enhanceFps === 60 || o.enhanceFps === 120) p.enhanceFps = o.enhanceFps;
     this.prefsCache = p;
     this.d.local.mkdirp('media');
     await this.d.local.writeText(PREFS, JSON.stringify(p));
@@ -1226,64 +1864,431 @@ export class MediaService {
   }
 
   /** One page of a feed the source declared (its own tab, e.g. the user's bookmarks). */
-  async feed(sourceId: string, feedId: string, p: unknown, filter: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
+  async feed(sourceId: string, feedId: string, p: unknown, filter: unknown, filters?: unknown, lane?: unknown): Promise<MediaListPage> {
     const a = await this.adapter(sourceId);
     if (typeof a.feed !== 'function' || !feedsOf(a.feeds)?.some((x) => x.id === feedId)) throw invalid(`${a.name} has no list called ${feedId}`);
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
-    const res = cleanPage(await a.feed(feedId, page(p), siteKind(kind), forSite(f)), cleanPost);
-    return this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) });
+    const res = cleanPage(await a.feed(feedId, page(p), siteKind(kind), forSite(f, a, 'feed')), cleanPost);
+    return this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }, lane);
   }
 
-  async search(sourceId: string, query: string, p: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
+  async search(sourceId: string, query: string, p: unknown, filters?: unknown, lane?: unknown): Promise<MediaListPage> {
     const f = filtersOf(filters);
     const a = await this.adapter(sourceId);
     // No sort picked and "most popular first" on: ask the site for its most viewed (or top rated) matches, and
     // order each page by views (then rating) where the site shows them.
-    const plan = await this.popularPlan(a, f);
+    const plan = await this.popularPlan(a, f, 'search');
+    return this.ordered(plan.popular, await this.filtered(sourceId, a, await this.rawSearch(a, query, page(p), plan.site), f, lane));
+  }
+
+  /** One page of a site search, cleaned (a short form like "cos" also searches its full word; real matches only). */
+  private async rawSearch(a: MediaAdapter, query: string, pg: number, site: MediaFilters): Promise<MediaPage<MediaPost>> {
     const q = query.slice(0, 200);
     const long = longForm(q);
-    if (!long) return this.ordered(plan.popular, await this.filtered(sourceId, a, cleanPage(await a.search(q, page(p), plan.site), cleanPost), f));
+    if (!long) return cleanPage(await a.search(q, pg, site), cleanPost);
     // A short form ("cos") also searches its full word ("cosplay"): both pages merged, matches of either first.
     const [mine, full] = await Promise.all([
-      a.search(q, page(p), plan.site).then((r) => cleanPage(r, cleanPost)).catch((): MediaPage<MediaPost> => ({ items: [], hasNext: false })),
-      a.search(long, page(p), plan.site).then((r) => cleanPage(r, cleanPost)),
+      a.search(q, pg, site).then((r) => cleanPage(r, cleanPost)).catch((): MediaPage<MediaPost> => ({ items: [], hasNext: false })),
+      a.search(long, pg, site).then((r) => cleanPage(r, cleanPost)),
     ]);
     const seen = new Set<string>();
     const items = [...full.items, ...mine.items].filter((x) => !seen.has(x.id) && (seen.add(x.id), true));
     const hits = new RegExp(String.raw`(^|[^\p{L}\p{N}])(${SHORT_FORMS.map(([s, l]) => `${s}|${l}`).join('|')})`, 'iu');
     const text = (x: MediaPost): string => `${x.title} ${(x.groups ?? []).map((g) => g.name).join(' ')}`;
-    const ranked = [...items.filter((x) => hits.test(text(x))), ...items.filter((x) => !hits.test(text(x)))];
-    return this.ordered(plan.popular, await this.filtered(sourceId, a, { items: ranked, hasNext: mine.hasNext || full.hasNext }, f));
+    // Only real matches: sites also return loose matches for a short word ("co…", "c…"), which the owner doesn't
+    // want, so a post must have a word starting with the short form (or its full word) in its title or groups.
+    const ranked = items.filter((x) => hits.test(text(x))).slice(0, MAX_PAGE_ITEMS);
+    return { items: ranked, hasNext: mine.hasNext || full.hasNext };
   }
 
   async groups(sourceId: string, kind: unknown, p: unknown, query: unknown): Promise<MediaPage<MediaGroupRef & { count?: number; cover?: string }>> {
     if (!GROUP_KINDS.includes(kind as GroupKind)) throw invalid('kind must be person, series or genre');
     const q = typeof query === 'string' && query.trim() ? query.trim().slice(0, 100) : undefined;
-    const res = cleanPage(await (await this.adapter(sourceId)).groups(kind as GroupKind, page(p), q), cleanGroup);
+    const res = cleanPage(await (await this.adapter(sourceId)).groups(kind as GroupKind, page(p), q), cleanGroup, MAX_GROUP_ITEMS);
     const covers = await this.loadCovers();
     const prefs = await this.prefs();
     const { hideAi } = prefs;
     const hid = this.hiddenTest(prefs, sourceId);
-    return {
-      ...res,
-      items: res.items.filter((g) => !hid(g) && (kind !== 'genre' || (this.categoryOf([g.name]) !== -1 && !(hideAi && isAiTag(g.name))))).map((g) => {
-        const known = covers[coverKey(sourceId, g)];
-        return g.cover || !known ? g : { ...g, cover: known };
-      }),
-    };
+    const items = res.items.filter((g) => !hid(g) && (kind !== 'genre' || (this.categoryOf([g.name]) !== -1 && !(hideAi && isAiTag(g.name))))).map((g) => {
+      const known = covers[coverKey(sourceId, g)];
+      return g.cover || !known ? g : { ...g, cover: known };
+    });
+    // Most posts first (the owner's order for people, series and genres); groups without a count keep their place
+    // after the counted ones. Adapters ask their site for its "most posts" order where it has one, so this only
+    // tidies each page.
+    const ranked = items
+      .map((g, i) => ({ g, i }))
+      .sort((a, b) => (b.g.count ?? -1) - (a.g.count ?? -1) || a.i - b.i)
+      .map((x) => x.g);
+    return { ...res, items: ranked };
   }
 
-  async groupPosts(sourceId: string, group: unknown, p: unknown, filter: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
+  async groupPosts(sourceId: string, group: unknown, p: unknown, filter: unknown, filters?: unknown, lane?: unknown): Promise<MediaListPage> {
     const g = groupRef(group);
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
     const a = await this.adapter(sourceId);
-    const plan = await this.popularPlan(a, f);
+    const plan = await this.popularPlan(a, f, 'groups');
     const res = cleanPage(await a.groupPosts(g, page(p), siteKind(kind), plan.site), cleanPost);
     const cover = res.items.find((x) => x.cover)?.cover;
     if (cover && page(p) === 1 && Object.keys(f).length === 0) await this.rememberCover(sourceId, g, cover);
-    return this.ordered(plan.popular, await this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }));
+    return this.ordered(plan.popular, await this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }, lane));
+  }
+
+  /**
+   * One page of a feed over several sources' lists (Watch, Cosplay, a genre on every source): their posts interleaved
+   * (first of each source, then the second of each...), each post once by postKey (source + id: two sites' "p1" are
+   * two posts). With a `lane`, posts already sent on earlier pages of that lane are left out too and sources whose
+   * list ended (or failed) are not asked again; page 1 starts the lane afresh. Without one, `skip` (source ids) does
+   * that part. A failing source is skipped (`failed`); only when every source fails does the page fail.
+   */
+  async mix(parts: unknown, p: unknown, opts?: { videoOnly?: unknown; lane?: unknown; skip?: unknown }): Promise<MixPage> {
+    const list = (Array.isArray(parts) ? parts : []).map(mixPartOf).filter((x): x is MixPart => x !== null).slice(0, 30);
+    if (!list.length) throw invalid('parts are required');
+    const pg = page(p);
+    const lane = typeof opts?.lane === 'string' && opts.lane ? opts.lane.slice(0, 200) : null;
+    let st = lane ? this.mixes.get(lane) : undefined;
+    if (lane && (pg === 1 || !st)) {
+      st = { seen: new Set(), done: new Set() };
+      this.mixes.delete(lane);
+      this.mixes.set(lane, st);
+      while (this.mixes.size > 8) this.mixes.delete(this.mixes.keys().next().value as string);
+    }
+    const skip = new Set(Array.isArray(opts?.skip) ? opts.skip.filter((x): x is string => typeof x === 'string') : []);
+    const live = list.map((part, i) => ({ part, i })).filter(({ part, i }) => !st?.done.has(i) && !skip.has(part.sourceId));
+    const sub = (i: number): string | undefined => (lane ? `${lane}#${i}` : undefined);
+    const pages = await Promise.all(
+      live.map(async ({ part, i }) => {
+        try {
+          const r =
+            part.list === 'search'
+              ? await this.search(part.sourceId, part.query ?? '', pg, part.filters, sub(i))
+              : part.list === 'feed'
+                ? await this.feed(part.sourceId, part.feedId ?? '', pg, part.filter, part.filters, sub(i))
+                : part.list === 'groupPosts'
+                  ? await this.groupPosts(part.sourceId, part.group, pg, part.filter, part.filters, sub(i))
+                  : await this.latest(part.sourceId, pg, part.filter, part.filters, sub(i));
+          return { part, i, r, err: null };
+        } catch (err) {
+          this.d.log('warn', `media: mixed feed: ${part.sourceId} failed: ${String(err)}`);
+          return { part, i, r: null, err };
+        }
+      }),
+    );
+    if (pages.length && pages.every((x) => !x.r)) {
+      const first = pages[0]?.err;
+      this.d.log('warn', `media: mixed feed: no source answered (${String(first)})`);
+      throw Object.assign(new Error('No gallery source answered. Check your connection and try again.'), { code: 'NETWORK', retryable: true });
+    }
+    const done = new Set<string>([...skip]);
+    const failed: string[] = [];
+    for (const { part, i, r } of pages) {
+      if (!r) failed.push(part.sourceId);
+      if (!r || !r.hasNext) {
+        st?.done.add(i);
+        done.add(part.sourceId);
+      }
+    }
+    if (st) for (const i of st.done) done.add(list[i]?.sourceId ?? '');
+    done.delete('');
+    const seen = st?.seen ?? new Set<string>();
+    const lists = pages.map(({ part, r }) => (r?.items ?? []).filter((x) => opts?.videoOnly !== true || x.hasVideo).map((x) => ({ ...x, sourceId: part.sourceId })));
+    const items: (MediaPost & { sourceId: string })[] = [];
+    for (let k = 0; items.length < MAX_PAGE_ITEMS && lists.some((l) => k < l.length); k++)
+      for (const l of lists) {
+        const x = l[k];
+        if (!x) continue;
+        const key = postKey(x.sourceId, x.id);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push(x);
+        if (items.length >= MAX_PAGE_ITEMS) break;
+      }
+    // A lane remembers at most 20,000 posts (a long scroll); the oldest are forgotten first.
+    if (st && st.seen.size > 20_000) {
+      let over = st.seen.size - 20_000;
+      for (const k of st.seen) {
+        if (over-- <= 0) break;
+        st.seen.delete(k);
+      }
+    }
+    const open = list.some((part, i) => !done.has(part.sourceId) && !st?.done.has(i));
+    return { items, hasNext: open && pg < 500, done: [...done], failed };
+  }
+
+  private mixes = new Map<string, { seen: Set<string>; done: Set<number> }>();
+
+  /**
+   * media.list: the one entry for any filtered or sorted post list (a source's Latest, a search, a group, a feed tab,
+   * or several sources mixed). The site does what its adapter declares (filters + filters.sorts, passed through as
+   * usual); everything else (an undeclared sort, type chips, lengths, quality, dates, hide-AI, hidden people) is done
+   * by the app over a buffer gathered page by page, so the list has one stable order instead of each page being
+   * filtered and sorted on its own (30 min → 5 min, then 25 min again on the next page).
+   *
+   *  - Site order (no app-side sort): pages are read one after another while the UI asks for more; matches are
+   *    appended in the site's order and never move. A call returns as soon as about a screen (24) of its slice is in.
+   *  - App sort: pages are read until the list ends or the budget (25 pages / 1,000 posts / 20 s) is spent, with
+   *    lengths filled by the budgeted lookups, then the whole set is stable-sorted. Until then calls answer done:false
+   *    with `scanned` (the UI shows progress); then they page the sorted buffer by offset/limit.
+   *  - exhaustive:true = the whole list was read (a true global order / every match). Otherwise `more:true` and
+   *    media.more({lane}) reads another 25 pages (and re-sorts); the UI keeps its place by offset.
+   * Buffers are kept per session for the same list (lane + params), a few at a time. media.cancel({lane}) stops one.
+   */
+  async list(args: unknown): Promise<ListPage> {
+    const spec = listSpecOf(args);
+    // Hiding AI posts or a person, or the popular-first order, changes the list: another buffer.
+    const prefs = await this.prefs();
+    spec.key += `|${shortHash(JSON.stringify([prefs.hideAi, prefs.hidden, prefs.searchOrder]))}`;
+    if ((args as { refresh?: unknown })?.refresh === true) this.dropGather(spec.key);
+    const offset = typeof (args as { offset?: unknown })?.offset === 'number' ? Math.max(0, Math.floor((args as { offset: number }).offset)) : 0;
+    const rawLimit = (args as { limit?: unknown })?.limit;
+    const limit = typeof rawLimit === 'number' && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 60;
+    const rawWait = (args as { waitMs?: unknown })?.waitMs;
+    const waitMs = typeof rawWait === 'number' && rawWait >= 0 ? Math.min(25_000, rawWait) : 15_000;
+    let g = this.gathers.get(spec.key);
+    if (!g) g = await this.newGather(spec);
+    else {
+      // Most recently used last.
+      this.gathers.delete(spec.key);
+      this.gathers.set(spec.key, g);
+    }
+    if (spec.lane) this.listLanes.set(spec.lane, spec.key);
+    g.demand = Math.max(g.demand, offset + limit);
+    // A new ask restarts a gather that stopped for lack of demand, was cancelled, or failed (one retry per ask).
+    if (!g.running && !g.exhaustive && (g.stop === 'demand' || g.stop === 'cancelled' || g.stop === 'error' || g.stop === null)) {
+      if (g.appSort === null ? g.buf.length < g.demand + LIST_SCREEN : g.stop !== 'demand') this.runGather(g, g.stop === 'error');
+    }
+    const gg = g;
+    const ready = (): boolean => !gg.running || (gg.appSort === null && gg.buf.length >= offset + Math.min(limit, LIST_SCREEN));
+    const t0 = this.d.now();
+    await this.waitGather(g, ready, waitMs);
+    // Cancelled just before this ask (its last page was still landing): carry on now.
+    if (!g.running && g.stop === 'cancelled' && this.gathers.get(spec.key) === g) {
+      this.runGather(g);
+      await this.waitGather(g, ready, Math.max(0, waitMs - (this.d.now() - t0)));
+    }
+    if (g.error && !g.buf.length && !g.running) throw g.error instanceof Error ? g.error : new Error('The gallery source failed');
+    return this.listAnswer(g, offset, limit);
+  }
+
+  /** Reads another budget's worth (25 pages / 1,000 posts / 20 s) of a list that wasn't read to the end. */
+  async more(lane: unknown, args?: unknown): Promise<ListPage> {
+    const key = typeof lane === 'string' ? this.listLanes.get(lane.slice(0, 200)) : undefined;
+    const g = key ? this.gathers.get(key) : undefined;
+    if (!g) throw Object.assign(new Error('That list is no longer open; load it again'), { code: 'NOT_FOUND' });
+    const o = (args ?? {}) as { offset?: unknown; limit?: unknown; waitMs?: unknown };
+    const offset = typeof o.offset === 'number' ? Math.max(0, Math.floor(o.offset)) : 0;
+    const limit = typeof o.limit === 'number' && o.limit > 0 ? Math.min(200, Math.floor(o.limit)) : 60;
+    const waitMs = typeof o.waitMs === 'number' && o.waitMs >= 0 ? Math.min(25_000, o.waitMs) : 15_000;
+    if (!g.running && !g.exhaustive) {
+      g.demand = Math.max(g.demand, g.buf.length + LIST_SCREEN);
+      this.runGather(g, true);
+    }
+    await this.waitGather(g, () => !g.running, waitMs);
+    return this.listAnswer(g, offset, limit);
+  }
+
+  private gathers = new Map<string, Gather>();
+  private listLanes = new Map<string, string>();
+
+  private dropGather(key: string): void {
+    const g = this.gathers.get(key);
+    if (!g) return;
+    g.gen++;
+    this.gathers.delete(key);
+  }
+
+  private async newGather(spec: ListSpec): Promise<Gather> {
+    const adapters = await Promise.all(spec.parts.map((p) => this.adapter(p.sourceId)));
+    const prefs = await this.prefs();
+    // The site sorts when every list's adapter declares the sort (one source: a global order already). Several
+    // sources are always merged by the app (each site's order is only its own).
+    const sort = spec.filters.sort && spec.filters.sort !== 'relevance' ? spec.filters.sort : undefined;
+    const entries = spec.parts.map((p) => entryOf(p.list));
+    const appSort = sort && (spec.parts.length > 1 || !adapters.every((a, i) => siteSorts(a, sort, entries[i]))) ? sort : null;
+    const plans = adapters.map((a, i): MediaFilters => {
+      const site = forSite(spec.filters, a, entries[i]);
+      if (appSort) {
+        const { sort: _s, ...rest } = site;
+        return rest;
+      }
+      if (spec.filters.sort || a.latestLabel || a.keepsOrder === true || prefs.searchOrder !== 'popular') return site;
+      // No sort picked, most popular first: only when the site can do it (a global order); else the site's own order.
+      const sorts = siteSortsOf(a, entries[i]);
+      const pick: MediaSort | undefined = sorts.includes('views') ? 'views' : sorts.includes('rating') ? 'rating' : undefined;
+      return pick ? { ...site, sort: pick } : site;
+    });
+    const g: Gather = {
+      key: spec.key,
+      spec,
+      appSort,
+      plans,
+      buf: [],
+      seen: new Set(),
+      sorted: null,
+      next: spec.parts.map(() => 1),
+      open: spec.parts.map(() => true),
+      failed: new Set(),
+      pages: 0,
+      posts: 0,
+      running: false,
+      stop: null,
+      exhaustive: false,
+      demand: 0,
+      waiters: new Set(),
+      error: null,
+      gen: 0,
+    };
+    this.gathers.set(spec.key, g);
+    while (this.gathers.size > LIST_BUFFERS) this.dropGather(this.gathers.keys().next().value as string);
+    return g;
+  }
+
+  /**
+   * One gather run in the background: sequential pages (polite pacing; adapters keep their own rate logic), at most
+   * limits.listPages / listPosts / listMs per run. Site order also stops once it is a screen ahead of what the UI
+   * asked for. `retry`: lists whose last page failed are asked again.
+   */
+  private runGather(g: Gather, retry = false): void {
+    if (g.running) return;
+    if (retry) {
+      for (const i of g.failed) g.open[i] = true;
+      g.failed.clear();
+    }
+    g.running = true;
+    g.stop = null;
+    g.error = null;
+    const gen = ++g.gen;
+    const start = this.d.now();
+    const pages0 = g.pages;
+    const posts0 = g.posts;
+    void (async () => {
+      let stop: Gather['stop'] = 'exhausted';
+      try {
+        while (g.open.some(Boolean)) {
+          if (g.gen !== gen) {
+            stop = 'cancelled';
+            break;
+          }
+          if (g.appSort === null && g.buf.length >= g.demand + LIST_SCREEN) {
+            stop = 'demand';
+            break;
+          }
+          if (g.pages - pages0 >= this.limit('listPages') || g.posts - posts0 >= this.limit('listPosts') || this.d.now() - start >= this.limit('listMs')) {
+            stop = 'budget';
+            break;
+          }
+          // One page of every open list, then their posts interleaved (first of each, second of each...).
+          const step: ListItem[][] = [];
+          let checkLater = false;
+          for (let i = 0; i < g.spec.parts.length; i++) {
+            if (!g.open[i] || g.gen !== gen) continue;
+            const part = g.spec.parts[i] as MixPart;
+            const pg = g.next[i] ?? 1;
+            try {
+              // Post-page lookups may use what is left of the run's time (at least 3 s).
+              // A page that lands after a cancel is still kept (not read again on resume); the loop stops next turn.
+              const { res, raw } = await this.listPageOf(g, i, pg, Math.max(3000, start + this.limit('listMs') - this.d.now()));
+              g.pages++;
+              g.posts += raw;
+              step.push(res.items.map((x) => ({ ...x, sourceId: part.sourceId })));
+              if (res.pending?.length) {
+                // Some posts weren't checked in time: this page is read again next run (their lengths/photos are
+                // remembered by then, and posts already kept are skipped), so no match is lost.
+                checkLater = true;
+                continue;
+              }
+              g.next[i] = pg + 1;
+              if (!res.hasNext || pg >= 500) g.open[i] = false;
+            } catch (err) {
+              this.d.log('warn', `media: list ${part.sourceId} page ${pg} failed: ${String(err)}`);
+              g.open[i] = false;
+              g.failed.add(i);
+              g.error = err;
+            }
+          }
+          for (let k = 0; step.some((l) => k < l.length); k++)
+            for (const l of step) {
+              const x = l[k];
+              if (!x) continue;
+              const key = postKey(x.sourceId, x.id);
+              if (g.seen.has(key)) continue;
+              g.seen.add(key);
+              g.buf.push(x);
+            }
+          this.wake(g);
+          if (checkLater) {
+            stop = 'budget';
+            break;
+          }
+        }
+        if (stop === 'exhausted' && g.failed.size) stop = g.buf.length ? 'exhausted' : 'error';
+      } catch (err) {
+        g.error = err;
+        stop = 'error';
+      }
+      if (g.gen !== gen && stop !== 'cancelled') stop = 'cancelled';
+      g.exhaustive = !g.open.some(Boolean) && g.failed.size === 0;
+      if (g.appSort) g.sorted = sortPosts(g.buf, g.appSort);
+      g.stop = stop;
+      g.running = false;
+      this.wake(g);
+    })();
+  }
+
+  /** One page of one list in a gather: the site's own filters/sort, then the app's (lookups within their budget). */
+  private async listPageOf(g: Gather, i: number, pg: number, lookupMs: number): Promise<{ res: MediaListPage; raw: number }> {
+    const part = g.spec.parts[i] as MixPart;
+    const a = await this.adapter(part.sourceId);
+    const f = g.spec.filters;
+    const kind = f.type ?? part.filter ?? 'all';
+    const site = g.plans[i] ?? {};
+    let page0: MediaPage<MediaPost>;
+    if (part.list === 'search') page0 = await this.rawSearch(a, part.query ?? '', pg, site);
+    else if (part.list === 'groupPosts') page0 = cleanPage(await a.groupPosts(groupRef(part.group), pg, siteKind(kind), site), cleanPost);
+    else if (part.list === 'feed') {
+      if (typeof a.feed !== 'function' || !feedsOf(a.feeds)?.some((x) => x.id === part.feedId)) throw invalid(`${a.name} has no list called ${part.feedId ?? ''}`);
+      page0 = cleanPage(await a.feed(part.feedId ?? '', pg, siteKind(kind), site), cleanPost);
+    } else page0 = cleanPage(await a.latest(pg, siteKind(kind), site), cleanPost);
+    const raw = page0.items.length;
+    // The app's filters; an app sort is kept (its lookups fill lengths) but each page's own order no longer matters.
+    const appF: MediaFilters = { ...f, ...(kind !== 'all' ? { type: kind } : {}) };
+    if (!g.appSort) delete appF.sort;
+    const res = await this.filtered(part.sourceId, a, page0, appF, g.spec.lane ? `${g.spec.lane}#list${i}` : undefined, lookupMs);
+    return { res, raw };
+  }
+
+  private wake(g: Gather): void {
+    for (const w of [...g.waiters]) w();
+  }
+
+  private waitGather(g: Gather, ready: () => boolean, ms: number): Promise<void> {
+    if (ready() || ms <= 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      let id: number | undefined;
+      const done = (): void => {
+        g.waiters.delete(check);
+        if (id !== undefined) this.d.timer?.clear(id);
+        resolve();
+      };
+      const check = (): void => {
+        if (ready()) done();
+      };
+      g.waiters.add(check);
+      if (this.d.timer) id = this.d.timer.set(ms, done);
+    });
+  }
+
+  private listAnswer(g: Gather, offset: number, limit: number): ListPage {
+    const scanned = { pages: g.pages, posts: g.posts };
+    const failed = [...new Set([...g.failed].map((i) => (g.spec.parts[i] as MixPart).sourceId))];
+    const base = { exhaustive: g.exhaustive, scanned, order: g.appSort ? ('app' as const) : ('site' as const), failed };
+    if (g.appSort && (g.running || !g.sorted || g.stop === 'cancelled')) return { items: [], total: g.buf.length, done: false, more: false, ...base };
+    const all = g.appSort ? (g.sorted ?? []) : g.buf;
+    const items = all.slice(offset, offset + limit);
+    const done = !g.running || items.length >= limit;
+    return { items, total: all.length, done, more: !g.running && !g.exhaustive && g.stop !== 'demand', ...base };
   }
 
   /** The source's sign-in page and cookie (null when it needs no account). */
@@ -1311,19 +2316,14 @@ export class MediaService {
     const raw = cleanDetail(await (await this.adapter(sourceId)).post(postId));
     // Genre tags the app never shows (the bundled genre map) are left off the post too.
     const detail = { ...raw, groups: raw.groups.filter((g) => g.kind !== 'genre' || this.categoryOf([g.name]) !== -1) };
-    if (detail.durationSec !== undefined && (await this.knownDurations())) {
-      this.rememberDuration(sourceId, postId, detail.durationSec);
-      await this.saveDurations();
-    }
-    if (detail.videos.length && (await this.knownPhotoCounts())) {
-      this.rememberPhotoCount(sourceId, postId, detail.photos.length);
-      if (this.photoCountsDirty) await this.savePhotoCounts();
-    }
+    if (detail.durationSec !== undefined && (await this.knownDurations())) this.rememberDuration(sourceId, postId, detail.durationSec);
+    if (detail.videos.length && (await this.knownPhotoCounts())) this.rememberPhotoCount(sourceId, postId, detail.photos.length);
+    await this.scheduleBatch();
     const s = await this.loadState();
     const h = s.history.find((x) => x.sourceId === sourceId && x.post.id === postId);
     if (!peek) {
       this.touchHistory(sourceId, detail);
-      await this.saveState();
+      await this.saveState('history');
     }
     const following = s.follows.filter((f) => f.sourceId === sourceId).map((f) => `${f.group.kind}|${f.group.id}`);
     const saved = (s.saved ?? []).some((x) => x.sourceId === sourceId && x.post.id === postId);
@@ -1353,7 +2353,7 @@ export class MediaService {
     const entry: DownloadEntry = { sourceId, post: keep, at: this.d.now(), id, files: list };
     const s = await this.loadState();
     s.downloads = [entry, ...(s.downloads ?? []).filter((x) => x.id !== id)];
-    await this.saveState();
+    await this.saveState('downloads');
     return entry;
   }
 
@@ -1361,19 +2361,99 @@ export class MediaService {
     const s = await this.loadState();
     const before = (s.downloads ?? []).length;
     s.downloads = (s.downloads ?? []).filter((x) => x.id !== id);
-    await this.saveState();
+    s.enhanceQueue = (s.enhanceQueue ?? []).filter((x) => x.id !== id);
+    await this.saveState('downloads', 'state');
     return { removed: s.downloads.length < before };
   }
 
+  /**
+   * Updates one downloaded file after it was measured or enhanced: bytes, width, height, fps (positive numbers) and
+   * enhanced ('4k' | '1440p', or null to clear), fpsKept (boolean). Unknown download or file: { updated: false }.
+   */
+  async downloadUpdate(id: unknown, name: unknown, patch: unknown): Promise<{ updated: boolean; entry?: DownloadEntry }> {
+    if (typeof id !== 'string' || typeof name !== 'string') throw invalid('id and name are required');
+    const s = await this.loadState();
+    const entry = (s.downloads ?? []).find((x) => x.id === id);
+    const file = entry?.files.find((f) => f.name === name);
+    if (!entry || !file) return { updated: false };
+    const o = patch && typeof patch === 'object' ? (patch as Record<string, unknown>) : {};
+    const num = (v: unknown, max: number): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v <= max ? v : undefined);
+    const bytes = num(o.bytes, 1e13);
+    if (bytes !== undefined) file.bytes = Math.round(bytes);
+    const width = num(o.width, 16384);
+    if (width !== undefined) file.width = Math.round(width);
+    const height = num(o.height, 16384);
+    if (height !== undefined) file.height = Math.round(height);
+    const fps = num(o.fps, 1000);
+    if (fps !== undefined) file.fps = Math.round(fps * 100) / 100;
+    if (o.enhanced === '4k' || o.enhanced === '1440p') file.enhanced = o.enhanced;
+    else if (o.enhanced === null) delete file.enhanced;
+    if (o.fpsKept === true) file.fpsKept = true;
+    else if (o.fpsKept === false) delete file.fpsKept;
+    await this.saveState('downloads');
+    return { updated: true, entry };
+  }
+
+  /** Videos waiting to be enhanced, in order (jobs whose download is gone are left out). */
+  async enhanceQueue(): Promise<EnhanceJob[]> {
+    const s = await this.loadState();
+    const ids = new Set((s.downloads ?? []).map((d) => d.id));
+    return (s.enhanceQueue ?? []).filter((j) => ids.has(j.id));
+  }
+
+  /** Replaces the enhance queue (bad or duplicate jobs dropped; at most 500). */
+  async setEnhanceQueue(jobs: unknown): Promise<EnhanceJob[]> {
+    const seen = new Set<string>();
+    const list: EnhanceJob[] = [];
+    for (const raw of Array.isArray(jobs) ? jobs : []) {
+      const j = raw as { id?: unknown; name?: unknown; target?: unknown };
+      if (typeof j.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(j.id)) continue;
+      if (typeof j.name !== 'string' || !/^[^/\\]{1,120}$/.test(j.name) || j.name === '..') continue;
+      if (j.target !== '4k' && j.target !== '1440p') continue;
+      const key = `${j.id}/${j.name}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({ id: j.id, name: j.name, target: j.target });
+      if (list.length >= 500) break;
+    }
+    const s = await this.loadState();
+    s.enhanceQueue = list;
+    await this.saveState('state');
+    return list;
+  }
+
   /** My Saved list, newest first (sources since removed are left out, their entries kept). */
-  async saved(): Promise<SavedEntry[]> {
+  async saved(range?: { offset?: unknown; limit?: unknown }): Promise<SavedEntry[]> {
     const s = await this.loadState();
     const live = new Set((await this.index()).map((e) => e.id));
-    return (s.saved ?? []).filter((x) => live.has(x.sourceId));
+    const all = (s.saved ?? []).filter((x) => live.has(x.sourceId));
+    // A page of it (the Saved grid pages as it scrolls); no range = the whole list, as before.
+    const off = typeof range?.offset === 'number' && range.offset > 0 ? Math.floor(range.offset) : 0;
+    const lim = typeof range?.limit === 'number' && range.limit > 0 ? Math.floor(range.limit) : undefined;
+    return off || lim !== undefined ? all.slice(off, lim !== undefined ? off + lim : undefined) : all;
+  }
+
+  /**
+   * What is in Saved without the posts: postKey()s ("sourceId|postId"), newest first, and the count (~25 bytes a post
+   * instead of ~210). For the tile bookmarks' saved/not-saved state.
+   */
+  async savedKeys(): Promise<{ keys: string[]; count: number }> {
+    const keys = (await this.saved()).map((x) => postKey(x.sourceId, x.post.id));
+    return { keys, count: keys.length };
+  }
+
+  /** Which of these postKey()s are in Saved (the tiles on screen; at most 2000 asked). */
+  async savedHas(keys: unknown): Promise<string[]> {
+    const want = (Array.isArray(keys) ? keys : []).filter((k): k is string => typeof k === 'string' && k.length < 400).slice(0, 2000);
+    if (!want.length) return [];
+    const s = await this.loadState();
+    const have = new Set((s.saved ?? []).map((x) => postKey(x.sourceId, x.post.id)));
+    return want.filter((k) => have.has(k));
   }
 
   /** Save or unsave a post (the tile's fields are kept so the Saved grid draws without asking the site). */
-  async save(sourceId: string, post: unknown, on: unknown): Promise<{ saved: boolean }> {
+  /** `count`: Saved's size afterwards, `key`: the post's postKey(), so the UI updates its counts without re-reading the list. */
+  async save(sourceId: string, post: unknown, on: unknown): Promise<{ saved: boolean; count: number; key: string }> {
     const p = cleanPost(post);
     if (!p) throw invalid('post is required');
     const s = await this.loadState();
@@ -1386,8 +2466,8 @@ export class MediaService {
       if (p.photoCount !== undefined) keep.photoCount = p.photoCount;
       s.saved = [{ sourceId, post: keep, at: this.d.now() }, ...rest].slice(0, MAX_SAVED);
     } else s.saved = rest;
-    await this.saveState();
-    return { saved: on === true };
+    await this.saveState('saved');
+    return { saved: on === true, count: (await this.saved()).length, key: postKey(sourceId, p.id) };
   }
 
   async video(sourceId: string, ref: string): Promise<MediaStream> {
@@ -1417,14 +2497,20 @@ export class MediaService {
     s.history = [entry, ...s.history.filter((x) => x !== old)].slice(0, MAX_HISTORY);
   }
 
-  async progress(sourceId: string, postId: string, position: unknown, duration: unknown): Promise<void> {
+  /**
+   * A video position (the player every few seconds). Kept in memory at once and written to the small
+   * media/progress.json at most every limits.progressMs. `quiet: true`: nothing another screen shows changed, so the
+   * UI should not send its app-wide "gallery state changed" refresh for it (only when the player/feed closes).
+   */
+  async progress(sourceId: string, postId: string, position: unknown, duration: unknown): Promise<{ quiet: true }> {
     const s = await this.loadState();
     const h = s.history.find((x) => x.sourceId === sourceId && x.post.id === postId);
-    if (!h) return;
+    if (!h) return { quiet: true };
     if (typeof position === 'number' && Number.isFinite(position) && position >= 0) h.position = Math.round(position);
     if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0) h.duration = Math.round(duration);
     h.at = this.d.now();
-    await this.saveState();
+    if (this.state) await this.saveProgressSoon();
+    return { quiet: true };
   }
 
   async history(): Promise<HistoryEntry[]> {
@@ -1438,7 +2524,7 @@ export class MediaService {
     const s = await this.loadState();
     const before = s.history.length;
     s.history = s.history.filter((h) => (sourceId ? h.sourceId !== sourceId || (postId !== undefined && h.post.id !== postId) : false));
-    await this.saveState();
+    await this.saveState('history', 'progress');
     return { removed: before - s.history.length };
   }
 
@@ -1462,16 +2548,18 @@ export class MediaService {
       const cover = (await this.loadCovers())[coverKey(sourceId, g)];
       s.follows.unshift({ sourceId, group: g, at: this.d.now(), ...(cover ? { cover } : {}) });
     }
-    await this.saveState();
+    await this.saveState('state');
     return { following: on === true };
   }
 
   /**
-   * Follows + history, kept on the device only (privacy: never in iCloud). A copy left in iCloud by an older
-   * build is moved here once and deleted there. A missing file starts empty. A file that can't be read right
-   * now gives a temporary empty state that is NOT cached and never saved (saveState only writes this.state),
-   * so the real file is not overwritten; the next call tries again. A file that isn't valid JSON is kept aside
-   * as state.bad-<time>.json and replaced.
+   * Follows, history, positions, Saved, downloads and the account-sync marks, kept on the device only (privacy: never
+   * in iCloud), each in its own file so a change writes only its part (a video position tick used to rewrite all of
+   * it: 1.5 MB with a big Saved list). A single state.json from an older build (schemaVersion 1) is split once: a copy
+   * is kept as state.v1.bak.json, the part files are written, and state.json is rewritten as v2 last, so a stop
+   * half-way just splits again from the old file next time. A file that can't be read right now gives a temporary
+   * empty state that is NOT cached and never saved (saveState only writes this.state), so the real files are not
+   * overwritten; the next call tries again. A file that isn't valid JSON is kept aside as <name>.bad-<time>.json.
    */
   private async loadState(): Promise<MediaState> {
     if (this.state) return this.state;
@@ -1490,45 +2578,237 @@ export class MediaService {
       this.d.log('warn', `media: couldn't read ${STATE}, not saving until it can be read: ${String(err)}`);
       return emptyState();
     }
-    let s: Partial<MediaState> = emptyState();
-    if (text) {
-      try {
-        s = JSON.parse(text) as Partial<MediaState>;
-      } catch {
-        const aside = `media/state.bad-${this.d.now()}.json`;
-        this.d.log('warn', `media: ${STATE} is not valid JSON; kept as ${aside}`);
-        await this.d.local.writeText(aside, text);
-      }
+    const head = text ? await this.parseOrAside<Partial<LegacyState>>(STATE, text) : null;
+    if (head && head.schemaVersion !== 2) {
+      // An older build's single file: everything is in it.
+      this.state = stateFrom(head, {});
+      await this.migrate(text as string);
+      return this.state;
     }
-    this.state = {
-      schemaVersion: 1,
-      follows: Array.isArray(s.follows) ? s.follows : [],
-      history: Array.isArray(s.history) ? s.history : [],
-      saved: Array.isArray(s.saved) ? s.saved : [],
-      downloads: Array.isArray(s.downloads) ? s.downloads : [],
-    };
+    const parts: Partial<Record<StatePart, unknown>> = {};
+    try {
+      for (const part of SPLIT_PARTS) {
+        const t = await this.d.local.readText(PART_FILES[part]);
+        parts[part] = t ? await this.parseOrAside(PART_FILES[part], t) : null;
+      }
+    } catch (err) {
+      this.d.log('warn', `media: couldn't read the gallery state, not saving until it can be read: ${String(err)}`);
+      return emptyState();
+    }
+    this.state = stateFrom(head ?? {}, parts);
     return this.state;
   }
 
-  private async saveState(): Promise<void> {
-    if (!this.state) return;
-    this.d.local.mkdirp('media');
-    await this.d.local.writeText(STATE, JSON.stringify(this.state));
+  private async parseOrAside<T>(file: string, text: string): Promise<T | null> {
+    try {
+      const v = JSON.parse(text) as unknown;
+      return v && typeof v === 'object' ? (v as T) : null;
+    } catch {
+      const aside = `${file.replace(/\.json$/, '')}.bad-${this.d.now()}.json`;
+      this.d.log('warn', `media: ${file} is not valid JSON; kept as ${aside}`);
+      await this.d.local.writeText(aside, text).catch(() => undefined);
+      return null;
+    }
   }
+
+  /** True until state.json is the split (v2) head: every save then also tries to write it. */
+  private legacyHead = false;
+
+  private async migrate(oldText: string): Promise<void> {
+    this.legacyHead = true;
+    try {
+      this.d.local.mkdirp('media');
+      if (!this.d.local.exists(STATE_BACKUP)) await this.d.local.writeText(STATE_BACKUP, oldText);
+      await this.saveState(...SPLIT_PARTS, 'state');
+      this.d.log('info', `media: gallery state split into part files (${oldText.length} chars before)`);
+    } catch (err) {
+      this.d.log('warn', `media: couldn't split the gallery state yet: ${String(err)}`);
+    }
+  }
+
+  /** Writes the named parts of the state (state.json last); no parts = all of them. */
+  private async saveState(...parts: StatePart[]): Promise<void> {
+    if (!this.state) return;
+    const want = new Set<StatePart>(parts.length ? parts : [...SPLIT_PARTS, 'state']);
+    // Positions waiting for their timer go along with any other write (the file is small).
+    if (this.progressDirty) want.add('progress');
+    if (this.legacyHead) want.add('state');
+    if (want.has('progress')) this.clearProgressTimer();
+    this.d.local.mkdirp('media');
+    for (const part of [...SPLIT_PARTS, 'state'] as StatePart[]) {
+      if (!want.has(part)) continue;
+      if (part === 'progress') {
+        this.progressDirty = false;
+        this.progressAt = this.d.now();
+      }
+      await this.d.local.writeText(PART_FILES[part], serializePart(this.state, part));
+      if (part === 'state') this.legacyHead = false;
+    }
+  }
+
+  private progressDirty = false;
+  private progressAt = 0;
+  private progressTimer: number | undefined;
+
+  private clearProgressTimer(): void {
+    if (this.progressTimer !== undefined) this.d.timer?.clear(this.progressTimer);
+    this.progressTimer = undefined;
+  }
+
+  /**
+   * A position changed: written at most every limits.progressMs (10 s), the last one by a timer, and on flush() /
+   * the app going to the background. Without a timer the first change is written and later ones wait for flush().
+   */
+  private async saveProgressSoon(): Promise<void> {
+    this.progressDirty = true;
+    const wait = this.progressAt + this.limit('progressMs') - this.d.now();
+    if (wait <= 0) return this.saveState('progress');
+    const t = this.d.timer;
+    if (!t || this.progressTimer !== undefined) return;
+    this.progressTimer = t.set(wait, () => {
+      this.progressTimer = undefined;
+      if (this.progressDirty) void this.saveState('progress').catch((err: unknown) => this.d.log('warn', `media: positions not saved: ${String(err)}`));
+    });
+  }
+
+  private batchTimer: number | undefined;
+
+  /**
+   * Learned lengths, photo counts and group covers are written together after limits.batchMs (several list pages in a
+   * row make one write), or right away without a timer.
+   */
+  private scheduleBatch(): Promise<void> {
+    if (!this.durationsDirty && !this.photoCountsDirty && !this.coversDirty) return Promise.resolve();
+    const t = this.d.timer;
+    if (!t) return this.writeBatch();
+    this.batchTimer ??= t.set(this.limit('batchMs'), () => {
+      this.batchTimer = undefined;
+      void this.writeBatch().catch((err: unknown) => this.d.log('warn', `media: lengths/covers not saved: ${String(err)}`));
+    });
+    return Promise.resolve();
+  }
+
+  private async writeBatch(): Promise<void> {
+    if (this.batchTimer !== undefined) this.d.timer?.clear(this.batchTimer);
+    this.batchTimer = undefined;
+    await this.saveDurations();
+    await this.savePhotoCounts();
+    if (this.coversDirty && this.covers) {
+      this.coversDirty = false;
+      this.d.local.mkdirp('media');
+      await this.d.local.writeText(COVERS, JSON.stringify(this.covers));
+    }
+  }
+
+  /** Writes everything waiting for a timer now (media.flush; the app going to the background). */
+  async flush(): Promise<void> {
+    await this.writeBatch();
+    if (this.progressDirty) await this.saveState('progress');
+  }
+
+  private coversDirty = false;
 
   private async loadCovers(): Promise<Record<string, string>> {
     this.covers ??= await this.readJson<Record<string, string>>(this.d.local, COVERS, {});
     return this.covers;
   }
 
+  /** Group covers: the most recently seen MAX_COVERS kept (a cover seen again moves to the end). */
   private async rememberCover(sourceId: string, group: MediaGroupRef, cover: string): Promise<void> {
     const c = await this.loadCovers();
     const key = coverKey(sourceId, group);
-    if (c[key] === cover) return;
+    const had = c[key];
+    if (had === cover && Object.keys(c).at(-1) === key) return;
+    delete c[key];
     c[key] = cover;
     const keys = Object.keys(c);
-    if (keys.length > 3000) for (const k of keys.slice(0, keys.length - 3000)) delete c[k];
-    this.d.local.mkdirp('media');
-    await this.d.local.writeText(COVERS, JSON.stringify(c));
+    if (keys.length > MAX_COVERS) for (const k of keys.slice(0, keys.length - MAX_COVERS)) delete c[k];
+    if (had === cover) return; // re-ordered only: written with the next real change
+    this.coversDirty = true;
+    await this.scheduleBatch();
+  }
+}
+
+/** The parts of the gallery state and their files (state.json holds follows + the enhance queue). */
+type StatePart = 'state' | 'saved' | 'downloads' | 'history' | 'progress' | 'synced';
+const SPLIT_PARTS: readonly StatePart[] = ['saved', 'downloads', 'history', 'progress', 'synced'];
+const PART_FILES: Record<StatePart, string> = {
+  state: STATE,
+  saved: 'media/saved.json',
+  downloads: 'media/downloads.json',
+  history: 'media/history.json',
+  progress: 'media/progress.json',
+  synced: 'media/account-synced.json',
+};
+/** The old single state.json, kept as it was when it was split (never read back by the app; a safety copy). */
+const STATE_BACKUP = 'media/state.v1.bak.json';
+
+/** state.json as older builds wrote it (everything in one file), or the v2 head (follows + enhance queue). */
+interface LegacyState {
+  schemaVersion: number;
+  follows: FollowEntry[];
+  history: HistoryEntry[];
+  saved: SavedEntry[];
+  downloads: DownloadEntry[];
+  accountSynced: Record<string, string[]>;
+  enhanceQueue: EnhanceJob[];
+}
+
+/** One position: [seconds in, length, when]. */
+type ProgressRow = [number | null, number | null, number];
+
+function itemsOf(v: unknown): unknown {
+  return v && typeof v === 'object' && 'items' in v ? v.items : undefined;
+}
+
+/** The in-memory state from the head (v2 state.json, or a whole v1 file) and the part files (v2). */
+function stateFrom(head: Partial<LegacyState>, parts: Partial<Record<StatePart, unknown>>): MediaState {
+  const arr = <T>(part: StatePart, legacy: unknown): T[] => {
+    const v = part in parts ? itemsOf(parts[part]) : legacy;
+    return Array.isArray(v) ? (v as T[]) : [];
+  };
+  const history = arr<HistoryEntry>('history', head.history);
+  const prog = itemsOf(parts.progress);
+  if (prog && typeof prog === 'object') {
+    const rows = prog as Record<string, ProgressRow>;
+    for (const h of history) {
+      const r = rows[postKey(h.sourceId, h.post?.id ?? '')];
+      if (!Array.isArray(r)) continue;
+      if (typeof r[0] === 'number') h.position = r[0];
+      if (typeof r[1] === 'number') h.duration = r[1];
+      if (typeof r[2] === 'number' && r[2] > (h.at ?? 0)) h.at = r[2];
+    }
+  }
+  const synced = 'synced' in parts ? itemsOf(parts.synced) : head.accountSynced;
+  return {
+    schemaVersion: 2,
+    follows: Array.isArray(head.follows) ? head.follows : [],
+    history,
+    saved: arr<SavedEntry>('saved', head.saved),
+    downloads: arr<DownloadEntry>('downloads', head.downloads),
+    ...(Array.isArray(head.enhanceQueue) ? { enhanceQueue: head.enhanceQueue } : {}),
+    // Kept across launches: without it every launch looked like a first sync (25 pages) and re-added posts the
+    // user had removed from Saved.
+    ...(synced && typeof synced === 'object' && !Array.isArray(synced) ? { accountSynced: synced as Record<string, string[]> } : {}),
+  };
+}
+
+function serializePart(s: MediaState, part: StatePart): string {
+  switch (part) {
+    case 'state':
+      return JSON.stringify({ schemaVersion: 2, follows: s.follows, ...(s.enhanceQueue ? { enhanceQueue: s.enhanceQueue } : {}) });
+    case 'saved':
+      return JSON.stringify({ schemaVersion: 1, items: s.saved ?? [] });
+    case 'downloads':
+      return JSON.stringify({ schemaVersion: 1, items: s.downloads ?? [] });
+    case 'history':
+      return JSON.stringify({ schemaVersion: 1, items: s.history.map(({ position: _p, duration: _d, ...h }) => h) });
+    case 'progress': {
+      const rows: Record<string, ProgressRow> = {};
+      for (const h of s.history) if (h.position !== undefined || h.duration !== undefined) rows[postKey(h.sourceId, h.post.id)] = [h.position ?? null, h.duration ?? null, h.at];
+      return JSON.stringify({ schemaVersion: 1, items: rows });
+    }
+    case 'synced':
+      return JSON.stringify({ schemaVersion: 1, items: s.accountSynced ?? {} });
   }
 }

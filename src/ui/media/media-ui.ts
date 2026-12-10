@@ -21,8 +21,10 @@ import { callCore } from '../capacitor-client.ts';
 import { TachiNative } from '../native/prelude.ts';
 import { confirmStep, esc, icon, panel, type Panel, toast } from '../native/panel.ts';
 import { peekStart, resumeAt, shortDate } from './media-time.ts';
-import { bestMatches, didYouMean, rankByMatch } from './search-rank.ts';
+import { bestMatches, bestMatchesNorm, didYouMean, norm, rankByMatch } from './search-rank.ts';
 import { type Sharpener, sharpenVideo } from './sharpen.ts';
+import { afterDownload, dropEnhance, enhanceState, type EnhanceFileInfo, startEnhanceQueue, waitEnhanced } from './enhance-queue.ts';
+import { decorateTile, drawCard, headHtml, pauseEnhance, resumeEnhance, watchEnhance, wireHead, wireLongPress } from './enhance-ui.ts';
 
 export { clock, peekStart, resumeAt, shortDate } from './media-time.ts';
 
@@ -63,6 +65,8 @@ interface GenreEntry {
   /** A category (umbrella tag over many genres): a line about it and the genres it holds. */
   description?: string;
   members?: GenreEntry[];
+  /** A category's genres by key (compact answer): resolved into `members` once per list. */
+  memberKeys?: string[];
 }
 
 interface GroupCard extends MediaGroupRef {
@@ -98,7 +102,8 @@ interface DownloadEntry {
   post: MediaPost;
   at: number;
   id: string;
-  files: { name: string; kind: 'photo' | 'video'; bytes: number }[];
+  /** width/height/fps: the video as saved (read from the file); enhanced: the size the app enhanced it to. */
+  files: EnhanceFileInfo[];
 }
 
 /** Screens showing Downloads redraw when one finishes or is removed. */
@@ -111,22 +116,21 @@ const downloadWatchers = new Set<() => void>();
  * relay (GalleryVideoProxy.swift), so it plays in place like any other video, no extra tap.
  */
 function pageUrl(s: MediaStream): string | null {
-  if (s.retag === true) return null;
+  if (s.retag === true) {
+    // HEVC tagged 'hev1': the native relay renames the tag on the way through, so it plays in the page like any
+    // other reel (no separate full-screen player).
+    if (s.type !== 'mp4' || !/^https:/i.test(s.url) || !Capacitor.isNativePlatform()) return null;
+    return `tnvid://v?u=${encodeURIComponent(s.url)}&h=${encodeURIComponent(btoa(JSON.stringify(s.headers ?? {})))}&r=1`;
+  }
   const h = s.headers ?? {};
   if (Object.keys(h).length === 0) return s.url;
   if (s.type !== 'mp4' || !/^https:/i.test(s.url) || !Capacitor.isNativePlatform()) return null;
   return `tnvid://v?u=${encodeURIComponent(s.url)}&h=${encodeURIComponent(btoa(JSON.stringify(h)))}`;
 }
 
-/**
- * The in-feed sharpener needs CORS-clean frames: a low-res (or unknown size) whole-file video goes through the
- * native relay (tnvid://, which allows any origin) with crossOrigin set. Null = play it the normal way.
- */
-function sharpUrl(s: MediaStream, height: number | undefined): string | null {
-  if (!Capacitor.isNativePlatform() || s.type !== 'mp4' || s.retag === true || !/^https:/i.test(s.url)) return null;
-  if (height !== undefined && height > 720) return null;
-  return `tnvid://v?u=${encodeURIComponent(s.url)}&h=${encodeURIComponent(btoa(JSON.stringify(s.headers ?? {})))}`;
-}
+// The in-feed sharpener only runs on frames the page may read without a detour: saved downloads (same origin).
+// Streaming videos through the native relay to make them readable cost 5-30 s per start and seek on the phone,
+// so a streamed reel always plays straight from its site (full screen and Enhance sharpen those instead).
 const sharpeners = new WeakMap<HTMLVideoElement, Sharpener>();
 
 /** The download id of a post (folder name of its files). */
@@ -179,6 +183,8 @@ async function downloadPost(source: MediaSourceInfo, post: MediaPost, d: MediaPo
   const len = d.durationSec ?? post.durationSec ?? (d.videos.length ? (await callCore<Record<string, number>>('media.lengths', { sourceId: source.id, ids: [post.id] }).catch((): Record<string, number> => ({})))[post.id] : undefined);
   const keep: MediaPost = { ...post, ...(len !== undefined ? { durationSec: len } : {}), ...(post.cover || !d.cover ? {} : { cover: d.cover }), ...(d.photos.length ? { photoCount: d.photos.length } : {}) };
   await callCore('media.downloadAdd', { sourceId: source.id, post: keep, id: dlId, files: res.files.map((f) => ({ name: f.name, bytes: f.bytes, kind: kinds.get(f.name) ?? 'photo' })) });
+  // Each video's real size and frame rate, and the enhance queue (Enhance To / Smoothness; quiet off the phone).
+  await afterDownload(dlId, res.files.map((f) => ({ name: f.name, kind: kinds.get(f.name) ?? 'photo' }))).catch(() => undefined);
   const reason = skipped[0]?.message;
   return { skipped: skipped.length, ...(reason ? { reason } : {}) };
 }
@@ -219,7 +225,11 @@ function downloadsDir(): Promise<string> {
 
 /** A downloaded file as the page can load it (Capacitor's local file URL). */
 async function localFile(id: string, name: string): Promise<{ path: string; src: string }> {
-  const path = `${await downloadsDir()}/${id}/${name}`;
+  return localSrc(await downloadsDir(), id, name);
+}
+/** localFile with the folder already known (a list of 1,000 downloads asks for the folder once, not 1,000 times). */
+function localSrc(dir: string, id: string, name: string): { path: string; src: string } {
+  const path = `${dir}/${id}/${name}`;
   return { path, src: Capacitor.convertFileSrc(`file://${path}`) };
 }
 
@@ -235,20 +245,51 @@ function bytesLabel(n: number): string {
   return `${Math.max(1, Math.round(n / 1e3))} KB`;
 }
 
-/** Screens showing the Saved list redraw when a post is saved or unsaved anywhere. */
-const savedWatchers = new Set<() => void>();
+/** One post saved or unsaved (`key` = "sourceId|postId"); no change given = the whole list may differ (a sync). */
+interface SavedChange {
+  key: string;
+  on: boolean;
+}
+/** Screens showing the Saved list update when a post is saved or unsaved anywhere. */
+const savedWatchers = new Set<(ch?: SavedChange) => void>();
+/** Saved posts in total, as last counted (ERO home's row adjusts it for single changes, no refetch). */
+let savedCount = -1;
 
 /** ERO home's Saved row: "N saved posts" (kept current as posts are saved and unsaved). */
 let savedRowHost: HTMLElement | null = null;
-function countSaved(block: HTMLElement): void {
-  if (!savedRowHost) savedWatchers.add(() => savedRowHost && countSaved(savedRowHost));
+function drawSavedCount(block: HTMLElement): void {
+  const el = block.querySelector('[data-saved-count]');
+  if (el && savedCount >= 0) el.textContent = savedCount ? `${savedCount} saved post${savedCount === 1 ? '' : 's'}` : 'Your bookmarks from every source';
+}
+function countSaved(block: HTMLElement, ch?: SavedChange): void {
+  if (!savedRowHost)
+    savedWatchers.add((c) => {
+      if (savedRowHost) countSaved(savedRowHost, c);
+    });
   savedRowHost = block;
-  void callCore<SavedEntry[]>('media.saved')
-    .then((l) => {
-      const el = block.querySelector('[data-saved-count]');
-      if (el) el.textContent = l.length ? `${l.length} saved post${l.length === 1 ? '' : 's'}` : 'Your bookmarks from every source';
+  if (ch && savedCount >= 0) {
+    drawSavedCount(block);
+    return;
+  }
+  // Keys + count only (no post data): a few KB instead of every saved post.
+  void callCore<{ keys: string[]; count: number }>('media.savedKeys')
+    .then((r) => {
+      savedCount = r.count;
+      savedTiles.clear();
+      for (const k of r.keys) savedTiles.add(k);
+      savedKnown = true;
+      drawSavedCount(block);
     })
     .catch(() => undefined);
+}
+/** media.save's answer: Saved's size after the change (no list re-read). */
+interface SaveResult {
+  saved: boolean;
+  count?: number;
+  key?: string;
+}
+function noteSaveCount(r: SaveResult | undefined): void {
+  if (typeof r?.count === 'number') savedCount = r.count;
 }
 
 export const MEDIA_SOURCES_CHANGED = 'tn-media-sources-changed';
@@ -260,11 +301,14 @@ export const PEEK_SLOP_PX = 10;
 const PROGRESS_EVERY_MS = 5000;
 /** A post's photo grid adds this many at a time as you scroll. */
 const PHOTO_PAGE = 60;
+/** Saved and Downloads draw this many tiles at a time as you scroll. */
+const LOCAL_PAGE = 60;
 
 const CSS = `
 /* Button classes are written twice (.x.x) so they outrank panel.ts's .tn-v button reset (0,1,1). */
 .tn-m-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}
 .tn-m-grid.g3{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.tn-m-gspace{grid-column:1/-1;height:0;pointer-events:none}
 .tn-m-tile.tn-m-tile{position:relative;display:block;width:100%;border-radius:14px;overflow:hidden;background:var(--fill-3);aspect-ratio:3/4;
   -webkit-touch-callout:none;touch-action:manipulation;transition:transform .15s var(--ease-ios)}
 .tn-m-tile.tn-m-tile:active,.tn-m-tile.tn-m-tile.is-held{transform:scale(.96)}
@@ -273,15 +317,15 @@ const CSS = `
 .tn-m-cap{position:absolute;left:0;right:0;bottom:0;padding:28px 10px 0;border-bottom:9px solid transparent;background:linear-gradient(transparent,rgba(0,0,0,.78));background-origin:border-box;color:#fff;
   font-size:var(--fs-footnote);line-height:1.25;text-align:left;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tn-m-badge{position:absolute;top:8px;left:8px;display:flex;align-items:center;gap:4px;padding:3px 8px;border-radius:10px;
-  background:rgba(0,0,0,.55);color:#fff;font-size:12px;font-weight:600;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
+  background:rgba(0,0,0,.6);color:#fff;font-size:12px;font-weight:600}
 .tn-m-resume{position:absolute;left:0;bottom:0;height:3px;background:var(--tint)}
 /* Bookmark in each post tile's bottom-right corner: save without opening the post. */
-.tn-m-tsave{position:absolute;right:2px;bottom:2px;z-index:2;display:flex;width:36px;height:36px;align-items:center;justify-content:center;color:#fff;filter:drop-shadow(0 1px 2px rgba(0,0,0,.7))}
+.tn-m-tsave{position:absolute;right:2px;bottom:2px;z-index:2;display:flex;width:36px;height:36px;align-items:center;justify-content:center;color:#fff;background:radial-gradient(circle,rgba(0,0,0,.42) 0,rgba(0,0,0,.18) 45%,transparent 68%)}
 .tn-m-tsave.on{color:var(--tint)}
 .tn-m-tsave:active{transform:scale(.85)}
 .tn-m-tile:has(.tn-m-tsave) .tn-m-cap{padding-right:34px}
 .tn-m-tsave.tn-m-xsave{right:36px}
-.tn-m-tdl{position:absolute;left:2px;bottom:2px;z-index:2;display:flex;width:36px;height:36px;align-items:center;justify-content:center;color:#fff;filter:drop-shadow(0 1px 2px rgba(0,0,0,.7))}
+.tn-m-tdl{position:absolute;left:2px;bottom:2px;z-index:2;display:flex;width:36px;height:36px;align-items:center;justify-content:center;color:#fff;background:radial-gradient(circle,rgba(0,0,0,.42) 0,rgba(0,0,0,.18) 45%,transparent 68%)}
 .tn-m-tdl.on{color:var(--tint)}
 .tn-m-tdl:active{transform:scale(.85)}
 .tn-m-tdl.run i{position:absolute;width:22px;height:22px;border-radius:50%;background:conic-gradient(var(--tint) var(--p,0%),rgba(255,255,255,.3) 0);-webkit-mask:radial-gradient(circle,transparent 8px,#000 8.5px);mask:radial-gradient(circle,transparent 8px,#000 8.5px)}
@@ -301,6 +345,7 @@ const CSS = `
 .tn-m-grid:has(>.tn-m-gcard){row-gap:20px}
 .tn-m-chips{display:flex;gap:8px;overflow-x:auto;padding:12px 0 2px;margin:0 -16px;padding-left:16px;padding-right:16px;scroll-padding-inline:16px;scrollbar-width:none}
 .tn-m-chips::-webkit-scrollbar{display:none}
+.tn-m-chipwrap .tn-m-chips{margin-right:0;padding-right:8px;scroll-padding-inline:16px 8px;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 14px),transparent)}
 .tn-m-chip.tn-m-chip{flex:none;min-height:34px;padding:0 14px;border-radius:17px;background:var(--bg-grouped-2);color:var(--label);font-size:var(--fs-subhead,15px);white-space:nowrap}
 .tn-m-chip.tn-m-chip{transition:opacity .15s,transform .15s var(--ease-ios)}
 .tn-m-chip.tn-m-chip:active{opacity:.6;transform:scale(.96)}
@@ -334,40 +379,51 @@ const CSS = `
 .tn-v.tn-m-feedv>.body{padding:0!important;overflow:hidden;position:relative;height:100%}
 .tn-m-feed{position:absolute;inset:0;overflow-y:scroll;scroll-snap-type:y mandatory;overscroll-behavior:contain;background:#000;scrollbar-width:none}
 .tn-m-feed::-webkit-scrollbar{display:none}
-.tn-m-slide{position:relative;height:100%;scroll-snap-align:start;scroll-snap-stop:always;overflow:hidden;background:#000;color:#fff}
-.tn-m-slide>img,.tn-m-slide>video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
-.tn-m-slide>img{opacity:.55;transition:opacity .2s}
+.tn-m-slide{position:absolute;left:0;right:0;height:100%;scroll-snap-align:start;scroll-snap-stop:always;overflow:hidden;background:#000;color:#fff;container-type:size}
+/* Only the slides near the one on screen are in the page; this keeps the scroll length of every loaded video. */
+.tn-m-fsize{position:absolute;left:0;top:0;width:1px;pointer-events:none;visibility:hidden}
+.tn-m-feed>.tn-m-sempty[data-err]{bottom:auto;height:100%;scroll-snap-align:start}
+/* The poster and the video sit in the same box (the video's shape once known, --ar), so nothing jumps at the start. */
+.tn-m-slide>img,.tn-m-slide>video{position:absolute;inset:0;margin:auto;width:100%;height:100%;object-fit:contain;background:#000}
+.tn-m-slide.has-ar>img,.tn-m-slide.has-ar>video{width:min(100cqw,calc(100cqh * var(--ar)));height:min(100cqh,calc(100cqw / var(--ar)));object-fit:cover}
+.tn-m-slide>img{transition:opacity .2s}
 .tn-m-slide>img.is-hidden{opacity:0}
-.tn-m-sstate{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;pointer-events:none}
+.tn-m-sstate{position:absolute;inset:0;margin:auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:24px;pointer-events:none}
+.tn-m-slide.has-ar>.tn-m-sstate{width:max(min(100cqw,260px),min(100cqw,calc(100cqh * var(--ar))));height:max(min(100cqh,220px),min(100cqh,calc(100cqw / var(--ar))))}
+/* A start under ~0.45 s shows only the poster (reads as instant); the spinner fades in after that. */
+.tn-m-sstate>.spin{width:34px;height:34px;border-radius:50%;border:3px solid rgba(255,255,255,.3);border-top-color:#fff;box-shadow:0 0 0 6px rgba(0,0,0,.25);opacity:0;animation:tn-m-spin .8s linear infinite,tn-m-show .2s ease .45s forwards}
+@keyframes tn-m-show{to{opacity:1}}
 .tn-m-sstate>*{pointer-events:auto}
 .tn-m-sstate[hidden]{display:none}
 .tn-m-slide.is-paused::after{content:'';position:absolute;left:50%;top:50%;width:64px;height:64px;margin:-32px;border-radius:32px;background:rgba(0,0,0,.45) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M8 5v14l11-7z'/%3E%3C/svg%3E") center/30px no-repeat;pointer-events:none}
-.tn-m-scap{position:absolute;left:0;right:72px;bottom:0;padding:60px 16px calc(32px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.75));pointer-events:none}
+.tn-m-scap{position:absolute;left:0;right:calc(72px + env(safe-area-inset-right));bottom:0;padding:60px 16px calc(32px + env(safe-area-inset-bottom)) max(16px,calc(8px + env(safe-area-inset-left)));background:linear-gradient(transparent,rgba(0,0,0,.75));pointer-events:none}
 .tn-m-scap>*{pointer-events:auto}
 .tn-m-scap p{margin:6px 0 4px;font-size:15px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .tn-m-sgroup.tn-m-sgroup{font-weight:700;font-size:15px;color:#fff}
 .tn-m-smeta{font-size:12px;opacity:.8;font-variant-numeric:tabular-nums}
-.tn-m-sside{position:absolute;right:10px;bottom:calc(28px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:18px}
+.tn-m-sside{position:absolute;right:calc(10px + env(safe-area-inset-right));bottom:calc(28px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:18px}
 .tn-m-sside button{display:flex;flex-direction:column;align-items:center;gap:4px;color:#fff;font-size:11px;font-weight:600;text-shadow:0 1px 3px rgba(0,0,0,.6)}
 .tn-m-sside button:active{opacity:.6}
 .tn-m-sprog{position:absolute;left:0;right:0;bottom:0;height:2px;background:rgba(255,255,255,.2);transition:height .15s,opacity .2s}
 .tn-m-sprog i{display:block;height:100%;width:0;background:#fff}
 /* The timeline: an invisible strip over the thin progress line; touch it and drag to move through the video. */
-.tn-m-scrub{position:absolute;left:0;right:0;bottom:env(safe-area-inset-bottom);height:30px;z-index:2;touch-action:none}
+.tn-m-scrub{position:absolute;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:env(safe-area-inset-bottom);height:30px;z-index:2;touch-action:none}
 .tn-m-scrubt{position:absolute;left:0;right:0;bottom:16px;text-align:center;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.7);opacity:0;pointer-events:none;transition:opacity .15s}
 .tn-m-slide.is-scrubbing .tn-m-sprog{height:6px;opacity:1}
 .tn-m-slide.is-scrubbing .tn-m-scrubt{opacity:1}
+.tn-m-stime{position:absolute;left:12px;bottom:10px;padding:2px 7px;border-radius:8px;background:rgba(0,0,0,.45);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;pointer-events:none;transition:opacity .2s}
+.tn-m-stime:empty,.tn-m-slide.is-scrubbing .tn-m-stime,.tn-m-feedv.is-bare .tn-m-stime{opacity:0}
 .tn-m-slide.is-scrubbing .tn-m-scap{opacity:0}
 /* Frame preview while dragging a timeline (a muted copy of the video, seeked to the drag point). */
-.tn-m-fprev{position:absolute;bottom:calc(100% + 34px);width:34vw;max-width:240px;aspect-ratio:9/16;border-radius:10px;overflow:hidden;background:#111;border:2px solid #fff;box-shadow:0 8px 30px rgba(0,0,0,.5);pointer-events:none;z-index:4}
-.tn-m-fprev.is-wide{width:46vw;max-width:320px}
+.tn-m-fprev{position:absolute;bottom:calc(100% + 34px);width:min(68vw,480px,calc(58vh * 9 / 16));aspect-ratio:9/16;border-radius:10px;overflow:hidden;background:#111;border:2px solid #fff;box-shadow:0 8px 30px rgba(0,0,0,.5);pointer-events:none;z-index:4}
+.tn-m-fprev.is-wide{width:min(92vw,640px)}
 .tn-m-fprev[hidden]{display:none}
 .tn-m-fprev video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.tn-m-fprev span{position:absolute;left:0;right:0;bottom:0;padding:14px 0 5px;text-align:center;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.7))}
+.tn-m-fprev span{position:absolute;left:0;right:0;bottom:0;padding:14px 0 5px;text-align:center;font-size:16px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.7))}
 /* Tap away from the middle: every control hides (truly full screen); tap again to bring them back. */
 .tn-m-fbar,.tn-m-scap,.tn-m-sside,.tn-m-frail{transition:opacity .2s}
 /* Bookmarks in the feed: bottom right, like reels (account bookmark above the app's own). */
-.tn-m-frail{position:absolute;right:8px;bottom:calc(44px + env(safe-area-inset-bottom));z-index:3;display:flex;flex-direction:column;gap:14px}
+.tn-m-frail{position:absolute;right:calc(8px + env(safe-area-inset-right));bottom:calc(44px + env(safe-area-inset-bottom));z-index:3;display:flex;flex-direction:column;gap:14px}
 .tn-m-frail.tn-m-frail button{width:48px;height:48px;border-radius:24px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.32);filter:drop-shadow(0 1px 3px rgba(0,0,0,.5))}
 .tn-m-frail.tn-m-frail button[hidden]{display:none}
 .tn-m-frail.tn-m-frail button[aria-pressed="true"]{color:var(--tint)}
@@ -377,8 +433,8 @@ const CSS = `
 .tn-m-feedv.is-bare .tn-m-scap>*{pointer-events:none}
 /* Tall videos fill the screen top to bottom (the sides crop a little, like reels); wide ones keep their bars. */
 .tn-m-bsep{display:inline-block;width:1px;height:10px;margin:0 4px;background:rgba(255,255,255,.5)}
-@media (orientation:portrait){.tn-m-slide.is-tall>img,.tn-m-slide.is-tall>video,.tn-m-player.is-full.is-tall video,.tn-m-player.is-full.is-tall img{object-fit:cover}}
-.tn-m-fbar{position:absolute;left:0;right:0;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:calc(8px + env(safe-area-inset-top)) 12px 10px;background:linear-gradient(rgba(0,0,0,.55),transparent);color:#fff;pointer-events:none}
+@media (orientation:portrait){.tn-m-slide.is-tall>img,.tn-m-slide.is-tall>video,.tn-m-player.is-full.is-tall video,.tn-m-player.is-full.is-tall img{object-fit:cover}.tn-m-slide.is-tall>img,.tn-m-slide.is-tall>video,.tn-m-slide.is-tall>.tn-m-sstate{width:100%;height:100%}}
+.tn-m-fbar{position:absolute;left:0;right:0;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 10px calc(12px + env(safe-area-inset-left));background:linear-gradient(rgba(0,0,0,.55),transparent);color:#fff;pointer-events:none}
 .tn-m-fbar>*{pointer-events:auto}
 .tn-m-fbar span{flex:1;min-width:0;text-align:center;font-weight:600;font-size:15px}
 .tn-m-fbar button{width:38px;height:38px;border-radius:19px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.35)}
@@ -492,7 +548,7 @@ function ensureStyle(): void {
     tileDownload(b.dataset.tdl ?? '');
   }, true);
   savedWatchers.add(refreshTileSaves);
-  refreshTileSaves();
+  refreshTileSaves(undefined);
   downloadWatchers.add(refreshTileDownloads);
   refreshTileDownloads();
 }
@@ -501,17 +557,29 @@ function ensureStyle(): void {
 const downloadedTiles = new Set<string>();
 const tileRuns = new Map<string, number>();
 const tileSources = new Map<string, MediaSourceInfo>();
-function drawTileDl(el: HTMLElement): void {
-  const key = el.dataset.tdl ?? '';
+function tileDlLook(key: string): { run: number | undefined; done: boolean; inner: string; label: string } {
   const cut = key.indexOf('|');
   const id = downloadIdOf(key.slice(0, cut), key.slice(cut + 1));
   const run = tileRuns.get(id);
   const done = downloadedTiles.has(id);
-  el.classList.toggle('on', done);
-  el.classList.toggle('run', run !== undefined);
-  el.style.setProperty('--p', `${Math.round((run ?? 0) * 100)}%`);
-  el.innerHTML = run !== undefined ? `<i></i>${icon('stop.fill', 9)}` : icon(done ? 'arrow.down.circle.fill' : 'arrow.down.circle', 18);
-  el.setAttribute('aria-label', run !== undefined ? 'Stop download' : done ? 'Downloaded' : 'Download');
+  const inner = run !== undefined ? `<i></i>${icon('stop.fill', 9)}` : icon(done ? 'arrow.down.circle.fill' : 'arrow.down.circle', 18);
+  return { run, done, inner, label: run !== undefined ? 'Stop download' : done ? 'Downloaded' : 'Download' };
+}
+/** The tile download control as markup (postTile builds tiles as one string). */
+function tileDlHtml(key: string): string {
+  const l = tileDlLook(key);
+  return `<span class="tn-m-tdl${l.done ? ' on' : ''}${l.run !== undefined ? ' run' : ''}" role="button" tabindex="0" data-tdl="${esc(key)}" aria-label="${l.label}" style="--p:${Math.round((l.run ?? 0) * 100)}%">${l.inner}</span>`;
+}
+function drawTileDl(el: HTMLElement): void {
+  const l = tileDlLook(el.dataset.tdl ?? '');
+  el.classList.toggle('on', l.done);
+  el.classList.toggle('run', l.run !== undefined);
+  el.style.setProperty('--p', `${Math.round((l.run ?? 0) * 100)}%`);
+  if (el.dataset.look !== l.inner) {
+    el.dataset.look = l.inner;
+    el.innerHTML = l.inner;
+  }
+  el.setAttribute('aria-label', l.label);
 }
 function drawTileDls(key?: string): void {
   const sel = key ? `[data-tdl="${window.CSS.escape(key)}"]` : '[data-tdl]';
@@ -529,7 +597,7 @@ function refreshTileDownloads(): void {
 function tileDownload(key: string): void {
   const cut = key.indexOf('|');
   const source = tileSources.get(key.slice(0, cut));
-  const post = tilePosts.get(key);
+  const post = findTilePost(key);
   if (cut < 1 || !source || !post) return;
   const id = downloadIdOf(source.id, post.id);
   haptic();
@@ -585,7 +653,9 @@ function drawAccount(el: HTMLElement): void {
   el.setAttribute('aria-pressed', String(on));
 }
 function accountHtml(key: string, size: number, cls: string): string {
-  return `<span class="${cls}" role="button" tabindex="0" data-xsave="${esc(key)}" data-xsize="${size}"></span>`;
+  const on = accountState.get(key) === true;
+  const name = sourceNames.get(key.slice(0, key.indexOf('|'))) ?? 'the site';
+  return `<span class="${cls}${on ? ' on' : ''}" role="button" tabindex="0" data-xsave="${esc(key)}" data-xsize="${size}" aria-label="${esc(on ? `Remove ${name} bookmark` : `Bookmark on ${name}`)}" aria-pressed="${on}">${icon(on ? 'bookmark.circle.fill' : 'bookmark.circle', size)}</span>`;
 }
 function drawAccounts(key?: string): void {
   const sel = key ? `[data-xsave="${window.CSS.escape(key)}"]` : '[data-xsave]';
@@ -612,43 +682,81 @@ function toggleAccount(key: string): void {
 
 // Saved state for the tile bookmarks (every list), and the posts tiles show (to save one without opening it).
 const savedTiles = new Set<string>();
+/** Whether the saved list has been read once (savedTiles is then the app's own copy, kept current by every save). */
+let savedKnown = false;
 const tilePosts = new Map<string, MediaPost>();
 const TILE_POSTS_MAX = 3000;
+/**
+ * Screens that know their posts (a grid's map, Saved's list): asked when a tile's post fell out of tilePosts
+ * (a long list past TILE_POSTS_MAX), so its corner bookmark and download still work. `alive` false = drop it.
+ */
+const postLookups = new Set<{ alive: () => boolean; get: (key: string) => MediaPost | undefined }>();
+function findTilePost(key: string): MediaPost | undefined {
+  const hit = tilePosts.get(key);
+  if (hit) return hit;
+  for (const l of postLookups) {
+    if (!l.alive()) {
+      postLookups.delete(l);
+      continue;
+    }
+    const p = l.get(key);
+    if (p) return p;
+  }
+  return undefined;
+}
 function drawTileSave(el: HTMLElement): void {
   const on = savedTiles.has(el.dataset.tsave ?? '');
+  if (el.classList.contains('on') === on && el.firstElementChild) return; // unchanged: no rewrite
   el.innerHTML = icon(on ? 'bookmark.fill' : 'bookmark', 17);
   el.classList.toggle('on', on);
   el.setAttribute('aria-label', on ? 'Remove from Saved' : 'Save');
   el.setAttribute('aria-pressed', String(on));
 }
-function refreshTileSaves(): void {
-  void callCore<SavedEntry[]>('media.saved')
-    .then((list) => {
+function drawTileSaves(key: string): void {
+  for (const el of document.querySelectorAll<HTMLElement>(`[data-tsave="${window.CSS.escape(key)}"]`)) drawTileSave(el);
+}
+/** Tile bookmarks: one change = that key's tiles only; none given = read the saved list again (boot, a sync). */
+function refreshTileSaves(ch?: SavedChange): void {
+  if (ch) {
+    if (ch.on) savedTiles.add(ch.key);
+    else savedTiles.delete(ch.key);
+    drawTileSaves(ch.key);
+    return;
+  }
+  void callCore<{ keys: string[]; count: number }>('media.savedKeys')
+    .then((r) => {
       savedTiles.clear();
-      for (const x of list) savedTiles.add(`${x.sourceId}|${x.post.id}`);
+      for (const k of r.keys) savedTiles.add(k);
+      savedKnown = true;
+      savedCount = r.count;
       for (const el of document.querySelectorAll<HTMLElement>('[data-tsave]')) drawTileSave(el);
     })
     .catch(() => undefined);
 }
+/** A post was saved or unsaved (feed, post page, tile): every screen hears about that one change. */
+function savedChanged(ch: SavedChange, skip?: (ch?: SavedChange) => void): void {
+  for (const w of savedWatchers) if (w !== skip) w(ch);
+}
 function toggleTileSave(b: HTMLElement): void {
   const key = b.dataset.tsave ?? '';
   const cut = key.indexOf('|');
-  const post = tilePosts.get(key);
+  const post = findTilePost(key);
   if (cut < 1 || !post) return;
   const on = !savedTiles.has(key);
   if (on) savedTiles.add(key);
   else savedTiles.delete(key);
-  for (const el of document.querySelectorAll<HTMLElement>(`[data-tsave="${window.CSS.escape(key)}"]`)) drawTileSave(el);
+  drawTileSaves(key);
   haptic();
-  void callCore('media.save', { sourceId: key.slice(0, cut), post, on })
-    .then(() => {
+  void callCore<SaveResult>('media.save', { sourceId: key.slice(0, cut), post, on })
+    .then((r) => {
+      noteSaveCount(r);
       toast(on ? 'Saved' : 'Removed from Saved');
-      for (const w of savedWatchers) if (w !== refreshTileSaves) w();
+      savedChanged({ key, on }, refreshTileSaves);
     })
     .catch((err: unknown) => {
       if (on) savedTiles.delete(key);
       else savedTiles.add(key);
-      for (const el of document.querySelectorAll<HTMLElement>(`[data-tsave="${window.CSS.escape(key)}"]`)) drawTileSave(el);
+      drawTileSaves(key);
       toast(errText(err), true);
     });
 }
@@ -675,10 +783,7 @@ async function relayUrl(sourceId: string, url: string, alive: () => boolean = ()
   relayActive++;
   try {
     const r = await callCore<{ type: string; base64: string }>('media.image', { sourceId, url });
-    const bin = atob(r.base64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const obj = URL.createObjectURL(new Blob([bytes], { type: r.type }));
+    const obj = URL.createObjectURL(await base64Blob(r.base64, r.type));
     relayCache.set(url, obj);
     trimRelayCache();
     return obj;
@@ -686,6 +791,33 @@ async function relayUrl(sourceId: string, url: string, alive: () => boolean = ()
     relayActive--;
     relayWaiting.shift()?.();
   }
+}
+
+/**
+ * Base64 to a Blob: Uint8Array.fromBase64 (Safari 18.2+, native, no JS loop). Older engines decode in 64 KB
+ * slices with a yield between them, so a 300 KB cover never holds a frame (the page may not fetch a data: URL:
+ * CSP connect-src 'none').
+ */
+async function base64Blob(b64: string, type: string): Promise<Blob> {
+  const from = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array }).fromBase64;
+  if (typeof from === 'function') {
+    try {
+      return new Blob([from(b64) as BlobPart], { type });
+    } catch {
+      // malformed for the strict decoder: the sliced decoder below is lenient
+    }
+  }
+  const clean = b64.replace(/[^A-Za-z0-9+/]/g, '');
+  const parts: BlobPart[] = [];
+  const SLICE = 65_536; // a multiple of 4 base64 chars
+  for (let i = 0; i < clean.length; i += SLICE) {
+    const bin = atob(clean.slice(i, i + SLICE));
+    const bytes = new Uint8Array(bin.length);
+    for (let j = 0; j < bin.length; j++) bytes[j] = bin.charCodeAt(j);
+    parts.push(bytes);
+    if (i + SLICE < clean.length) await new Promise<void>((res) => setTimeout(res, 0));
+  }
+  return new Blob(parts, { type });
 }
 
 /**
@@ -788,9 +920,21 @@ function watchLengths(root: ParentNode): void {
   );
   for (const el of root.querySelectorAll<HTMLElement>('.tn-m-tile[data-lsid]')) lengthIO.observe(el);
 }
-// Every tile that appears anywhere (grids, shelves, pages loaded later) is watched.
+function watchTile(el: HTMLElement): void {
+  if (!lengthIO) watchLengths(document.createElement('div'));
+  lengthIO?.observe(el);
+}
+// Every tile that appears anywhere (grids, shelves, pages loaded later) is watched: only the nodes added (a page of
+// tiles inserted into a grid is watched tile by tile, never by re-scanning the whole grid).
 new MutationObserver((records) => {
-  for (const r of records) for (const n of r.addedNodes) if (n instanceof HTMLElement) watchLengths(n.matches('.tn-m-tile[data-lsid]') ? (n.parentElement ?? n) : n);
+  for (const r of records) {
+    for (const n of r.addedNodes) {
+      if (!(n instanceof HTMLElement)) continue;
+      if (n.classList.contains('tn-m-tile')) {
+        if (n.dataset.lsid) watchTile(n);
+      } else if (n.firstElementChild) watchLengths(n);
+    }
+  }
 }).observe(document.documentElement, { childList: true, subtree: true });
 
 let relayIO: IntersectionObserver | null = null;
@@ -1078,9 +1222,21 @@ void callCore<{ searchOrder: 'popular' | 'match' }>('media.prefs')
 function stateChanged(): void {
   window.dispatchEvent(new Event(MEDIA_STATE_CHANGED));
 }
+/** Watch positions are batched in the core: write them now, then the shelves refresh (once, when watching stops). */
+function flushProgress(): void {
+  void callCore('media.flush')
+    .catch(() => undefined)
+    .then(() => stateChanged());
+}
 
 /** Something was hidden or shown again: open lists reload so they match at once. */
 const MEDIA_HIDDEN_CHANGED = 'tn-media-hidden-changed';
+/** ERO settings changed here (the hidden list): the Settings card reads its prefs again (not on every state change). */
+export const MEDIA_PREFS_CHANGED = 'tn-media-prefs-changed';
+function hiddenChanged(): void {
+  window.dispatchEvent(new Event(MEDIA_HIDDEN_CHANGED));
+  window.dispatchEvent(new Event(MEDIA_PREFS_CHANGED));
+}
 const CSS_ESC = (v: string): string => window.CSS.escape(v);
 
 function haptic(): void {
@@ -1099,7 +1255,7 @@ function syncAccountSaves(force: boolean): void {
   void callCore<{ added: number }>('media.syncAccountSaves', { force })
     .then((r) => {
       if (!r.added) return;
-      for (const w of savedWatchers) w();
+      for (const w of savedWatchers) w(undefined);
       toast(`${r.added} bookmark${r.added === 1 ? '' : 's'} added to Saved`);
     })
     .catch(() => undefined);
@@ -1250,6 +1406,16 @@ interface FeedContext {
   load: FeedLoader;
   nextPage: number;
   hasNext: boolean;
+  /** The Videos / Photos / Both chip the list shows: under Videos every post with a video plays in the feed. */
+  chip?: PostFilter;
+}
+
+/**
+ * Whether a tapped post plays in the swipe feed (else its page opens). Under the Videos chip every post with a video
+ * does, photos or not (owner's rule); elsewhere a post with videos AND photos opens its page (pick what to view).
+ */
+function playsInFeed(p: Pick<MediaPost, 'hasVideo' | 'photoCount'>, chip: PostFilter | undefined): boolean {
+  return p.hasVideo && (chip === 'video' || !isBoth(p));
 }
 
 interface PostGridCtx {
@@ -1261,37 +1427,31 @@ interface PostGridCtx {
   resume?: Map<string, number>;
 }
 
+/** A length a site states as 0 (or less) means it doesn't know it: never shown as "0:00". */
+function lengthOf(p: Pick<MediaPost, 'durationSec'>): number | undefined {
+  return p.durationSec !== undefined && p.durationSec > 0 ? p.durationSec : undefined;
+}
+
 function postTile(p: MediaPost, resume?: number, source?: MediaSourceInfo): string {
   const relay = source ? relayOf(source) : undefined;
   let save = '';
   if (source) {
     const key = `${source.id}|${p.id}`;
-    tilePosts.delete(key);
+    tilePosts.delete(key); // re-set = newest (the cap drops the oldest drawn tiles first)
     tilePosts.set(key, p);
     tileSources.set(source.id, source);
     if (tilePosts.size > TILE_POSTS_MAX) tilePosts.delete(tilePosts.keys().next().value as string);
     const on = savedTiles.has(key);
     save = `<span class="tn-m-tsave${on ? ' on' : ''}" role="button" tabindex="0" data-tsave="${esc(key)}" aria-label="${on ? 'Remove from Saved' : 'Save'}" aria-pressed="${on}">${icon(on ? 'bookmark.fill' : 'bookmark', 17)}</span>`;
-    if (source.accountSave) {
-      const x = accountHtml(noteAccount(source, p), 17, 'tn-m-tsave tn-m-xsave');
-      const tmp = document.createElement('div');
-      tmp.innerHTML = x;
-      drawAccount(tmp.firstElementChild as HTMLElement);
-      save = tmp.innerHTML + save;
-    }
-    const dl = document.createElement('span');
-    dl.className = 'tn-m-tdl';
-    dl.setAttribute('role', 'button');
-    dl.tabIndex = 0;
-    dl.dataset.tdl = key;
-    drawTileDl(dl);
-    save += dl.outerHTML;
+    if (source.accountSave) save = accountHtml(noteAccount(source, p), 17, 'tn-m-tsave tn-m-xsave') + save;
+    save += tileDlHtml(key);
   }
+  const len = lengthOf(p);
   // A video the list shows no length for: the tile asks the core for it once it comes on screen (lengthWatch).
-  const needLen = source && p.hasVideo && p.durationSec === undefined && !noLengths.has(source.id) ? ` data-lsid="${esc(source.id)}"` : '';
+  const needLen = source && p.hasVideo && len === undefined && !noLengths.has(source.id) ? ` data-lsid="${esc(source.id)}"` : '';
   const q = qualityLabel(p.height);
   // Videos: the length (and quality) pill says "video" already; the play pill shows only when neither is known.
-  const meta = q || p.durationSec !== undefined ? `<span class="tn-m-meta">${q ? `<b>${q}</b>` : ''}${p.durationSec !== undefined ? `<span>${formatDuration(p.durationSec)}</span>` : ''}</span>` : '';
+  const meta = q || len !== undefined ? `<span class="tn-m-meta">${q ? `<b>${q}</b>` : ''}${len !== undefined ? `<span>${formatDuration(len)}</span>` : ''}</span>` : '';
   // Photos (or a post with videos and photos): the photo pill with the count; a count beside a play icon read as "5 videos".
   const badge = isBoth(p)
     ? `<span class="tn-m-badge">${icon('play.fill', 10)}<span class="tn-m-bsep"></span>${icon('photo.on.rectangle', 12)} ${p.photoCount}</span>`
@@ -1300,12 +1460,188 @@ function postTile(p: MediaPost, resume?: number, source?: MediaSourceInfo): stri
     : meta
       ? ''
       : `<span class="tn-m-badge">${icon('play.fill', 11)}</span>`;
-  const spoken = `${p.durationSec !== undefined ? `, ${Math.max(1, Math.round(p.durationSec / 60))} minutes` : ''}${q ? `, ${q}` : ''}`;
+  const spoken = `${len !== undefined ? `, ${Math.max(1, Math.round(len / 60))} minutes` : ''}${q ? `, ${q}` : ''}`;
   return `<button type="button" class="tn-m-tile" data-post="${esc(p.id)}"${needLen} aria-label="${esc(p.title)}${p.hasVideo ? ', video' : ''}${spoken}">${img(p.cover, '', relay)}${badge}${meta}<span class="tn-m-cap">${esc(p.title)}</span>${save}${resume ? `<span class="tn-m-resume" style="width:${Math.round(Math.min(1, resume) * 100)}%"></span>` : ''}</button>`;
 }
 
 function groupCard(g: GroupCard, relay?: string): string {
   return `<button type="button" class="tn-m-gcard" data-k="${esc(g.kind)}" data-group="${esc(g.kind)}|${esc(g.id)}" aria-label="${esc(g.name)}"><span class="tn-m-av">${img(g.cover, '', relay)}</span><span class="tn-m-gname">${esc(g.name)}</span>${g.count !== undefined ? `<span class="tn-m-gcount">${g.count} ${g.count === 1 ? 'post' : 'posts'}</span>` : ''}</button>`;
+}
+
+/** Tiles added to a grid per insert (a 3,000-post page is drawn a chunk at a time as you scroll). */
+const PAGE_CHUNK = 120;
+/** Past this many tiles in a grid, rows far above the screen are taken out (a spacer keeps their height). */
+const GRID_MAX = 600;
+/** Pages that add nothing (filters emptied them, or the site repeats itself) are scanned by themselves up to here. */
+const SCAN_PAGES = 8;
+const SCAN_MS = 10_000;
+/** A list never asks past this page (a site whose "next page" never ends). */
+const MAX_PAGES = 500;
+
+interface PagerOpts<T> {
+  /** An item's identity: items a list already showed are skipped (a site repeating pages), so no duplicate tiles. */
+  keyOf?: (x: T) => string;
+  /** Runs after tiles are added (e.g. Downloads decorates them). */
+  after?: (grid: HTMLElement) => void;
+  /** Page 1's request starts at once but its tiles wait for this (shelves drawn first, so the grid never jumps). */
+  gate?: Promise<unknown>;
+  /** A list already in memory (Saved, Downloads): no look-ahead request. */
+  local?: boolean;
+  /** The core's name for this list: its post-page lookups are cancelled when the pager stops. */
+  lane?: string;
+  /**
+   * A page's `pending` items (their check, e.g. photos for Both or a length filter, ran out of time): this finds the
+   * ones that pass; they are added after the page (or, on a page that showed nothing, waited for).
+   */
+  pending?: (items: T[]) => Promise<T[]>;
+  /** The loader's progress line under the skeleton/grid ("Sorting across 12 pages…"): the pager wires `set`. */
+  progress?: { set?: (text: string) => void };
+  /** Called when the pager stops (a deep list stops polling). */
+  onStop?: () => void;
+  /**
+   * The list ended but the core only gathered part of the site (a page's `partial` = posts gathered): a footer
+   * offers more ("Sorted the first N posts · Sort More"); `run` asks the core for more, then paging goes on.
+   */
+  extend?: { label: (n: number) => string; run: () => Promise<void> };
+}
+/** media.list (core): one filtered and/or sorted list over many site pages, read by offset in one stable order. */
+interface DeepPage {
+  items: MediaPost[];
+  total: number;
+  /** This window is ready (or the reading stopped). */
+  done: boolean;
+  /** Every page of the site was read. */
+  exhaustive: boolean;
+  /** The reading stopped at its budget: media.more reads on ("Sort More / Look Further"). */
+  more: boolean;
+  scanned: { pages: number; posts: number };
+  /** 'app': the core sorts the gathered posts (nothing to show until sorted); 'site': the site's order. */
+  order: 'site' | 'app';
+  failed: string[];
+}
+interface DeepArgs {
+  list: 'latest' | 'search' | 'group' | 'feed';
+  sourceId: string;
+  query?: string;
+  feedId?: string;
+  group?: MediaGroupRef;
+  filter?: PostFilter;
+  filters: MediaFilters;
+  lane: string;
+}
+/** Tiles per offset page of a deep list. */
+const DEEP_PAGE = 48;
+/** A filter-only list shows its first matches once this many are in (it keeps reading as you scroll). */
+const DEEP_FIRST = 24;
+/** Set once the core answers that it has no media.list (an older core): lists page the old way. */
+let deepMissing = false;
+/** Whether a list needs the core's deep list: an app-side filter (type chip, length, quality, date) or a sort. */
+function wantsDeep(kind: PostFilter, f: MediaFilters): boolean {
+  return kind !== 'all' || activeCount(f) > 0;
+}
+/** A deep list for one screen: the pager's loader and options (the feed opened from it reads the same offsets). */
+interface Deep {
+  load: FeedLoader;
+  opts: PagerOpts<MediaPost>;
+}
+/**
+ * A pager loader over media.list. It asks with a short wait and shows a progress line while the core gathers
+ * (a filter shows its first matches as soon as a screenful is in; a sort shows nothing until sorted), then pages by
+ * offset. When the core stopped at its budget, the list ends with "Sort More / Look Further" (media.more), and paging
+ * goes on from the same offset. Falls back to `fallback` (per-page lists) on a core without media.list.
+ */
+function deepList(args: DeepArgs, fallback: FeedLoader, alive: () => boolean = () => true): Deep {
+  const sorting = !!args.filters.sort && args.filters.sort !== 'relevance';
+  let stopped = false;
+  const gone = (): boolean => stopped || !alive();
+  const progress: { set?: (text: string) => void } = {};
+  const say = (t: string): void => progress.set?.(t);
+  /** Offset of each page (pages may be shorter than DEEP_PAGE while a filter is still reading). */
+  const offsets = new Map<number, number>([[1, 0]]);
+  const load: FeedLoader = async (page) => {
+    if (deepMissing) return fallback(page);
+    const offset = offsets.get(page) ?? (page - 1) * DEEP_PAGE;
+    for (;;) {
+      let r: DeepPage;
+      try {
+        r = await callCore<DeepPage>('media.list', { ...args, offset, limit: DEEP_PAGE, waitMs: 400 });
+      } catch (err) {
+        if (errCode(err) === 'UNKNOWN_METHOD') {
+          deepMissing = true;
+          return fallback(page);
+        }
+        throw err;
+      }
+      if (gone()) return { items: [], hasNext: false };
+      const early = !r.done && r.order === 'site' && r.items.length >= DEEP_FIRST;
+      if (r.done || early) {
+        say('');
+        const n = r.items.length;
+        offsets.set(page + 1, offset + n);
+        const hasNext = early || n >= DEEP_PAGE;
+        const out: MediaPage<MediaPost> & { partial?: number } = { items: r.items, hasNext, ...(!hasNext && r.more ? { partial: r.order === 'app' ? r.total : r.scanned.posts } : {}) };
+        return out;
+      }
+      // Pages read so far (Sort More adds to it).
+      say(r.order === 'app' ? `Sorting across ${r.scanned.pages} pages…` : `Searching more pages… ${r.scanned.pages} checked`);
+    }
+  };
+  return {
+    load,
+    opts: {
+      lane: args.lane,
+      progress,
+      onStop: () => (stopped = true),
+      extend: {
+        label: (n) => (sorting ? `Sorted the first ${n} posts · Sort More` : `Searched the first ${n} posts · Look Further`),
+        // Starts the next budget; the pager then reads on from its offset (the progress line shows the reading).
+        run: () => callCore('media.more', { lane: args.lane, limit: 1, waitMs: 0 }).then(() => undefined),
+      },
+    },
+  };
+}
+
+function pendingOpt(sourceId: string, kind: PostFilter, f: MediaFilters): { pending?: (items: MediaPost[]) => Promise<MediaPost[]> } {
+  const r = pendingPosts(sourceId, kind, f);
+  return r ? { pending: r } : {};
+}
+/** Splits `list` into calls of at most `n` (the core answers 12 lookups a call). */
+async function inBatches<T, R>(list: T[], n: number, run: (part: T[]) => Promise<R[]>): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < list.length; i += n) out.push(...(await run(list.slice(i, i + n))));
+  return out;
+}
+/**
+ * Fills in a post list page's `pending` posts: "Both" asks their photo counts, a length filter their lengths;
+ * those that pass are returned (with the length learned).
+ */
+function pendingPosts(sourceId: string, kind: PostFilter, f: MediaFilters): ((items: MediaPost[]) => Promise<MediaPost[]>) | undefined {
+  const minS = f.minMinutes !== undefined ? f.minMinutes * 60 : undefined;
+  // Same bound as the core: "5–20 min" keeps 20:59.
+  const maxS = f.maxMinutes !== undefined ? f.maxMinutes * 60 + 59 : undefined;
+  const byLength = minS !== undefined || maxS !== undefined;
+  if (kind !== 'both' && !byLength) return undefined;
+  return async (items) => {
+    let keep = items;
+    if (kind === 'both') {
+      keep = await inBatches(keep, 12, async (part) => {
+        const counts = await callCore<Record<string, number>>('media.photoCounts', { sourceId, ids: part.map((x) => x.id) }).catch((): Record<string, number> => ({}));
+        return part.filter((x) => (counts[x.id] ?? 0) > 0).map((x) => ({ ...x, photoCount: counts[x.id] }));
+      });
+    }
+    if (byLength) {
+      keep = await inBatches(keep, 12, async (part) => {
+        const lens = await callCore<Record<string, number>>('media.lengths', { sourceId, ids: part.map((x) => x.id) }).catch((): Record<string, number> => ({}));
+        return part
+          .filter((x) => {
+            const d = lens[x.id];
+            return d !== undefined && (minS === undefined || d >= minS) && (maxS === undefined || d <= maxS);
+          })
+          .map((x) => ({ ...x, durationSec: lens[x.id] }));
+      });
+    }
+    return keep;
+  };
 }
 
 /** Infinite paging into `grid`: loads page 1 now and the next page when the sentinel nears the screen. */
@@ -1317,6 +1653,7 @@ function pager<T>(
   empty: () => string,
   gridClass = 'tn-m-grid',
   sourceId?: string,
+  opts: PagerOpts<T> = {},
 ): { stop: () => void; state: () => { page: number; done: boolean } } {
   let page = 1;
   let busy = false;
@@ -1324,69 +1661,257 @@ function pager<T>(
   let stopped = false;
   let first = true;
   let failed = false;
-  let emptyRun = 0;
+  let gen = 0;
+  /** Pages in a row that added nothing, since when, and pages read in total (for the "Look Further" line). */
+  let scanPages = 0;
+  let scanStart = 0;
+  let checked = 0;
+  /** Items of a big page not drawn yet (drawn PAGE_CHUNK at a time). */
+  let queue: T[] = [];
+  /** The next page, asked for as soon as the current one is drawn (no wait at the bottom of a fast scroll). */
+  let ahead: { page: number; res: Promise<MediaPage<T>> } | null = null;
+  const seen = new Set<string>();
   let grid: HTMLElement;
   let more: HTMLElement;
-  const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && void next(), { root: scroller, rootMargin: '0px 0px 1800px 0px' });
+  // Rows taken out far above the screen: a spacer of their height, and the rows themselves (put back on the way up).
+  let spacer: HTMLElement | null = null;
+  let spacerH = 0;
+  let cols = 0;
+  const dropped: Element[][] = [];
+  const io = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && void next(), { root: scroller, rootMargin: '0px 0px 2600px 0px' });
+  const topIO = new IntersectionObserver((entries) => entries.some((e) => e.isIntersecting) && restoreTop(), { root: scroller, rootMargin: '1500px 0px 0px 0px' });
   const start = (): void => {
+    gen++;
     page = 1;
     done = false;
     failed = false;
     first = true;
-    emptyRun = 0;
+    scanPages = 0;
+    checked = 0;
+    queue = [];
+    ahead = null;
+    seen.clear();
+    spacer = null;
+    spacerH = 0;
+    cols = 0;
+    dropped.length = 0;
     host.innerHTML = `<div class="${gridClass}" aria-busy="true">${Array.from({ length: 6 }, () => '<span class="tn-m-tile skel"></span>').join('')}</div><div class="tn-m-more"></div>`;
     grid = host.firstElementChild as HTMLElement;
     more = host.lastElementChild as HTMLElement;
     io.disconnect();
+    topIO.disconnect();
     io.observe(more);
+    if (opts.progress)
+      opts.progress.set = (t: string): void => {
+        if (!stopped && !failed) more.textContent = t;
+      };
     void next();
   };
+  const fetchPage = (n: number): Promise<MediaPage<T>> => {
+    const a = ahead;
+    ahead = null;
+    return a && a.page === n ? a.res : load(n);
+  };
+  const lookAhead = (): void => {
+    if (opts.local || done || stopped || ahead || page > MAX_PAGES) return;
+    const res = load(page);
+    res.catch(() => undefined); // reported when it's used
+    ahead = { page, res };
+  };
+  /** Takes rows far above the screen out once the grid is big (a 3,000-tile list stays a few hundred tiles). */
+  const trim = (): void => {
+    const count = grid.childElementCount - (spacer ? 1 : 0);
+    if (count <= GRID_MAX) return;
+    if (!cols) cols = Math.max(1, getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length);
+    const limit = scroller.getBoundingClientRect().top - scroller.clientHeight * 2;
+    const tiles = [...grid.children].filter((el) => el !== spacer);
+    let n = 0;
+    while (n < count - GRID_MAX / 2 && (tiles[n] as HTMLElement).getBoundingClientRect().bottom < limit) n++;
+    n -= n % cols;
+    if (n < cols * 10) return;
+    const kept = tiles[n] as HTMLElement;
+    const before = kept.getBoundingClientRect().top;
+    if (!spacer) {
+      spacer = document.createElement('div');
+      spacer.className = 'tn-m-gspace';
+      spacer.setAttribute('aria-hidden', 'true');
+      grid.prepend(spacer);
+    }
+    const chunk = tiles.slice(0, n);
+    for (const el of chunk) el.remove();
+    dropped.push(chunk);
+    spacerH += before - kept.getBoundingClientRect().top;
+    spacer.style.height = `${Math.max(0, spacerH)}px`;
+    topIO.unobserve(spacer);
+    topIO.observe(spacer);
+  };
+  /** Scrolled back up to the spacer: the last rows taken out come back, with nothing on screen moving. */
+  const restoreTop = (): void => {
+    const sp = spacer;
+    const chunk = dropped.pop();
+    if (!sp || !chunk) return;
+    const kept = sp.nextElementSibling as HTMLElement | null;
+    const before = kept?.getBoundingClientRect().top ?? 0;
+    sp.after(...chunk);
+    if (kept) spacerH -= kept.getBoundingClientRect().top - before;
+    if (!dropped.length) {
+      // Everything is back: the spacer (and its row gap) goes, and the scroll offset makes up the difference.
+      const ref = chunk[0] as HTMLElement | undefined;
+      const b = ref?.getBoundingClientRect().top ?? 0;
+      sp.remove();
+      spacer = null;
+      spacerH = 0;
+      topIO.disconnect();
+      if (ref) scroller.scrollTop += ref.getBoundingClientRect().top - b;
+      return;
+    }
+    sp.style.height = `${Math.max(0, spacerH)}px`;
+    topIO.unobserve(sp);
+    topIO.observe(sp);
+  };
+  const append = (items: T[]): void => {
+    if (first) {
+      grid.innerHTML = '';
+      grid.removeAttribute('aria-busy');
+      first = false;
+    }
+    grid.insertAdjacentHTML('beforeend', render(items));
+    fadeIn(grid);
+    opts.after?.(grid);
+    trim();
+  };
+  /** Only part of the site was read: the footer offers more (the scroll position stays; paging goes on by offset). */
+  const showExtend = (n: number, mine: number): void => {
+    const ext = opts.extend;
+    if (!ext) return;
+    more.innerHTML = `<button type="button" class="link" data-extend>${esc(ext.label(n))}</button>`;
+    more.querySelector('[data-extend]')?.addEventListener('click', () => {
+      more.textContent = 'Loading…';
+      void ext
+        .run()
+        .then(() => {
+          if (stopped || mine !== gen) return;
+          done = false;
+          void next();
+        })
+        .catch((err: unknown) => {
+          more.textContent = '';
+          toast(errText(err), true);
+        });
+    });
+  };
+  /** Short pages: the observer only reports a change, so a sentinel still inside its margin is observed afresh. */
+  const recheck = (): void => {
+    if (stopped || failed || (done && !queue.length)) return;
+    io.unobserve(more);
+    io.observe(more);
+  };
   const next = async (): Promise<void> => {
-    if (busy || done || stopped || failed) return;
+    if (busy || stopped || failed) return;
+    if (queue.length) {
+      append(queue.splice(0, PAGE_CHUNK));
+      if (!queue.length && !done) lookAhead();
+      recheck();
+      return;
+    }
+    if (done) return;
+    if (page > MAX_PAGES) {
+      done = true;
+      more.textContent = '';
+      return;
+    }
     busy = true;
-    let skip = false;
-    more.textContent = first ? '' : 'Loading…';
+    const mine = gen;
+    let again = false;
+    if (scanPages) more.textContent = 'Searching more pages…';
+    else if (!first) more.textContent = 'Loading…';
     try {
-      const res = await load(page);
-      if (stopped) return;
-      if (first) {
-        grid.innerHTML = '';
-        grid.removeAttribute('aria-busy');
-        first = false;
+      const res = await (first && opts.gate ? Promise.all([fetchPage(page), opts.gate.catch(() => undefined)]).then(([r]) => r) : fetchPage(page));
+      if (stopped || mine !== gen) return;
+      page++;
+      checked++;
+      const keyOf = opts.keyOf;
+      const unseen = (list: T[]): T[] =>
+        keyOf
+          ? list.filter((x) => {
+              const k = keyOf(x);
+              if (seen.has(k)) return false;
+              seen.add(k);
+              return true;
+            })
+          : list;
+      let fresh = unseen(res.items);
+      const pend = opts.pending && (res as { pending?: T[] }).pending;
+      if (pend?.length && opts.pending) {
+        const resolve = opts.pending;
+        if (!fresh.length) {
+          // Nothing shown from this page yet: its pending posts are the page.
+          more.textContent = 'Checking posts…';
+          fresh = unseen(await resolve(pend).catch(() => []));
+          if (stopped || mine !== gen) return;
+        } else {
+          // The page shows now; the pending posts that pass follow it.
+          void resolve(pend)
+            .then((ok) => {
+              if (stopped || mine !== gen) return;
+              const add = unseen(ok);
+              if (add.length) append(add);
+            })
+            .catch(() => undefined);
+        }
       }
-      // A page the filters emptied: go on to the next one (a few in a row at most, then wait for a tap).
-      if (res.items.length === 0 && res.hasNext && emptyRun < 6) {
-        emptyRun++;
-        page++;
-        skip = true;
-        return;
-      }
-      if (res.items.length === 0) {
-        if (res.hasNext) {
-          // Paused (like a failed page) until the tap: no requests while the sentinel just sits on screen.
+      if (fresh.length === 0) {
+        if (res.hasNext && page <= MAX_PAGES) {
+          // Nothing new on this page (a filter the site can't apply, or a repeat): look on by itself for a while,
+          // skeleton tiles staying up, then wait for a tap.
+          if (!scanPages) scanStart = Date.now();
+          scanPages++;
+          if (scanPages < SCAN_PAGES && Date.now() - scanStart < SCAN_MS) {
+            more.textContent = 'Searching more pages…';
+            again = true;
+            return;
+          }
           failed = true;
-          more.innerHTML = '<button type="button" class="link" data-again>No matches yet. Look Further</button>';
+          const shown = !first;
+          if (first) {
+            grid.innerHTML = '';
+            grid.removeAttribute('aria-busy');
+          }
+          more.innerHTML = `<button type="button" class="link" data-again>${shown ? `No new posts in the next ${scanPages} pages.` : `${checked} pages checked, no matches yet.`} Look Further</button>`;
           more.querySelector('[data-again]')?.addEventListener('click', () => {
             failed = false;
-            emptyRun = 0;
-            page++;
+            scanPages = 0;
             void next();
           });
           return;
         }
-        if (grid.childElementCount === 0) host.innerHTML = empty();
+        const partial0 = (res as { partial?: number }).partial;
+        if (partial0 !== undefined && opts.extend) {
+          // Nothing matched in what was read so far, but the site has more: offer to read on.
+          done = true;
+          if (first) {
+            grid.innerHTML = '';
+            grid.removeAttribute('aria-busy');
+          }
+          showExtend(partial0, mine);
+          return;
+        }
+        if (first) host.innerHTML = empty();
         else more.textContent = '';
         done = true;
         return;
       }
-      emptyRun = 0;
-      grid.insertAdjacentHTML('beforeend', render(res.items));
-      fadeIn(grid);
-      page++;
+      scanPages = 0;
       done = !res.hasNext;
+      queue = fresh.slice(PAGE_CHUNK);
+      append(fresh.slice(0, PAGE_CHUNK));
       more.textContent = '';
+      const partial = (res as { partial?: number }).partial;
+      if (done && partial !== undefined && opts.extend) showExtend(partial, mine);
+      // From the second page on the user is scrolling: the page after is asked for now.
+      if (page > 2 && !queue.length) lookAhead();
     } catch (err) {
-      if (stopped) return;
+      if (stopped || mine !== gen) return;
       if (first) {
         host.innerHTML = errBox(err, sourceId);
         host.querySelector('[data-retry]')?.addEventListener('click', start);
@@ -1402,47 +1927,70 @@ function pager<T>(
       });
     } finally {
       busy = false;
-      if (skip) window.setTimeout(() => void next(), 0);
+      if (again) window.setTimeout(() => void next(), 0);
     }
-    // Short pages: keep filling until the sentinel is off screen. The observer only reports a change, and a
-    // sentinel that stayed inside its 1800 px margin through a load (or was pushed around by shelves appearing
-    // above the grid) never reported again, so the list stopped at page 1: observing it afresh makes the
-    // observer report where it is now.
-    if (!done && !stopped && !failed) {
-      io.unobserve(more);
-      io.observe(more);
-    }
+    recheck();
   };
   start();
   const stop = (): void => {
     stopped = true;
+    ahead = null;
     io.disconnect();
+    topIO.disconnect();
+    if (opts.lane) void callCore('media.cancel', { lane: opts.lane }).catch(() => undefined);
+    opts.onStop?.();
   };
-  return { stop, state: () => ({ page, done }) };
+  return { stop, state: () => ({ page: queue.length ? page - 1 : page, done: done && !queue.length }) };
 }
 
 /** Lazy group pictures: a card with no cover asks the core for its newest post's cover once it nears the screen. */
 function lazyGroupCovers(scroller: HTMLElement, root: HTMLElement, source: MediaSourceInfo, groups: Map<string, GroupCard>): () => void {
+  // At most 2 lookups at a time; a card scrolled past before its turn is skipped (a fast fling through 5,000 people
+  // must not queue hundreds of site requests).
+  const near = new Set<HTMLElement>();
+  const waiting: HTMLElement[] = [];
+  let active = 0;
+  let gone = false;
+  const pump = (): void => {
+    while (active < 2 && waiting.length && !gone) {
+      const el = waiting.shift() as HTMLElement;
+      if (!near.has(el) || !el.isConnected) continue;
+      const g = groups.get(el.dataset.group ?? '');
+      if (!g || g.cover) continue;
+      io.unobserve(el);
+      near.delete(el);
+      active++;
+      void callCore<{ cover: string | null }>('media.groupCover', { sourceId: source.id, group: { kind: g.kind, id: g.id, name: g.name } })
+        .then((r) => {
+          if (!r.cover) return;
+          g.cover = r.cover;
+          const av = el.querySelector('.tn-m-av');
+          if (av && !av.querySelector('img')) {
+            av.innerHTML = img(r.cover, '', relayOf(source));
+            fadeIn(av as HTMLElement);
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          active--;
+          pump();
+        });
+    }
+  };
   const io = new IntersectionObserver(
     (entries) => {
       for (const e of entries) {
-        if (!e.isIntersecting) continue;
         const el = e.target as HTMLElement;
-        io.unobserve(el);
-        const g = groups.get(el.dataset.group ?? '');
-        if (!g || g.cover) continue;
-        void callCore<{ cover: string | null }>('media.groupCover', { sourceId: source.id, group: { kind: g.kind, id: g.id, name: g.name } })
-          .then((r) => {
-            if (!r.cover) return;
-            g.cover = r.cover;
-            const av = el.querySelector('.tn-m-av');
-            if (av && !av.querySelector('img')) {
-              av.innerHTML = img(r.cover, '', relayOf(source));
-              fadeIn(av as HTMLElement);
-            }
-          })
-          .catch(() => undefined);
+        if (!e.isIntersecting) {
+          near.delete(el);
+          continue;
+        }
+        if (!near.has(el)) {
+          near.add(el);
+          waiting.push(el);
+        }
       }
+      pump();
     },
     { root: scroller, rootMargin: '300px' },
   );
@@ -1456,6 +2004,7 @@ function lazyGroupCovers(scroller: HTMLElement, root: HTMLElement, source: Media
   mo.observe(root, { childList: true, subtree: true });
   scan();
   return () => {
+    gone = true;
     io.disconnect();
     mo.disconnect();
   };
@@ -1464,6 +2013,8 @@ function lazyGroupCovers(scroller: HTMLElement, root: HTMLElement, source: Media
 /** Taps open posts/groups; a hold on a post shows its preview, and letting go opens it. */
 
 function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, GroupCard>): void {
+  const prefix = `${ctx.source.id}|`;
+  postLookups.add({ alive: () => root.isConnected, get: (key) => (key.startsWith(prefix) ? ctx.posts.get(key.slice(prefix.length)) : undefined) });
   let timer = 0;
   let startX = 0;
   let startY = 0;
@@ -1532,14 +2083,14 @@ function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, Group
     if (tile) {
       const post = ctx.posts.get(tile.dataset.post ?? '');
       if (!post || !tapOk()) return;
-      // A post with videos AND photos opens its page (pick what to view), never straight into a video.
-      const fc = post.hasVideo && !isBoth(post) ? (ctx.feed?.(tile) ?? null) : null;
-      if (fc) {
+      // A post with videos AND photos opens its page (pick what to view), unless the list is on the Videos chip.
+      const fc = post.hasVideo ? (ctx.feed?.(tile) ?? null) : null;
+      if (fc && playsInFeed(post, fc.chip)) {
         // The list's videos, in order, from the tapped one on; the feed keeps loading the list's next pages.
         const scope = tile.closest<HTMLElement>('.tn-m-grid, .tn-m-shelf') ?? root;
         const vids = [...scope.querySelectorAll<HTMLElement>('[data-post]')].flatMap((el) => {
           const x = ctx.posts.get(el.dataset.post ?? '');
-          return x?.hasVideo && !isBoth(x) ? [x] : [];
+          return x && playsInFeed(x, fc.chip) ? [x] : [];
         });
         openFeed(ctx.source, fc.title, fc.load, { posts: vids, index: Math.max(0, vids.findIndex((x) => x.id === post.id)), nextPage: fc.nextPage, hasNext: fc.hasNext });
         return;
@@ -1671,22 +2222,39 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
   const feedId = (): string | null => (tab.startsWith('feed:') ? tab.slice(5) : null);
   const tabTitle = (): string => (tab === 'latest' ? (source.latestLabel ?? source.name) : (source.feeds?.find((x) => `feed:${x.id}` === tab)?.name ?? source.name));
   /** The posts list on screen (Latest/search or a feed), page by page: the grid and a tapped video's feed share it. */
-  const listLoad = (): FeedLoader => {
+  /** The core's name for the list on screen (a newer page in it, or leaving it, stops the older one's lookups). */
+  const listLane = (): string => `${source.id}:${tab}:${filter}`;
+  /** The core's deep list for the list on screen when a filter or sort is on (one stable order, offset pages). */
+  /** The deep list on screen (its feed reads the same offsets). */
+  let liveDeep: Deep | null = null;
+  const listDeep = (): Deep | null => {
+    const f = fitTo(filters, sections());
+    if (deepMissing || !wantsDeep(filter, f)) return null;
+    const fid = feedId();
+    const filtersOut = query ? { ...f, ...(filter !== 'all' ? { type: filter } : {}) } : { ...f, type: undefined };
+    return deepList(
+      { list: fid ? 'feed' : query ? 'search' : 'latest', sourceId: source.id, ...(fid ? { feedId: fid } : {}), ...(query ? { query } : {}), filter, filters: filtersOut, lane: listLane() },
+      plainLoad(),
+    );
+  };
+  const listLoad = (): FeedLoader => liveDeep?.load ?? plainLoad();
+  const plainLoad = (): FeedLoader => {
     const f = fitTo(filters, sections());
     const q = query;
     const fid = feedId();
     const kind = filter;
-    if (fid) return (page) => callCore<MediaPage<MediaPost>>('media.feed', { sourceId: source.id, feedId: fid, page, filter: kind, filters: { ...f, type: undefined } });
+    const lane = listLane();
+    if (fid) return (page) => callCore<MediaPage<MediaPost>>('media.feed', { sourceId: source.id, feedId: fid, page, filter: kind, filters: { ...f, type: undefined }, lane });
     return (page) =>
       q
         ? // A search keeps the picked Videos / Photos / Both chip.
-          callCore<MediaPage<MediaPost>>('media.search', { sourceId: source.id, query: q, page, filters: { ...f, ...(kind !== 'all' ? { type: kind } : {}) } })
-        : callCore<MediaPage<MediaPost>>('media.latest', { sourceId: source.id, page, filter: kind, filters: { ...f, type: undefined } });
+          callCore<MediaPage<MediaPost>>('media.search', { sourceId: source.id, query: q, page, filters: { ...f, ...(kind !== 'all' ? { type: kind } : {}) }, lane })
+        : callCore<MediaPage<MediaPost>>('media.latest', { sourceId: source.id, page, filter: kind, filters: { ...f, type: undefined }, lane });
   };
   ctx.feed = (tile) => {
     if (!tile.closest('[data-list]') || !isPosts()) return null;
     const st = pagerState?.() ?? { page: 1, done: false };
-    return { title: query ? `“${query}”` : tabTitle(), load: listLoad(), nextPage: st.page, hasNext: !st.done };
+    return { title: query ? `“${query}”` : tabTitle(), load: listLoad(), nextPage: st.page, hasNext: !st.done, chip: filter };
   };
   const stopCovers = lazyGroupCovers(p.body, p.body, source, groups);
   // Shelves (Continue Watching / Following / Recently Viewed) refresh when a screen above changed them.
@@ -1807,19 +2375,19 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
         shelves.innerHTML = '';
         shelvesShown.set(shelves, '');
       }
-      const first = plainList() && (fresh || !shelvesShown.get(shelves)) ? renderShelves(shelves) : Promise.resolve();
-      void first.finally(() => {
-        if (!list.isConnected) return;
-        startLatest(list);
-      });
+      // Page 1 is asked for now; its tiles wait for the shelves (local, a few ms) so the grid never jumps down.
+      const first = plainList() && (fresh || !shelvesShown.get(shelves)) ? renderShelves(shelves) : undefined;
+      startLatest(list, first);
     } else {
       startGroups(list);
     }
   };
 
-  const startLatest = (list: HTMLElement): void => {
+  const startLatest = (list: HTMLElement, gate?: Promise<unknown>): void => {
     stopPager?.();
-    const load = listLoad();
+    const deep = listDeep();
+    liveDeep = deep;
+    const load = deep?.load ?? plainLoad();
     const pg = pager(
         p.body,
         list,
@@ -1833,6 +2401,7 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
               : emptyHtml('Nothing Here', 'This source has no posts of this kind.'),
         'tn-m-grid',
         source.id,
+        { keyOf: (x) => x.id, lane: listLane(), ...(gate ? { gate } : {}), ...pendingOpt(source.id, filter, fitTo(filters, sections())), ...(deep ? deep.opts : {}) },
       );
     stopPager = pg.stop;
     pagerState = pg.state;
@@ -1849,6 +2418,7 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
         () => emptyHtml('No Results', query ? `No ${source.groupLabels[kind].toLowerCase()} match "${query}".` : 'This source lists none.'),
         'tn-m-grid g3',
         source.id,
+        { keyOf: (g) => `${g.kind}|${g.id}` },
       ).stop;
   };
 
@@ -2015,15 +2585,24 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
   let stopPager: (() => void) | null = null;
   let pagerState: (() => { page: number; done: boolean }) | null = null;
   p.onClose(() => stopPager?.());
-  const groupLoad = (): FeedLoader => {
+  const groupLane = (): string => `${source.id}:group:${group.kind}:${group.id}:${filter}`;
+  let liveDeep: Deep | null = null;
+  const groupDeep = (): Deep | null => {
+    const f = fitTo(filters, sections());
+    if (deepMissing || !wantsDeep(filter, f)) return null;
+    return deepList({ list: 'group', sourceId: source.id, group: { kind: group.kind, id: group.id, name: group.name }, filter, filters: f, lane: groupLane() }, groupPlain());
+  };
+  const groupLoad = (): FeedLoader => liveDeep?.load ?? groupPlain();
+  const groupPlain = (): FeedLoader => {
     const f = fitTo(filters, sections());
     const kind = filter;
-    return (page) => callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: source.id, group: { kind: group.kind, id: group.id, name: group.name }, page, filter: kind, filters: f });
+    const lane = groupLane();
+    return (page) => callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: source.id, group: { kind: group.kind, id: group.id, name: group.name }, page, filter: kind, filters: f, lane });
   };
   ctx.feed = (tile) => {
     if (!tile.closest('[data-list]')) return null;
     const st = pagerState?.() ?? { page: 1, done: false };
-    return { title: group.name, load: groupLoad(), nextPage: st.page, hasNext: !st.done };
+    return { title: group.name, load: groupLoad(), nextPage: st.page, hasNext: !st.done, chip: filter };
   };
 
   const drawFollow = (): void => {
@@ -2075,12 +2654,14 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
     const sec = sections();
     const canFilter = sec.sorts.length > 0 || sec.length || sec.quality || sec.within;
     const watch = `<button type="button" class="tn-m-wbtn" data-watch aria-label="Watch videos, swipe feed">${icon('play.fill', 14)}Watch</button>`;
-    const bar = `<div style="display:flex;align-items:flex-end;gap:8px"><div style="flex:1;min-width:0">${chips}</div>${canFilter ? filterButton(fitTo(filters, sec)) : ''}${watch}</div>${canFilter ? filterSummary(fitTo(filters, sec)) : ''}`;
+    const bar = `<div style="display:flex;align-items:flex-end;gap:8px"><div class="tn-m-chipwrap" style="flex:1;min-width:0">${chips}</div>${canFilter ? filterButton(fitTo(filters, sec)) : ''}${watch}</div>${canFilter ? filterSummary(fitTo(filters, sec)) : ''}`;
     p.body.innerHTML = `${count}${bar}<div data-list></div>`;
+    const deep = groupDeep();
+    liveDeep = deep;
     const pg = pager(
       p.body,
       p.body.querySelector('[data-list]') as HTMLElement,
-      groupLoad(),
+      deep?.load ?? groupPlain(),
       (items) => (noteMeta(source.id, items), items.map((x) => (posts.set(x.id, x), postTile(x, undefined, source))).join('')),
       () =>
         activeCount(fitTo(filters, sections())) > 0
@@ -2088,6 +2669,7 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
           : emptyHtml(filter === 'video' ? 'No Videos' : filter === 'photo' ? 'No Photo Sets' : filter === 'both' ? 'No Posts With Both' : 'Nothing Here', `${group.name} has none on ${source.name}.`),
       'tn-m-grid',
       source.id,
+      { keyOf: (x) => x.id, lane: groupLane(), ...pendingOpt(source.id, filter, fitTo(filters, sections())), ...(deep ? deep.opts : {}) },
     );
     stopPager = pg.stop;
     pagerState = pg.state;
@@ -2198,6 +2780,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     if (dlState === 'done') {
       const pick = await actionSheet({ title: 'Downloaded', message: 'Kept in this app only.', actions: [{ title: 'Remove Download', destructive: true }], cancel: 'Cancel' });
       if (pick !== 0) return;
+      await dropEnhance(dlId).catch(() => undefined);
       await TachiNative.deleteDownload({ id: dlId }).catch(() => undefined);
       await callCore('media.downloadRemove', { id: dlId }).catch(() => undefined);
       dlState = 'none';
@@ -2234,10 +2817,11 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     drawSave();
     haptic();
     const keep: MediaPost = { ...post, ...(detail?.durationSec !== undefined ? { durationSec: detail.durationSec } : {}), ...(post.cover || !detail?.cover ? {} : { cover: detail.cover }) };
-    void callCore('media.save', { sourceId: source.id, post: keep, on })
-      .then(() => {
+    void callCore<SaveResult>('media.save', { sourceId: source.id, post: keep, on })
+      .then((r) => {
+        noteSaveCount(r);
         toast(on ? 'Saved' : 'Removed from Saved');
-        for (const w of savedWatchers) w();
+        savedChanged({ key: `${source.id}|${post.id}`, on });
       })
       .catch((err: unknown) => {
         isSaved = !on;
@@ -2254,13 +2838,21 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
   let playToken = 0;
   let closed = false;
   let photoIO: IntersectionObserver | null = null;
-  p.onClose(() => photoIO?.disconnect());
+  let thumbIO: IntersectionObserver | null = null;
+  let vidIO: IntersectionObserver | null = null;
+  p.onClose(() => {
+    photoIO?.disconnect();
+    thumbIO?.disconnect();
+    vidIO?.disconnect();
+  });
   /** Seconds that must be watched past the start before a position is saved (a preview or a stray tap isn't). */
   const WATCHED_S = 5;
 
-  const saveAt = (position: number, duration: number): void => {
+  const saveAt = (position: number, duration: number, notify = true): void => {
+    // Positions are written batched (quiet): on the last one (pause, end, close) the core writes now and the
+    // shelves below refresh once.
     void callCore('media.progress', { sourceId: source.id, postId: post.id, position, duration })
-      .then(() => stateChanged())
+      .then(() => (notify ? flushProgress() : undefined))
       .catch(() => undefined);
   };
   const save = (force = false): void => {
@@ -2269,7 +2861,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     const now = Date.now();
     if (!force && now - lastSave < PROGRESS_EVERY_MS) return;
     lastSave = now;
-    saveAt(video.currentTime, video.duration);
+    saveAt(video.currentTime, video.duration, force);
   };
   p.onClose(() => {
     closed = true;
@@ -2558,14 +3150,12 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       ? `<div class="tn-m-chips">${d.groups.map((g) => `<button type="button" class="tn-m-chip${d.following.includes(`${g.kind}|${g.id}`) ? ' on' : ''}" data-group="${esc(g.kind)}|${esc(g.id)}">${esc(g.name)}</button>`).join('')}</div>`
       : '';
     // Several videos: one preview each (tap = watch it in the swipe feed, then swipe through the others).
+    const vtile = (v: MediaPostDetail['videos'][number], i: number): string =>
+      `<button type="button" class="tn-m-tile" data-vtile="${i}" aria-label="${esc(v.title || `Video ${i + 1}`)}">${img(v.poster ?? d.cover, '', relayOf(source))}${lengthOf(v) !== undefined ? `<span class="tn-m-meta"><span>${formatDuration(lengthOf(v) as number)}</span></span>` : `<span class="tn-m-badge">${icon('play.fill', 11)}</span>`}<span class="tn-m-cap">${esc(v.title || `Video ${i + 1}`)}</span></button>`;
+    // Many clips: the first 60 now, the rest as you scroll (a 300-video post isn't 300 tiles at once).
     const vids =
       d.videos.length > 1
-        ? `<div class="sec" style="padding-left:0">${d.videos.length} Videos</div><div class="tn-m-grid" data-vtiles>${d.videos
-            .map(
-              (v, i) =>
-                `<button type="button" class="tn-m-tile" data-vtile="${i}" aria-label="${esc(v.title || `Video ${i + 1}`)}">${img(v.poster ?? d.cover, '', relayOf(source))}${v.durationSec !== undefined ? `<span class="tn-m-meta"><span>${formatDuration(v.durationSec)}</span></span>` : `<span class="tn-m-badge">${icon('play.fill', 11)}</span>`}<span class="tn-m-cap">${esc(v.title || `Video ${i + 1}`)}</span></button>`,
-            )
-            .join('')}</div>`
+        ? `<div class="sec" style="padding-left:0">${d.videos.length} Videos</div><div class="tn-m-grid" data-vtiles>${d.videos.slice(0, PHOTO_PAGE).map(vtile).join('')}</div>${d.videos.length > PHOTO_PAGE ? '<div class="tn-m-more" data-vtiles-more></div>' : ''}`
         : '';
     const photos = d.photos.length
       ? `<div class="sec" style="padding-left:0">${d.photos.length} ${d.photos.length === 1 ? 'Photo' : 'Photos'}</div><div class="tn-m-grid g3" data-photos></div><div class="tn-m-more" data-photos-more></div>`
@@ -2574,16 +3164,73 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         : emptyHtml('Nothing to Show', 'This post has no photos or videos the app can open.');
     // Who and what (people, genres) right under the title, then the clips, then the photos.
     host.innerHTML = `${chips}${vids}${photos}`;
-    // Big sets: the grid grows as you scroll (a 400-photo post must not load every photo at once).
+    const vgrid = host.querySelector<HTMLElement>('[data-vtiles]');
+    const vmore = host.querySelector<HTMLElement>('[data-vtiles-more]');
+    if (vgrid && vmore) {
+      let vshown = PHOTO_PAGE;
+      vidIO?.disconnect();
+      vidIO = new IntersectionObserver(
+        (es) => {
+          if (!es.some((e) => e.isIntersecting)) return;
+          vgrid.insertAdjacentHTML('beforeend', d.videos.slice(vshown, vshown + PHOTO_PAGE).map((v, j) => vtile(v, vshown + j)).join(''));
+          vshown += PHOTO_PAGE;
+          fadeIn(vgrid);
+          if (vshown >= d.videos.length) {
+            vidIO?.disconnect();
+            vmore.remove();
+          } else if (vidIO) {
+            vidIO.unobserve(vmore);
+            vidIO.observe(vmore);
+          }
+        },
+        { root: p.body, rootMargin: '0px 0px 800px 0px' },
+      );
+      vidIO.observe(vmore);
+    }
+    // Big sets: the grid grows as you scroll (a 400-photo post must not load every photo at once). Tiles show the
+    // site's thumbnail (or the photo, decoded at tile size); photos far off screen are unloaded again, like the viewer.
     const grid = host.querySelector<HTMLElement>('[data-photos]');
     const more = host.querySelector<HTMLElement>('[data-photos-more]');
     if (grid && more) {
       let shown = 0;
+      const relay = relayOf(source);
+      thumbIO?.disconnect();
+      const tio = new IntersectionObserver(
+        (es) => {
+          for (const e of es) {
+            const im = e.target as HTMLImageElement;
+            if (e.isIntersecting) {
+              const u = im.dataset.src;
+              if (!u) continue;
+              im.removeAttribute('data-src');
+              if (relay && /^https:/i.test(u)) setImage(im, u, relay);
+              else im.src = u;
+            } else if (im.getAttribute('src') && !im.dataset.src) {
+              // Far off screen: free the decoded picture (it loads again on the way back).
+              im.dataset.src = im.dataset.u ?? '';
+              im.removeAttribute('src');
+              im.classList.remove('is-in');
+            }
+          }
+        },
+        { root: p.body, rootMargin: '200% 0px 200% 0px' },
+      );
+      thumbIO = tio;
+      const phTile = (ph: MediaPhoto, i: number): string => {
+        const u = ph.thumb ?? ph.url;
+        // width/height: the shape is known before any byte arrives, and WebKit can decode at the tile's size.
+        const wh = ph.width && ph.height ? ` width="${Math.round(ph.width)}" height="${Math.round(ph.height)}"` : '';
+        return `<button type="button" class="tn-m-ph" data-photo="${i}" aria-label="Photo ${i + 1}"><img data-src="${esc(u)}" data-u="${esc(u)}" alt=""${wh} decoding="async" referrerpolicy="no-referrer"></button>`;
+      };
       const addPhotos = (): void => {
         const next = d.photos.slice(shown, shown + PHOTO_PAGE);
-        grid.insertAdjacentHTML('beforeend', next.map((ph, j) => `<button type="button" class="tn-m-ph" data-photo="${shown + j}" aria-label="Photo ${shown + j + 1}">${img(ph.url, '', relayOf(source))}</button>`).join(''));
+        grid.insertAdjacentHTML('beforeend', next.map((ph, j) => phTile(ph, shown + j)).join(''));
+        for (const im of [...grid.querySelectorAll<HTMLImageElement>('img[data-u]:not([data-w])')]) {
+          im.dataset.w = '1';
+          im.addEventListener('load', () => im.classList.add('is-in'));
+          tio.observe(im);
+        }
         shown += next.length;
-        fadeIn(grid);
         if (shown >= d.photos.length) {
           photoIO?.disconnect();
           more.remove();
@@ -2815,6 +3462,75 @@ export function openViewer(photos: MediaPhoto[], start: number, relay?: string):
 /** Genre lists changed (a merge or split): open Genres screens reload. */
 const GENRES_CHANGED = 'tn-media-genres-changed';
 
+/** media.genres as the core answers it. */
+interface GenrePayload {
+  genres: GenreEntry[];
+  categories?: GenreEntry[];
+  sources: string[];
+  failed: string[];
+  version?: string;
+  unchanged?: true;
+}
+/**
+ * The genre list for this app run (Genres and Search All share it): a 15,000-genre list is megabytes over the
+ * bridge, so it is fetched once; only Refresh, a merge/split or a source change fetches it again.
+ */
+let genreCache: Promise<GenrePayload> | null = null;
+/** The last list received (kept across invalidations: its version lets the core answer "unchanged"). */
+let genreHeld: GenrePayload | null = null;
+function genrePayload(refresh = false): Promise<GenrePayload> {
+  if (refresh || !genreCache) {
+    const since = !refresh && genreHeld?.version ? genreHeld.version : undefined;
+    const next = callCore<GenrePayload>('media.genres', { compact: true, ...(refresh ? { refresh: true } : {}), ...(since ? { since } : {}) }).then((r) => {
+      if (r.unchanged && genreHeld) return genreHeld;
+      // Compact: categories name their genres by key; one map turns them into the members the screens read.
+      const byKey = new Map(r.genres.map((g) => [g.key, g]));
+      for (const c of r.categories ?? []) {
+        if (!c.members && c.memberKeys) c.members = c.memberKeys.map((k) => byKey.get(k)).filter((g): g is GenreEntry => g !== undefined);
+      }
+      genreHeld = r;
+      return r;
+    });
+    genreCache = next;
+    next.catch(() => {
+      if (genreCache === next) genreCache = null;
+    });
+  }
+  return genreCache;
+}
+window.addEventListener(GENRES_CHANGED, () => (genreCache = null));
+window.addEventListener(MEDIA_SOURCES_CHANGED, () => (genreCache = null));
+
+/** Genres sorted into the screen's buckets once per list (search then only filters; no sort or lower-casing per key). */
+interface GenreRow {
+  g: GenreEntry;
+  /** name + aliases, lower case, for "includes" search. */
+  hay: string;
+}
+interface GenreBuckets {
+  everywhere: GenreRow[];
+  several: GenreRow[];
+  single: GenreRow[];
+}
+const genreBuckets = new WeakMap<GenreEntry[], GenreBuckets>();
+function bucketsOf(all: GenreEntry[], sourceCount: number): GenreBuckets {
+  const hit = genreBuckets.get(all);
+  if (hit) return hit;
+  const b: GenreBuckets = { everywhere: [], several: [], single: [] };
+  for (const g of all) {
+    const row = { g, hay: [g.name, ...(g.aka ?? [])].join('\n').toLowerCase() };
+    if (sourceCount > 1 && g.sources.length >= sourceCount) b.everywhere.push(row);
+    else if (g.sources.length > 1) b.several.push(row);
+    else b.single.push(row);
+  }
+  const coll = new Intl.Collator();
+  b.single.sort((x, y) => coll.compare(x.g.name, y.g.name));
+  genreBuckets.set(all, b);
+  return b;
+}
+/** Chips drawn per bucket at first; "Show More" adds this many more. */
+const GENRE_CAP = 300;
+
 /** Genres across every source; with `pick`, a picker that merges the given genre into the tapped one. */
 export function openGenres(pick?: GenreEntry): Panel {
   ensureStyle();
@@ -2831,19 +3547,43 @@ export function openGenres(pick?: GenreEntry): Panel {
 
   const chip = (g: GenreEntry): string =>
     `<button type="button" class="tn-m-chip" data-genre="${esc(g.key)}"${g.aka?.length ? ` aria-label="${esc(g.name)}, also ${esc(g.aka.join(', '))}"` : ''}>${esc(g.name)}${g.sources.length > 1 ? ` <span style="opacity:.6">· ${g.sources.length}</span>` : ''}</button>`;
-  const block = (title: string, list: GenreEntry[]): string =>
-    list.length ? `<div class="sec" style="padding-left:0;margin-top:14px">${esc(title)}</div><div class="tn-m-chips tn-m-fchips">${list.map(chip).join('')}</div>` : '';
+  /** Each bucket's matching genres (for "Show More") and how many are drawn. */
+  const drawn = new Map<string, { rows: GenreRow[]; n: number }>();
+  const block = (id: string, title: string, rows: GenreRow[]): string => {
+    if (!rows.length) return '';
+    const n = Math.min(rows.length, GENRE_CAP);
+    drawn.set(id, { rows, n });
+    return `<div class="sec" style="padding-left:0;margin-top:14px">${esc(title)}</div><div class="tn-m-chips tn-m-fchips" data-gb="${id}">${rows
+      .slice(0, n)
+      .map((r) => chip(r.g))
+      .join('')}</div>${rows.length > n ? `<button type="button" class="link" data-gmore="${id}" style="margin-top:8px">Show More (${rows.length - n} more)</button>` : ''}`;
+  };
+  const showMore = (id: string): void => {
+    const d = drawn.get(id);
+    const box = p.body.querySelector<HTMLElement>(`[data-gb="${id}"]`);
+    const btn = p.body.querySelector<HTMLElement>(`[data-gmore="${id}"]`);
+    if (!d || !box) return;
+    const add = d.rows.slice(d.n, d.n + GENRE_CAP);
+    box.insertAdjacentHTML('beforeend', add.map((r) => chip(r.g)).join(''));
+    d.n += add.length;
+    if (!btn) return;
+    if (d.n >= d.rows.length) btn.remove();
+    else btn.textContent = `Show More (${d.rows.length - d.n} more)`;
+  };
 
   const draw = (): void => {
     const host = p.body.querySelector<HTMLElement>('[data-genres]');
     if (!host) return;
     const q = query.toLowerCase();
-    const pool = pick ? all.filter((g) => g.key !== pick.key) : all;
-    const shown = q ? pool.filter((g) => g.name.toLowerCase().includes(q) || (g.aka ?? []).some((a) => a.toLowerCase().includes(q))) : pool;
-    // Shared genres first (they search the most sources at once), then the long tail A–Z.
-    const everywhere = sourceCount > 1 ? shown.filter((g) => g.sources.length >= sourceCount) : [];
-    const several = shown.filter((g) => g.sources.length > 1 && !everywhere.includes(g));
-    const single = shown.filter((g) => g.sources.length <= 1).sort((a, b) => a.name.localeCompare(b.name));
+    const b = bucketsOf(all, sourceCount);
+    const keep = (rows: GenreRow[]): GenreRow[] => (q || pick ? rows.filter((r) => (!pick || r.g.key !== pick.key) && (!q || r.hay.includes(q))) : rows);
+    // Shared genres first (they search the most sources at once), then the long tail A–Z (at most GENRE_CAP chips
+    // per group at first: 15,000 chips in one go froze the screen).
+    const everywhere = keep(b.everywhere);
+    const several = keep(b.several);
+    const single = keep(b.single);
+    const anyShown = everywhere.length + several.length + single.length > 0;
+    drawn.clear();
     // Categories first (about 30 umbrella tags over every source); never offered as a merge target.
     const catShown = pick ? [] : q ? cats.filter((c) => c.name.toLowerCase().includes(q)) : cats;
     const catHtml = catShown.length
@@ -2851,8 +3591,8 @@ export function openGenres(pick?: GenreEntry): Panel {
           .map((c) => `<button type="button" class="tn-m-cat" data-cat="${esc(c.key)}"><b>${esc(c.name)}</b><span>${c.members?.length ?? 0} genres · ${c.sources.length} ${c.sources.length === 1 ? 'source' : 'sources'}</span></button>`)
           .join('')}</div>`
       : '';
-    host.innerHTML = shown.length || catShown.length
-      ? `${catHtml}${block(`On Every Source (${everywhere.length})`, everywhere)}${block(`On Several Sources (${several.length})`, several)}${block(`On One Source (${single.length})`, single)}`
+    host.innerHTML = anyShown || catShown.length
+      ? `${catHtml}${block('every', `On Every Source (${everywhere.length})`, everywhere)}${block('several', `On Several Sources (${several.length})`, several)}${block('one', `On One Source (${single.length})`, single)}`
       : emptyHtml('No Genres', q ? `No genre matches "${query}".` : 'None of your gallery sources list genres yet.');
     const note = p.body.querySelector('[data-failed]') as HTMLElement;
     note.textContent = failedNames.length ? `Couldn't load genres from ${failedNames.join(', ')}.` : '';
@@ -2862,7 +3602,7 @@ export function openGenres(pick?: GenreEntry): Panel {
     p.body.innerHTML = `<div class="tn-m-search"><div class="search tn-m-sfield" role="search"><div class="search-box">${icon('magnifyingglass', 16, 'search-icon')}<input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search genres" placeholder="Search genres" value="${esc(query)}" data-search></div></div></div><p class="note" style="padding-left:0" data-failed></p><div data-genres><div class="tn-m-chips" style="flex-wrap:wrap">${'<span class="tn-m-chip skel" style="width:90px"></span>'.repeat(12)}</div></div>`;
     try {
       if (sources === null) await refreshMediaSources();
-      const r = await callCore<{ genres: GenreEntry[]; categories?: GenreEntry[]; sources: string[]; failed: string[] }>('media.genres', refresh ? { refresh: true } : undefined);
+      const r = await genrePayload(refresh);
       all = r.genres;
       cats = r.categories ?? [];
       sourceCount = r.sources.length;
@@ -2878,13 +3618,25 @@ export function openGenres(pick?: GenreEntry): Panel {
   p.right.addEventListener('click', (ev) => {
     if ((ev.target as Element).closest('[data-act="refresh"]')) void load(true);
   });
+  // Typing filters after a short pause (every key redrawing thousands of chips stalled the keyboard).
+  let typing = 0;
   p.body.addEventListener('input', (ev) => {
     const input = (ev.target as Element).closest<HTMLInputElement>('[data-search]');
     if (!input) return;
-    query = input.value.trim();
-    draw();
+    clearTimeout(typing);
+    typing = window.setTimeout(() => {
+      if (input.value.trim() === query) return;
+      query = input.value.trim();
+      draw();
+    }, 120);
   });
+  p.onClose(() => clearTimeout(typing));
   p.body.addEventListener('click', (ev) => {
+    const gm = (ev.target as Element).closest<HTMLElement>('[data-gmore]');
+    if (gm) {
+      showMore(gm.dataset.gmore ?? '');
+      return;
+    }
     const cb = (ev.target as Element).closest<HTMLElement>('[data-cat]');
     const cat = cb && cats.find((x) => x.key === cb.dataset.cat);
     if (cat) {
@@ -2892,7 +3644,7 @@ export function openGenres(pick?: GenreEntry): Panel {
       return;
     }
     const b = (ev.target as Element).closest<HTMLElement>('[data-genre]');
-    const g = b && all.find((x) => x.key === b.dataset.genre);
+    const g = b ? all.find((x) => x.key === b.dataset.genre) : undefined;
     if (!g || !tapOk()) return;
     if (!pick) {
       openGenre(g);
@@ -2987,7 +3739,7 @@ export function openGenre(genre: GenreEntry): Panel {
           .join('')}</div>`
       : '';
     const gwatch = withIt.length ? `<button type="button" class="tn-m-wbtn" data-gwatch aria-label="Watch videos, swipe feed">${icon('play.fill', 14)}Watch</button>` : '';
-    p.body.innerHTML = `<div style="display:flex;align-items:flex-end;gap:8px"><div style="flex:1;min-width:0">${chips}</div>${gwatch}</div>${memberHtml}${withIt
+    p.body.innerHTML = `<div style="display:flex;align-items:flex-end;gap:8px"><div class="tn-m-chipwrap" style="flex:1;min-width:0">${chips}</div>${gwatch}</div>${memberHtml}${withIt
       .map(
         (x, i) =>
           `<section data-row="${i}"><div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0;padding-right:0">${esc(x.source.name)}<button type="button" class="link" data-all="${i}">See All</button></div><div class="tn-m-shelf">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div></section>`,
@@ -3000,7 +3752,7 @@ export function openGenre(genre: GenreEntry): Panel {
       const rowFilter = filter;
       wireGrid(
         section,
-        { source: x.source, posts, feed: () => ({ title: `${genre.name} · ${x.source.name}`, load: (page) => callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: x.source.id, group: x.group, page, filter: rowFilter }), nextPage: 2, hasNext: true }) },
+        { source: x.source, posts, feed: () => ({ title: `${genre.name} · ${x.source.name}`, load: (page) => callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: x.source.id, group: x.group, page, filter: rowFilter }), nextPage: 2, hasNext: true, chip: rowFilter }) },
         new Map(),
       );
       section.querySelector('[data-all]')?.addEventListener('click', () => {
@@ -3053,8 +3805,10 @@ export function openGenre(genre: GenreEntry): Panel {
 // Watch: a full-screen vertical swipe feed of a list's videos (swipe up = next, autoplay, tap = pause)
 
 const FEED_MUTE_KEY = 'tachinovel.v2.feedMuted';
-/** Videos kept loaded around the one on screen (memory: a long session must not keep 50 players). */
-const FEED_KEEP = 1;
+/** Slides in the page around the one on screen (each side): the rest of a long feed is data only. */
+const FEED_WINDOW = 3;
+/** Videos added to a feed per page at most (the rest of a huge page waits for the next "more"). */
+const FEED_PAGE = 200;
 /** The post player's tap handler, per player box (replaced when a retry wires a new video in). */
 const playerTaps = new WeakMap<HTMLElement, (ev: MouseEvent) => void>();
 
@@ -3070,17 +3824,26 @@ function inMiddle(box: Element, x: number, y: number): boolean {
   return Math.abs(x - (r.left + r.width / 2)) < r.width * 0.2 && Math.abs(y - (r.top + r.height / 2)) < r.height * 0.2;
 }
 
-/** Marks `box` is-tall when its video (or poster) is taller than 0.7:1, so it fills a portrait screen. */
+/**
+ * Marks `box` is-tall when its video (or poster) is taller than 0.7:1, so it fills a portrait screen, and gives it
+ * the media's shape (--ar, has-ar): a feed slide lays its poster and its video out in that same box, so nothing
+ * moves or rescales when the video starts. The video's own shape wins over the poster's once it is known.
+ */
 function fitTall(media: HTMLVideoElement | HTMLImageElement, box: HTMLElement): void {
-  const set = (w: number, h: number): void => {
-    if (w > 0 && h > 0) box.classList.toggle('is-tall', w / h < 0.7);
+  const set = (w: number, h: number, fromVideo: boolean): void => {
+    if (!(w > 0 && h > 0) || (!fromVideo && box.dataset.arv)) return;
+    if (fromVideo) box.dataset.arv = '1';
+    box.classList.toggle('is-tall', w / h < 0.7);
+    box.style.setProperty('--ar', (w / h).toFixed(5));
+    box.classList.add('has-ar');
   };
   if (media instanceof HTMLVideoElement) {
-    media.addEventListener('loadedmetadata', () => set(media.videoWidth, media.videoHeight));
+    media.addEventListener('loadedmetadata', () => set(media.videoWidth, media.videoHeight, true));
+    if (media.readyState >= 1) set(media.videoWidth, media.videoHeight, true);
     return;
   }
-  media.addEventListener('load', () => set(media.naturalWidth, media.naturalHeight));
-  if (media.complete) set(media.naturalWidth, media.naturalHeight);
+  media.addEventListener('load', () => set(media.naturalWidth, media.naturalHeight, false));
+  if (media.complete) set(media.naturalWidth, media.naturalHeight, false);
 }
 
 type FramePreview = { show(t: number, x: number): void; hide(): void };
@@ -3193,7 +3956,7 @@ function seekTaps(onSingle: (target: Element, x: number, y: number) => void, vid
       clearTimeout(timer);
       last = 0;
       const d = Number.isFinite(v.duration) ? v.duration : Infinity;
-      v.currentTime = Math.max(0, Math.min(d - 0.25, v.currentTime + side * 15));
+      seekTo(v, Math.max(0, Math.min(d - 0.25, v.currentTime + side * 15)));
       const host = v.parentElement;
       if (host) {
         host.querySelector('.tn-m-seek')?.remove();
@@ -3215,7 +3978,7 @@ function seekTaps(onSingle: (target: Element, x: number, y: number) => void, vid
 
 /** A feed slide: a post, or one video of a post with several (videoIndex). */
 /** A feed slide; `src` is set when one feed mixes sources (ERO → Watch). */
-type FeedPost = MediaPost & { videoIndex?: number; src?: MediaSourceInfo; local?: string };
+type FeedPost = MediaPost & { videoIndex?: number; src?: MediaSourceInfo; local?: string; /** The whole post, for a slide split from it (Save keeps the post's own title and cover). */ base?: MediaPost };
 
 /**
  * Hide a person/series (on this source) or a genre (everywhere): asks first, then their posts and pages are left
@@ -3234,7 +3997,7 @@ async function hideGroup(sourceId: string, g: MediaGroupRef, skipMenu = false): 
     // Its card goes at once; open lists then reload without its posts.
     for (const el of document.querySelectorAll(`.tn-m-gcard[data-group="${CSS_ESC(`${g.kind}|${g.id}`)}"]`)) el.remove();
     stateChanged();
-    window.dispatchEvent(new Event(MEDIA_HIDDEN_CHANGED));
+    hiddenChanged();
     return true;
   } catch (err) {
     toast(errText(err), true);
@@ -3268,7 +4031,7 @@ export function openHidden(): Panel {
       .then(() => {
         toast(`Showing ${h.name} again`);
         stateChanged();
-        window.dispatchEvent(new Event(MEDIA_HIDDEN_CHANGED));
+        hiddenChanged();
         if (h.kind === 'genre') window.dispatchEvent(new CustomEvent(GENRES_CHANGED, { detail: {} }));
         void draw();
       })
@@ -3369,42 +4132,107 @@ export function openDownloads(): Panel {
   ensureStyle();
   const p = mediaPanel('Downloads', 'media-downloads');
   let list: DownloadEntry[] = [];
+  // Enhance To / Smoothness / Enhance All, the enhance status card, then the grid (enhance-ui.ts).
+  p.body.innerHTML = `<div data-enh-head>${headHtml()}</div><div data-enh-card hidden></div><div data-dl-list></div>`;
+  const head = p.body.querySelector('[data-enh-head]') as HTMLElement;
+  const card = p.body.querySelector('[data-enh-card]') as HTMLElement;
+  const host = p.body.querySelector('[data-dl-list]') as HTMLElement;
+  let stopPg: (() => void) | null = null;
+  p.onClose(() => stopPg?.());
+  const decorate = (): void => {
+    for (const t of host.querySelectorAll<HTMLElement>('[data-didx]')) {
+      const x = list[Number(t.dataset.didx)];
+      if (x) decorateTile(t, x);
+    }
+    drawCard(card, list);
+  };
+  /** Tiles just added by the pager (each tile decorated once; the enhance watcher redraws them all). */
+  const decorateNew = (grid: HTMLElement): void => {
+    for (const t of grid.querySelectorAll<HTMLElement>('[data-didx]:not([data-dec])')) {
+      t.dataset.dec = '1';
+      const x = list[Number(t.dataset.didx)];
+      if (x) decorateTile(t, x);
+    }
+  };
+  const dlTile = (x: DownloadEntry, i: number, dir: string | null): string => {
+    const firstPhoto = x.files.find((f) => f.name.startsWith('cover.')) ?? x.files.find((f) => f.kind === 'photo');
+    const local = firstPhoto && dir ? localSrc(dir, x.id, firstPhoto.name).src : undefined;
+    // A saved cover that won't load (older downloads kept none) falls back to the post's own cover online.
+    const remote = x.post.cover && /^https:/i.test(x.post.cover) ? x.post.cover : undefined;
+    const cover = local ?? remote;
+    // The quality pill comes from the saved file itself (decorateTile), not the site's listing.
+    const { height: _siteHeight, cover: _c, ...rest } = x.post;
+    const post: MediaPost = { ...rest, ...(cover ? { cover } : {}) };
+    let html = postTile(post).replace('data-post=', `data-didx="${i}" data-x=`);
+    if (local && remote) html = html.replace('<img ', `<img data-fallback="${esc(remote)}" `);
+    return html;
+  };
   const draw = async (): Promise<void> => {
     try {
       list = await callCore<DownloadEntry[]>('media.downloads');
       const usage = await TachiNative.downloadsUsage().catch(() => ({ bytes: list.reduce((a, x) => a + x.files.reduce((b, f) => b + f.bytes, 0), 0) }));
+      stopPg?.();
+      stopPg = null;
       if (!list.length) {
-        p.body.innerHTML = emptyHtml('No Downloads', 'Tap ↓ on a post to keep it for offline viewing. Downloads stay private to this app.');
+        host.innerHTML = emptyHtml('No Downloads', 'Tap ↓ on a post to keep it for offline viewing. Downloads stay private to this app.');
+        drawCard(card, list);
         return;
       }
-      const tiles = await Promise.all(
-        list.map(async (x, i) => {
-          const firstPhoto = x.files.find((f) => f.name.startsWith('cover.')) ?? x.files.find((f) => f.kind === 'photo');
-          const cover = firstPhoto ? (await localFile(x.id, firstPhoto.name).catch(() => null))?.src : undefined;
-          const post: MediaPost = { ...x.post, ...(cover ? { cover } : {}) };
-          return postTile(post).replace('data-post=', `data-didx="${i}" data-x=`);
-        }),
-      );
-      p.body.innerHTML = `<p class="note" style="padding-left:0">${list.length} post${list.length === 1 ? '' : 's'} · ${bytesLabel(usage.bytes)} on this phone</p><div class="tn-m-grid">${tiles.join('')}</div>`;
-      for (const t of p.body.querySelectorAll<HTMLElement>('[data-didx]')) {
-        // A saved cover that won't load (older downloads kept none) falls back to the post's own cover online.
-        const im = t.querySelector('img');
-        const remote = list[Number(t.dataset.didx)]?.post.cover;
-        if (!remote || !/^https:/i.test(remote)) continue;
-        if (im) {
-          if (im.getAttribute('src') !== remote) im.dataset.fallback = remote;
-        } else t.insertAdjacentHTML('afterbegin', img(remote));
-      }
-      fadeIn(p.body);
+      const dir = await downloadsDir().catch(() => null);
+      host.innerHTML = `<p class="note" style="padding-left:0">${list.length} post${list.length === 1 ? '' : 's'} · ${bytesLabel(usage.bytes)} on this phone</p><div data-dl-grid></div>`;
+      const rows = list.map((x, i) => ({ x, i }));
+      // A page at a time as you scroll (1,000 downloads drawn at once froze the screen for seconds).
+      stopPg = pager(
+        p.body,
+        host.querySelector('[data-dl-grid]') as HTMLElement,
+        (page) => Promise.resolve({ items: rows.slice((page - 1) * LOCAL_PAGE, page * LOCAL_PAGE), hasNext: page * LOCAL_PAGE < rows.length }),
+        (items) => items.map(({ x, i }) => dlTile(x, i, dir)).join(''),
+        () => '',
+        'tn-m-grid',
+        undefined,
+        { local: true, after: decorateNew },
+      ).stop;
+      drawCard(card, list);
     } catch (err) {
-      p.body.innerHTML = errBox(err, '', true);
-      p.body.querySelector('[data-retry]')?.addEventListener('click', () => void draw());
+      host.innerHTML = errBox(err, '', true);
+      host.querySelector('[data-retry]')?.addEventListener('click', () => void draw());
     }
   };
   const watcher = (): void => void draw();
   downloadWatchers.add(watcher);
-  p.onClose(() => downloadWatchers.delete(watcher));
-  p.body.addEventListener('click', (ev) => {
+  // A finished video changes its file (size, quality pill): the list is read again; otherwise only the pills and card.
+  let lastRun = '';
+  const unwatch = watchEnhance(() => {
+    const st = enhanceState();
+    const now = st.running ? `${st.running.id}/${st.running.name}` : '';
+    if (lastRun && now !== lastRun) void draw();
+    else decorate();
+    lastRun = now;
+  });
+  p.onClose(() => {
+    downloadWatchers.delete(watcher);
+    unwatch();
+  });
+  wireHead(head, () => list, decorate);
+  card.addEventListener('click', (ev) => {
+    if (!(ev.target as Element).closest('[data-enh-pause]')) return;
+    if (enhanceState().paused) resumeEnhance();
+    else pauseEnhance();
+  });
+  const removeOne = async (x: DownloadEntry): Promise<void> => {
+    await dropEnhance(x.id).catch(() => undefined);
+    await TachiNative.deleteDownload({ id: x.id }).catch(() => undefined);
+    await callCore('media.downloadRemove', { id: x.id }).catch(() => undefined);
+    for (const w of downloadWatchers) w();
+    toast('Download removed');
+  };
+  // Hold a tile: Enhance to 4K / 1440p, Try Again after a failure, Remove Download.
+  const held = wireLongPress(host, (t) => list[Number(t.dataset.didx)], (x) => removeOne(x as DownloadEntry), haptic);
+  host.addEventListener('click', (ev) => {
+    if (held()) {
+      ev.preventDefault();
+      return;
+    }
     const t = (ev.target as Element).closest<HTMLElement>('[data-didx]');
     const x = t ? list[Number(t.dataset.didx)] : undefined;
     if (!x || !tapOk()) return;
@@ -3418,15 +4246,16 @@ export function openDownloads(): Panel {
       const byId = new Map((sources ?? []).map((s) => [s.id, s]));
       const slides: FeedPost[] = [];
       let index = 0;
+      const dir = await downloadsDir();
       for (const d of list.filter(isVideoOnly)) {
         const src = byId.get(d.sourceId);
         if (!src) continue;
         const firstPhoto = d.files.find((f) => f.name.startsWith('cover.'));
-        const cover = firstPhoto ? (await localFile(d.id, firstPhoto.name).catch(() => null))?.src : undefined;
+        const cover = firstPhoto ? localSrc(dir, d.id, firstPhoto.name).src : undefined;
         const vids = d.files.filter((f) => f.kind === 'video');
         for (let k = 0; k < vids.length; k++) {
           const f = vids[k] as DownloadEntry['files'][number];
-          const local = (await localFile(d.id, f.name)).src;
+          const local = localSrc(dir, d.id, f.name).src;
           if (d === x && k === 0) index = slides.length;
           slides.push({ ...d.post, ...(cover ? { cover } : {}), ...(vids.length > 1 ? { videoIndex: k, title: `${d.post.title} · Video ${k + 1}` } : {}), src, local });
         }
@@ -3439,7 +4268,7 @@ export function openDownloads(): Panel {
       openFeed(first, 'Downloads', () => Promise.resolve({ items: [], hasNext: false }), { posts: slides, index, nextPage: 2, hasNext: false });
     })().catch((err: unknown) => toast(errText(err), true));
   });
-  p.body.innerHTML = `<div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div>`;
+  host.innerHTML = `<div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div>`;
   void draw();
   return p;
 }
@@ -3482,6 +4311,7 @@ function openLocalPost(x: DownloadEntry): Panel {
   del.addEventListener('click', () => {
     void confirmStep('Remove Download?', 'The files are deleted from this phone.', 'Remove').then(async (ok) => {
       if (!ok) return;
+      await dropEnhance(x.id).catch(() => undefined);
       await TachiNative.deleteDownload({ id: x.id }).catch(() => undefined);
       await callCore('media.downloadRemove', { id: x.id }).catch(() => undefined);
       for (const w of downloadWatchers) w();
@@ -3524,6 +4354,8 @@ async function downloadAll(list: { source: MediaSourceInfo; post: MediaPost }[])
       });
       run.ok++;
       for (const w of downloadWatchers) w();
+      // Download, enhance, next: the post's videos are enhanced before the next post downloads (unless paused).
+      await waitEnhanced(run.id, () => run.stop);
     } catch {
       if (!run.stop) run.failed++;
     }
@@ -3551,6 +4383,14 @@ export function openSaved(): Panel {
       ? `<span class="tn-m-chipsep" aria-hidden="true"></span><button type="button" class="tn-m-chip" data-sacct="only" aria-pressed="false">${esc(acctName)}</button><button type="button" class="tn-m-chip" data-sacct="none" aria-pressed="false">No ${esc(acctName)}</button>`
       : ''
   }</div><div class="tn-m-dlall"><button type="button" class="btn alt" data-dlall></button><span data-dlall-note></span></div><div data-saved><div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(6)}</div></div>`;
+  /** No chip picked: the list is read from the core a page at a time (5,000 saved posts are never sent at once). */
+  const paged = (): boolean => kind === 'all' && acct === 'any';
+  /** Paged: Saved's size (media.savedKeys), and how far saves/unsaves since page 1 moved the core's offsets. */
+  let total = -1;
+  let shift = 0;
+  /** Indexes into `shown` unsaved while this screen was open (their tiles are gone; indexes stay stable). */
+  const gone = new Set<number>();
+  const live = (): { source: MediaSourceInfo; post: MediaPost }[] => (gone.size ? shown.filter((_, i) => !gone.has(i)) : shown);
   const host = p.body.querySelector('[data-saved]') as HTMLElement;
   const dlBtn = p.body.querySelector('[data-dlall]') as HTMLButtonElement;
   const dlNote = p.body.querySelector('[data-dlall-note]') as HTMLElement;
@@ -3559,30 +4399,129 @@ export function openSaved(): Panel {
     dlBtn.innerHTML = b ? `${icon('stop.fill', 14)} Stop` : `${icon('arrow.down.circle', 16)} Download All`;
     dlBtn.setAttribute('aria-label', b ? 'Stop downloading' : 'Download all shown posts');
     dlNote.textContent = b ? `Downloading ${Math.min(b.i + 1, b.n)} of ${b.n}${b.frac > 0 ? ` · ${Math.round(b.frac * 100)}%` : ''}` : '';
-    dlBtn.disabled = !b && shown.length === 0;
+    dlBtn.disabled = !b && (paged() ? total === 0 : live().length === 0);
   };
   drawBulk();
   bulkWatchers.add(drawBulk);
   p.onClose(() => bulkWatchers.delete(drawBulk));
+  const keyAt = (x: { source: MediaSourceInfo; post: MediaPost }): string => `${x.source.id}|${x.post.id}`;
+  let stopPg: (() => void) | null = null;
+  p.onClose(() => stopPg?.());
+  postLookups.add({ alive: () => host.isConnected, get: (key) => shown.find((x) => keyAt(x) === key)?.post });
+  const nothing = (): string => emptyHtml(kind === 'all' ? 'Nothing Saved Yet' : 'Nothing Here', 'Tap the bookmark on a post to keep it here. Saved posts stay inside this app only.');
+  const pass = (list: SavedEntry[]): { source: MediaSourceInfo; post: MediaPost }[] => {
+    const byId = new Map((sources ?? []).map((s) => [s.id, s]));
+    return list
+      .filter((x) => byId.has(x.sourceId) && (kind === 'all' || (kind === 'video' ? x.post.hasVideo : kindOf(x.post) === kind)))
+      .filter((x) => acct === 'any' || (acct === 'only') === (byId.get(x.sourceId)?.accountSave === true))
+      .map((x) => ({ source: byId.get(x.sourceId) as MediaSourceInfo, post: x.post }));
+  };
+  /** Every post the screen lists (Download All, the feed): paged, the rest is read now. */
+  const everything = async (): Promise<{ source: MediaSourceInfo; post: MediaPost }[]> => (paged() ? pass(await callCore<SavedEntry[]>('media.saved')) : live());
+  const tileOf = (source: MediaSourceInfo, post: MediaPost, i: number): string => postTile(post, undefined, source).replace('data-post=', `data-sidx="${i}" data-x=`);
+  const render = (items: { source: MediaSourceInfo; post: MediaPost; i: number }[]): string =>
+    items
+      .filter(({ i }) => !gone.has(i))
+      .map(({ source, post, i }) => tileOf(source, post, i))
+      .join('');
   const draw = async (): Promise<void> => {
     try {
-      const list = await callCore<SavedEntry[]>('media.saved');
-      const byId = new Map((sources ?? []).map((s) => [s.id, s]));
-      shown = list
-        .filter((x) => byId.has(x.sourceId) && (kind === 'all' || kindOf(x.post) === kind))
-        .filter((x) => acct === 'any' || (acct === 'only') === (byId.get(x.sourceId)?.accountSave === true))
-        .map((x) => ({ source: byId.get(x.sourceId) as MediaSourceInfo, post: x.post }));
-      host.innerHTML = shown.length
-        ? `<div class="tn-m-grid">${shown.map(({ source, post }, i) => postTile(post, undefined, source).replace('data-post=', `data-sidx="${i}" data-x=`)).join('')}</div>`
-        : emptyHtml(kind === 'all' ? 'Nothing Saved Yet' : 'Nothing Here', 'Tap the bookmark on a post to keep it here. Saved posts stay inside this app only.');
-      fadeIn(host);
+      gone.clear();
+      stopPg?.();
+      stopPg = null;
+      shown = [];
+      shift = 0;
+      if (paged()) {
+        void callCore<{ keys: string[]; count: number }>('media.savedKeys')
+          .then((r) => {
+            total = r.count;
+            drawBulk();
+          })
+          .catch(() => undefined);
+        // A page at a time as you scroll (5,000 saved posts drawn at once froze the screen for 4 s).
+        stopPg = pager(
+          p.body,
+          host,
+          async (page) => {
+            const got = await callCore<SavedEntry[]>('media.saved', { offset: Math.max(0, (page - 1) * LOCAL_PAGE + shift), limit: LOCAL_PAGE });
+            const items = pass(got).map((x) => (shown.push(x), { ...x, i: shown.length - 1 }));
+            return { items, hasNext: got.length === LOCAL_PAGE };
+          },
+          render,
+          nothing,
+          'tn-m-grid',
+          undefined,
+          { local: true, keyOf: (x) => keyAt(x) },
+        ).stop;
+      } else {
+        shown = pass(await callCore<SavedEntry[]>('media.saved'));
+        if (!shown.length) host.innerHTML = nothing();
+        else {
+          const rows = shown.map((x, i) => ({ ...x, i }));
+          stopPg = pager(
+            p.body,
+            host,
+            (page) => Promise.resolve({ items: rows.slice((page - 1) * LOCAL_PAGE, page * LOCAL_PAGE), hasNext: page * LOCAL_PAGE < rows.length }),
+            render,
+            nothing,
+            'tn-m-grid',
+            undefined,
+            { local: true },
+          ).stop;
+        }
+      }
       drawBulk();
     } catch (err) {
       host.innerHTML = errBox(err, '', true);
       host.querySelector('[data-retry]')?.addEventListener('click', () => void draw());
     }
   };
-  const watcher = (): void => void draw();
+  // One post saved or unsaved anywhere: its tile comes or goes (no redraw, no list re-read). A sync: drawn again.
+  const watcher = (ch?: SavedChange): void => {
+    if (!ch) {
+      void draw();
+      return;
+    }
+    if (!ch.on) {
+      if (paged()) {
+        shift--;
+        if (total > 0) total--;
+      }
+      const i = shown.findIndex((x, j) => !gone.has(j) && keyAt(x) === ch.key);
+      if (i >= 0) {
+        gone.add(i);
+        host.querySelector(`[data-sidx="${i}"]`)?.remove();
+        if (gone.size >= shown.length && (!paged() || total === 0)) {
+          stopPg?.();
+          host.innerHTML = nothing();
+        }
+      }
+      drawBulk();
+      return;
+    }
+    // Saved: the newest saved post is this one; its tile goes first.
+    if (paged()) {
+      shift++;
+      if (total >= 0) total++;
+    }
+    void callCore<SavedEntry[]>('media.saved', { offset: 0, limit: 1 })
+      .then((top) => {
+        const e = top[0];
+        if (!e || `${e.sourceId}|${e.post.id}` !== ch.key || !host.isConnected) return;
+        const hit = pass([e])[0];
+        if (!hit || shown.some((x, j) => !gone.has(j) && keyAt(x) === ch.key)) return;
+        const grid = host.querySelector<HTMLElement>(':scope > .tn-m-grid');
+        if (!grid) {
+          void draw();
+          return;
+        }
+        shown.push(hit);
+        grid.insertAdjacentHTML('afterbegin', tileOf(hit.source, hit.post, shown.length - 1));
+        fadeIn(grid);
+        drawBulk();
+      })
+      .catch(() => undefined);
+  };
   savedWatchers.add(watcher);
   p.onClose(() => savedWatchers.delete(watcher));
   p.body.addEventListener('click', (ev) => {
@@ -3591,7 +4530,10 @@ export function openSaved(): Panel {
       if (bulkDl) {
         bulkDl.stop = true;
         void TachiNative.cancelDownload({ id: bulkDl.id }).catch(() => undefined);
-      } else void downloadAll(shown);
+      } else
+        void everything()
+          .then((all) => downloadAll(all))
+          .catch((err: unknown) => toast(errText(err), true));
       return;
     }
     const ac = t.closest<HTMLElement>('[data-sacct]');
@@ -3613,15 +4555,19 @@ export function openSaved(): Panel {
       return;
     }
     const tile = t.closest<HTMLElement>('[data-sidx]');
-    const hit = tile ? shown[Number(tile.dataset.sidx)] : undefined;
+    const hit = tile && !gone.has(Number(tile.dataset.sidx)) ? shown[Number(tile.dataset.sidx)] : undefined;
     if (!hit || !tapOk()) return;
-    if (!hit.post.hasVideo || isBoth(hit.post)) {
+    if (!playsInFeed(hit.post, kind)) {
       openPost(hit.source, hit.post);
       return;
     }
-    const vids: FeedPost[] = shown.filter((x) => x.post.hasVideo && !isBoth(x.post)).map((x) => ({ ...x.post, src: x.source }));
-    const index = Math.max(0, vids.findIndex((x) => x.id === hit.post.id && x.src === hit.source));
-    openFeed(hit.source, 'Saved', () => Promise.resolve({ items: [], hasNext: false }), { posts: vids, index, nextPage: 2, hasNext: false });
+    void everything()
+      .catch(() => live())
+      .then((all) => {
+        const vids: FeedPost[] = all.filter((x) => playsInFeed(x.post, kind)).map((x) => ({ ...x.post, src: x.source }));
+        const index = Math.max(0, vids.findIndex((x) => x.id === hit.post.id && x.src?.id === hit.source.id));
+        openFeed(hit.source, 'Saved', () => Promise.resolve({ items: [], hasNext: false }), { posts: vids, index, nextPage: 2, hasNext: false });
+      });
   });
   void draw();
   return p;
@@ -3647,35 +4593,52 @@ function openMixedFeed(title: string, parts: { source: MediaSourceInfo; load: Fe
   const done = new Set<string>();
   const sources = parts.map((x) => x.source);
   const loaders = new Map(parts.map((x) => [x.source.id, x.load]));
-  return openFeed(first, title, async (page) => {
-    const live = sources.filter((s) => !done.has(s.id));
-    const pages = await Promise.all(
-      live.map((s) =>
-        (loaders.get(s.id) as FeedLoader)(page)
-          .then((r) => ({ s, r }))
-          .catch(() => ({ s, r: null as MediaPage<MediaPost> | null })),
-      ),
-    );
-    for (const { s, r } of pages) if (!r || !r.hasNext) done.add(s.id);
-    if (pages.every((x) => !x.r)) throw new Error('No gallery source answered. Check your connection and try again.');
-    const lists = pages.map(({ s, r }) => (r?.items ?? []).filter((x) => x.hasVideo).map((x): FeedPost => ({ ...x, src: s })));
+  /** Each source's next page, its request in flight, and answers that came in after a batch was handed out. */
+  const pageOf = new Map(sources.map((s) => [s.id, 1]));
+  const inflight = new Map<string, Promise<void>>();
+  const arrived: { s: MediaSourceInfo; r: MediaPage<MediaPost> | null }[] = [];
+  const ask = (s: MediaSourceInfo): void => {
+    if (done.has(s.id) || inflight.has(s.id)) return;
+    const n = pageOf.get(s.id) ?? 1;
+    const req = (loaders.get(s.id) as FeedLoader)(n)
+      .then((r) => ({ s, r }))
+      .catch(() => ({ s, r: null as MediaPage<MediaPost> | null }))
+      .then((x) => {
+        inflight.delete(s.id);
+        pageOf.set(s.id, n + 1);
+        if (!x.r || !x.r.hasNext) done.add(s.id);
+        arrived.push(x);
+      });
+    inflight.set(s.id, req);
+  };
+  // The feed starts with the first sources to answer (a slow source joins on a later page instead of holding the
+  // first video back): after the first answer, the others get a moment more, then the batch goes out.
+  return openFeed(first, title, async () => {
+    for (const s of sources) ask(s);
+    if (!arrived.length && inflight.size) await Promise.race(inflight.values());
+    if (inflight.size) await Promise.race([Promise.all(inflight.values()), new Promise((res) => setTimeout(res, MIX_GRACE_MS))]);
+    const batch = arrived.splice(0);
+    if (batch.length && batch.every((x) => !x.r) && done.size >= sources.length && !inflight.size) throw new Error('No gallery source answered. Check your connection and try again.');
+    const lists = batch.map(({ s, r }) => (r?.items ?? []).filter((x) => x.hasVideo).map((x): FeedPost => ({ ...x, src: s })));
     const items: FeedPost[] = [];
     for (let k = 0; lists.some((l) => k < l.length); k++) for (const l of lists) if (l[k]) items.push(l[k] as FeedPost);
-    return { items, hasNext: done.size < sources.length };
+    return { items, hasNext: done.size < sources.length || inflight.size > 0 || arrived.length > 0 };
   });
 }
+/** A mixed feed waits this long after its first source answers for the others. */
+const MIX_GRACE_MS = 900;
 
 export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoader, start?: { posts: FeedPost[]; index: number; nextPage: number; hasNext: boolean }): Panel {
   ensureStyle();
   const p = mediaPanel(title, 'media-feed');
   p.root.classList.add('tn-m-feedv');
   const srcOf = (x: FeedPost | undefined): MediaSourceInfo => x?.src ?? source;
-  p.body.innerHTML = `<div class="tn-m-feed" data-feed role="feed" aria-label="${esc(title)}"></div><div class="tn-m-fbar"><button type="button" data-fclose aria-label="Close">${icon('xmark', 20)}</button><span class="ellipsis">${esc(title)}</span><button type="button" data-fmute aria-label="Sound"></button></div><div class="tn-m-frail"><button type="button" data-fxsave data-xsize="24" hidden></button><button type="button" data-fsave aria-label="Save"></button></div>`;
+  p.body.innerHTML = `<div class="tn-m-feed" data-feed role="feed" aria-label="${esc(title)}"><div class="tn-m-fsize" aria-hidden="true"></div></div><div class="tn-m-fbar"><button type="button" data-fclose aria-label="Close">${icon('xmark', 20)}</button><span class="ellipsis">${esc(title)}</span><button type="button" data-fmute aria-label="Sound"></button></div><div class="tn-m-frail"><button type="button" data-fxsave data-xsize="24" hidden></button><button type="button" data-fsave aria-label="Save"></button></div>`;
   const feed = p.body.querySelector<HTMLElement>('[data-feed]') as HTMLElement;
+  const sizer = feed.querySelector<HTMLElement>('.tn-m-fsize') as HTMLElement;
   const muteBtn = p.body.querySelector<HTMLButtonElement>('[data-fmute]') as HTMLButtonElement;
   // Bookmark the video on screen (the owner's one extra control in the video view): saves its post to Saved.
   const saveBtnF = p.body.querySelector<HTMLButtonElement>('[data-fsave]') as HTMLButtonElement;
-  const savedKeys = new Set<string>();
   const keyOf = (x: FeedPost | undefined): string => (x ? `${srcOf(x).id}|${x.id}` : '');
   const xBtnF = p.body.querySelector<HTMLButtonElement>('[data-fxsave]') as HTMLButtonElement;
   const drawFeedSave = (): void => {
@@ -3686,18 +4649,38 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       xBtnF.dataset.xsave = noteAccount(xs, cur);
       drawAccount(xBtnF);
     } else delete xBtnF.dataset.xsave;
-    const on = savedKeys.has(keyOf(posts[active]));
+    // Saved state is the app's own copy (savedTiles), kept current by every save: no list fetch per feed.
+    const on = savedTiles.has(keyOf(posts[active]));
+    if (saveBtnF.getAttribute('aria-pressed') === String(on) && saveBtnF.firstElementChild) return;
     saveBtnF.innerHTML = icon(on ? 'bookmark.fill' : 'bookmark', 24);
     saveBtnF.setAttribute('aria-label', on ? 'Remove from Saved' : 'Save');
     saveBtnF.setAttribute('aria-pressed', String(on));
   };
-  void callCore<SavedEntry[]>('media.saved')
-    .then((list) => {
-      for (const x of list) savedKeys.add(`${x.sourceId}|${x.post.id}`);
-      drawFeedSave();
-    })
-    .catch(() => undefined);
+  if (!savedKnown) {
+    void callCore<{ keys: string[]; count: number }>('media.savedKeys')
+      .then((r) => {
+        for (const k of r.keys) savedTiles.add(k);
+        savedKnown = true;
+        savedCount = r.count;
+        drawFeedSave();
+      })
+      .catch(() => undefined);
+  }
+  const onSaved = (): void => drawFeedSave();
+  savedWatchers.add(onSaved);
+  p.onClose(() => savedWatchers.delete(onSaved));
+
+  /** Every loaded video (data), and the few slides actually in the page (active ±FEED_WINDOW), by index. */
   const posts: FeedPost[] = [];
+  const mounted = new Map<number, HTMLElement>();
+  /** Slides holding a <video> (playing, warm or paused nearby). */
+  const withVideo = new Set<number>();
+  /** "sourceId|postId" of every video already in the feed (a site repeating posts never shows one twice). */
+  const seenFeed = new Set<string>();
+  /** Videos of a big page not added yet (FEED_PAGE at a time). */
+  const pending: FeedPost[] = [];
+  /** A video's own first frame (from its post page), shown instead of the list cover when the slide is drawn. */
+  const shots = new Map<number, string>();
   const streams = new Map<number, Promise<MediaStream>>();
   let page = 1;
   let hasNext = true;
@@ -3705,18 +4688,12 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   let emptyRun = 0;
   let active = -1;
   let closed = false;
+  let errAt = -1;
   let muted = localStorage.getItem(FEED_MUTE_KEY) === '1';
   // Where I was in this feed last time (same list = same source + title), for a week; restored as pages load.
-  const placeKey = `tachinovel.v2.feedPlace:${source.id}:${title}`;
+  const placeKey = `${source.id}:${title}`;
   let restoreId: string | null = null;
-  if (!start) {
-    try {
-      const saved = JSON.parse(localStorage.getItem(placeKey) ?? 'null') as { id?: string; at?: number } | null;
-      if (saved?.id && saved.at && Date.now() - saved.at < 7 * 86_400_000) restoreId = saved.id;
-    } catch {
-      // nothing saved
-    }
-  }
+  if (!start) restoreId = feedPlace(placeKey);
   // Videos pick up where I stopped (watch history, every screen), and loop or move on when they end (ERO setting).
   const resumeMap = new Map<string, number>();
   let endMode: 'loop' | 'next' | 'shuffle' = 'next';
@@ -3735,52 +4712,114 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   const drawMute = (): void => {
     muteBtn.innerHTML = icon(muted ? 'speaker.slash.fill' : 'speaker.wave.2.fill', 18);
     muteBtn.setAttribute('aria-label', muted ? 'Sound off' : 'Sound on');
-    for (const v of feed.querySelectorAll('video')) v.muted = muted;
+    for (const el of mounted.values()) {
+      const v = el.querySelector('video');
+      if (v) v.muted = muted;
+    }
   };
   drawMute();
 
-  const slideOf = (i: number): HTMLElement | null => feed.querySelector<HTMLElement>(`[data-slide="${i}"]`);
+  const slideOf = (i: number): HTMLElement | null => mounted.get(i) ?? null;
 
-  const slideHtml = (x: MediaPost, i: number): string => {
+  const slideHtml = (x: FeedPost, i: number): string => {
     const q = qualityLabel(x.height);
-    const meta = [q, x.durationSec !== undefined ? formatDuration(x.durationSec) : '', x.views !== undefined ? `${compact(x.views)} views` : ''].filter(Boolean).join(' · ');
+    const len = lengthOf(x);
+    const meta = [q, len !== undefined ? formatDuration(len) : '', x.views !== undefined ? `${compact(x.views)} views` : ''].filter(Boolean).join(' · ');
     const g = x.groups?.[0];
     // Only close and sound are buttons while a video plays (owner's rule); the creator is plain text.
-    return `<section class="tn-m-slide" data-slide="${i}" aria-label="${esc(x.title)}">${img(x.cover, '', relayOf(srcOf(x)))}<div class="tn-m-sstate"><span class="spin"></span></div><div class="tn-m-scap">${g ? `<span class="tn-m-sgroup">${esc(g.name)}</span>` : ''}<p>${esc(x.title)}</p>${meta ? `<span class="tn-m-smeta">${esc(meta)}</span>` : ''}</div><div class="tn-m-scrub" data-scrub aria-hidden="true"><b class="tn-m-scrubt"></b><div class="tn-m-sprog"><i></i></div></div></section>`;
+    // The poster loads at once (not lazily): the slides around the one on screen are ready before a swipe.
+    return `<section class="tn-m-slide" data-slide="${i}" style="top:${i * 100}%" aria-label="${esc(x.title)}">${img(shots.get(i) ?? x.cover, '', relayOf(srcOf(x))).replace(' loading="lazy"', '')}<div class="tn-m-sstate"><span class="spin"></span></div><div class="tn-m-scap">${g ? `<span class="tn-m-sgroup">${esc(g.name)}</span>` : ''}<p>${esc(x.title)}</p>${meta ? `<span class="tn-m-smeta">${esc(meta)}</span>` : ''}</div><div class="tn-m-scrub" data-scrub aria-hidden="true"><b class="tn-m-scrubt"></b><span class="tn-m-stime">${len !== undefined ? formatDuration(len) : ''}</span><div class="tn-m-sprog"><i></i></div></div></section>`;
+  };
+
+  /** The scroll length: every loaded video (plus the error card after them), though only a few slides exist. */
+  const sizeFeed = (): void => {
+    if (!sizer.isConnected) feed.prepend(sizer);
+    sizer.style.height = `${(posts.length + (errAt >= 0 ? 1 : 0)) * 100}%`;
+  };
+  const mount = (i: number): void => {
+    const x = posts[i];
+    if (!x || mounted.has(i) || closed) return;
+    feed.insertAdjacentHTML('beforeend', slideHtml(x, i));
+    const el = feed.lastElementChild as HTMLElement;
+    mounted.set(i, el);
+    const im = el.querySelector<HTMLImageElement>(':scope > img');
+    if (im) fitTall(im, el);
+    fadeIn(el);
+  };
+  const unmount = (i: number): void => {
+    const el = mounted.get(i);
+    if (!el) return;
+    unload(i);
+    el.remove();
+    mounted.delete(i);
+  };
+  /** Slides c-FEED_WINDOW .. c+FEED_WINDOW are in the page; the rest are not (a swipe touches at most a few). */
+  let centre = -1;
+  const ensureWindow = (c: number): void => {
+    if (c === centre && mounted.size) return;
+    centre = c;
+    for (const j of [...mounted.keys()]) if (Math.abs(j - c) > FEED_WINDOW) unmount(j);
+    for (let j = Math.max(0, c - FEED_WINDOW); j <= Math.min(posts.length - 1, c + FEED_WINDOW); j++) mount(j);
+  };
+  /** Moves to slide i (its neighbours drawn first, so scroll snapping has them to land on). */
+  const goTo = (i: number, smooth = false): void => {
+    if (i < 0 || i >= posts.length) return;
+    ensureWindow(i);
+    feed.scrollTo({ top: i * feed.clientHeight, behavior: smooth ? 'smooth' : 'instant' });
+    if (!smooth) check();
+  };
+
+  const addPosts = (list: FeedPost[]): void => {
+    if (!list.length) return;
+    feed.querySelector(':scope > .tn-m-sempty:not([data-err])')?.remove();
+    posts.push(...list);
+    sizeFeed();
+    if (centre >= 0) {
+      const c = centre;
+      centre = -1;
+      ensureWindow(c);
+    } else ensureWindow(Math.max(0, Math.round(feed.scrollTop / Math.max(1, feed.clientHeight))));
+    if (active < 0) check();
   };
 
   const more = async (): Promise<void> => {
-    if (loading || !hasNext || closed) return;
+    if (loading || closed) return;
+    if (pending.length) {
+      addPosts(pending.splice(0, FEED_PAGE));
+      return;
+    }
+    if (!hasNext) return;
     loading = true;
     try {
       const res = await load(page);
       if (closed) return;
       page++;
       hasNext = res.hasNext;
-      const vids = res.items.filter((x) => x.hasVideo && !posts.some((y) => y.id === x.id));
-      for (const x of res.items as FeedPost[]) noteMeta(srcOf(x).id, [x]);
-      if (vids.length === 0 && hasNext && emptyRun < 5) {
+      const vids: FeedPost[] = [];
+      for (const x of res.items as FeedPost[]) {
+        noteMeta(srcOf(x).id, [x]);
+        if (!x.hasVideo) continue;
+        const k = keyOf(x);
+        if (seenFeed.has(k)) continue;
+        seenFeed.add(k);
+        vids.push(x);
+      }
+      if (vids.length === 0 && hasNext && emptyRun < SCAN_PAGES) {
         emptyRun++;
         loading = false;
         void more();
         return;
       }
       emptyRun = 0;
-      const start = posts.length;
-      posts.push(...vids);
-      feed.insertAdjacentHTML('beforeend', vids.map((x, k) => slideHtml(x, start + k)).join(''));
-      watchRelayed(feed);
-      for (let k = start; k < posts.length; k++) {
-        const el = slideOf(k);
-        if (el) io.observe(el);
-      }
+      pending.push(...vids.slice(FEED_PAGE));
+      addPosts(vids.slice(0, FEED_PAGE));
       if (restoreId) {
-        const at = posts.findIndex((x) => x.id === restoreId);
+        const id = restoreId;
+        const at = posts.findIndex((x) => keyOf(x) === id || (!id.includes('|') && x.id === id));
         if (at >= 0) {
           restoreId = null;
-          const to = at;
-          requestAnimationFrame(() => (feed.scrollTop = to * feed.clientHeight));
-        } else if (page > 6 || !hasNext) restoreId = null;
+          requestAnimationFrame(() => goTo(at));
+        } else if (page > 6 || (!hasNext && !pending.length)) restoreId = null;
         else setTimeout(() => void more(), 0);
       }
       if (posts.length === 0) {
@@ -3788,11 +4827,18 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       }
     } catch (err) {
       if (closed) return;
-      const box = `<div class="tn-m-sempty" data-err>${errBox(err, source.id)}</div>`;
-      if (posts.length === 0) feed.innerHTML = box;
-      else feed.insertAdjacentHTML('beforeend', box);
+      const box = errBox(err, source.id);
+      if (posts.length === 0) feed.innerHTML = `<div class="tn-m-sempty" data-err>${box}</div>`;
+      else {
+        // After the last video: a slide-sized card (swipe on to reach it).
+        errAt = posts.length;
+        feed.insertAdjacentHTML('beforeend', `<div class="tn-m-sempty" data-err style="top:${errAt * 100}%">${box}</div>`);
+        sizeFeed();
+      }
       feed.querySelector('[data-err] [data-retry]')?.addEventListener('click', () => {
         feed.querySelector('[data-err]')?.remove();
+        errAt = -1;
+        if (posts.length) sizeFeed();
         void more();
       });
     } finally {
@@ -3800,7 +4846,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     }
   };
 
-  /** The stream for slide i (resolved once; the next slide's is fetched ahead). */
+  /** The stream for slide i (resolved once; the next slides' are fetched ahead). */
   const streamOf = (i: number): Promise<MediaStream> => {
     let s = streams.get(i);
     const x = posts[i];
@@ -3814,16 +4860,26 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       s = callCore<MediaPostDetail>('media.post', { sourceId: sid, postId: x.id, peek: true }).then((d) => {
         const v = d.videos[x.videoIndex ?? 0];
         if (!v) throw new Error('This post has no video the app can play');
+        if (x.videoIndex === undefined && d.videos.length > 1) expand(i, x, d);
         // The list's cover can be a photo of the set: show this video's own first frame before it plays.
         const shot = v.poster;
-        const el = slideOf(i);
-        const im = el?.querySelector<HTMLImageElement>(':scope > img');
-        if (shot && el && shot !== x.cover && !el.querySelector('video')) {
-          const hidden = im?.classList.contains('is-hidden');
-          im?.remove();
-          el.insertAdjacentHTML('afterbegin', img(shot, '', relayOf(srcOf(x))));
-          if (hidden) el.querySelector(':scope > img')?.classList.add('is-hidden');
-          watchRelayed(el);
+        // Still at i? (a post before it may have been split into several slides meanwhile)
+        const at = posts[i] === x || posts[i]?.id === x.id ? i : posts.indexOf(x);
+        if (shot && shot !== x.cover && at >= 0) {
+          shots.set(at, shot);
+          const el = slideOf(at);
+          const im = el?.querySelector<HTMLImageElement>(':scope > img');
+          if (el && !el.querySelector('video')) {
+            const hidden = im?.classList.contains('is-hidden');
+            im?.remove();
+            el.insertAdjacentHTML('afterbegin', img(shot, '', relayOf(srcOf(x))).replace(' loading="lazy"', ''));
+            const ni = el.querySelector<HTMLImageElement>(':scope > img');
+            if (ni) {
+              if (hidden) ni.classList.add('is-hidden');
+              fitTall(ni, el);
+            }
+            fadeIn(el);
+          }
         }
         return callCore<MediaStream>('media.video', { sourceId: sid, ref: v.ref });
       });
@@ -3833,22 +4889,69 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     return s ?? Promise.reject(new Error('No such video'));
   };
 
+  /**
+   * A post with several videos: one slide per video right after it (like Downloads). Slides past it move down;
+   * only posts at or after the one on screen are split, so nothing under the finger moves.
+   */
+  const expand = (i: number, x: FeedPost, d: MediaPostDetail): void => {
+    if (closed || posts[i] !== x || i < active) return;
+    const { src: _s, videoIndex: _v, local: _l, base: _b, ...whole } = x;
+    const base = x.base ?? whole;
+    const extra: FeedPost[] = d.videos.slice(1).map((v, k) => ({ ...x, base, title: v.title || `${d.title || x.title} · Video ${k + 2}`, cover: v.poster ?? d.cover ?? x.cover, hasVideo: true, videoIndex: k + 1, ...(v.durationSec !== undefined ? { durationSec: v.durationSec } : {}) }));
+    posts[i] = { ...x, videoIndex: 0, base };
+    const n = extra.length;
+    const shift = <V,>(m: Map<number, V>): void => {
+      const moved = [...m].filter(([k]) => k > i);
+      for (const [k] of moved) m.delete(k);
+      for (const [k, v] of moved) m.set(k + n, v);
+    };
+    const shiftSet = (set: Set<number>): void => {
+      const moved = [...set].filter((k) => k > i);
+      for (const k of moved) set.delete(k);
+      for (const k of moved) set.add(k + n);
+    };
+    // Slides after it are taken out and drawn again at their new places (their videos stop; at most a few).
+    for (const j of [...mounted.keys()]) if (j > i) unmount(j);
+    posts.splice(i + 1, 0, ...extra);
+    shift(streams);
+    shift(shots);
+    shift(progress);
+    shiftSet(played);
+    if (errAt > i) {
+      errAt += n;
+      const card = feed.querySelector<HTMLElement>(':scope > [data-err]');
+      if (card) card.style.top = `${errAt * 100}%`;
+    }
+    sizeFeed();
+    const c = centre;
+    centre = -1;
+    ensureWindow(c);
+    if (active >= 0 && active !== i) return;
+    // The next slides changed: warm the new next one.
+    void streamOf(i + 1).catch(() => undefined);
+    void play(i + 1, true);
+  };
+
   /** Watch progress for Continue Watching: a few seconds in, then every 10 s and when leaving. */
   const progress = new Map<number, { from: number; at: number }>();
+  let progressed = false;
   const record = (i: number, v: HTMLVideoElement, force = false): void => {
     const x = posts[i];
     const pr = progress.get(i) ?? { from: v.currentTime, at: 0 };
     progress.set(i, pr);
-    if (!x || !Number.isFinite(v.duration) || v.currentTime - pr.from < 5) return;
+    // Continue Watching follows a post's first video (as the post page does).
+    if (!x || (x.videoIndex ?? 0) > 0 || !Number.isFinite(v.duration) || v.currentTime - pr.from < 5) return;
     const now = Date.now();
     if (!force && now - pr.at < 10_000) return;
     pr.at = now;
-    void callCore('media.progress', { sourceId: srcOf(x).id, postId: x.id, position: v.currentTime, duration: v.duration })
-      .then(() => stateChanged())
-      .catch(() => undefined);
+    progressed = true;
+    // Screens below hear about it once, when the feed closes (not on every tick).
+    void callCore('media.progress', { sourceId: srcOf(x).id, postId: x.id, position: v.currentTime, duration: v.duration }).catch(() => undefined);
   };
 
   const unload = (i: number): void => {
+    withVideo.delete(i);
+    warm.delete(i);
     const el = slideOf(i);
     const v = el?.querySelector('video');
     if (!el || !v) return;
@@ -3871,19 +4974,35 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     }
   };
 
-  const play = async (i: number): Promise<void> => {
+  /** Reels whose video is mounted ahead of time (buffering, paused at the start) and not on screen yet. */
+  const warm = new Set<number>();
+  /** Videos are kept from one behind to two ahead of the one on screen (a fast double swipe lands on a warm one). */
+  const keeps = (i: number): boolean => active >= 0 && i >= active - 1 && i <= active + 2;
+  const play = async (i: number, warmOnly = false): Promise<void> => {
     const el = slideOf(i);
     if (!el || closed) return;
     let v = el.querySelector('video');
     if (v) {
-      void v.play().catch(() => undefined);
+      if (warmOnly) return;
+      warm.delete(i);
+      v.muted = muted;
+      v.loop = endMode === 'loop';
+      void v.play().catch(() => {
+        if (!v) return;
+        muted = true;
+        drawMute();
+        v.muted = true;
+        void v.play().catch(() => undefined);
+      });
       return;
     }
-    showState(el, '<span class="spin"></span>');
+    if (!warmOnly) showState(el, '<span class="spin"></span>');
     try {
       const s = await streamOf(i);
-      if (closed || active !== i || !el.isConnected) return;
+      if (closed || !el.isConnected || (warmOnly ? active === i || !keeps(i) : active !== i)) return;
+      if (el.querySelector('video')) return void (warmOnly ? undefined : play(i));
       if (needsNative(s)) {
+        if (warmOnly) return;
         // Needs request headers: only the native player can send them (one tap, full screen).
         showState(el, `<button type="button" class="btn" style="width:auto;margin:0" data-snative="${i}">${icon('play.fill', 16)} Play</button>`);
         return;
@@ -3894,7 +5013,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       v.muted = muted;
       v.preload = 'auto';
       v.loop = endMode === 'loop';
-      const resume = resumeMap.get(`${srcOf(posts[i]).id}|${posts[i]?.id ?? ''}`);
+      const resume = (posts[i]?.videoIndex ?? 0) > 0 ? undefined : resumeMap.get(`${srcOf(posts[i]).id}|${posts[i]?.id ?? ''}`);
       if (resume) {
         const vv = v;
         vv.addEventListener('loadedmetadata', () => {
@@ -3902,6 +5021,11 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
         }, { once: true });
       }
       v.addEventListener('playing', () => {
+        // A warm-up play (to make iOS buffer it): stop at the first frame, keep the preview over it.
+        if (warm.has(i) && active !== i) {
+          v?.pause();
+          return;
+        }
         showState(el, '');
         el.querySelector('img')?.classList.add('is-hidden');
         // Low-res video: sharpened on a canvas over it (the setting Sharpen Low-Res Videos; it turns itself off
@@ -3912,39 +5036,53 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
           if (sh) sharpeners.set(vv, sh);
         }
       });
-      v.addEventListener('waiting', () => showState(el, '<span class="spin"></span>'));
+      v.addEventListener('waiting', () => {
+        if (active === i) showState(el, '<span class="spin"></span>');
+      });
+      // The total length as soon as the video knows it (lists without a length show it too).
+      const tl = el.querySelector<HTMLElement>('.tn-m-stime');
+      const bar = el.querySelector<HTMLElement>('.tn-m-sprog i');
+      v.addEventListener('loadedmetadata', () => {
+        if (tl && v && Number.isFinite(v.duration) && v.duration > 0 && !tl.textContent?.includes('/')) setText(tl, formatDuration(Math.round(v.duration)));
+      });
       v.addEventListener('timeupdate', () => {
-        const bar = el.querySelector<HTMLElement>('.tn-m-sprog i');
-        if (bar && v && Number.isFinite(v.duration) && v.duration > 0) bar.style.width = `${(v.currentTime / v.duration) * 100}%`;
-        if (v) record(i, v);
+        if (!v) return;
+        if (bar && Number.isFinite(v.duration) && v.duration > 0) bar.style.width = `${(v.currentTime / v.duration) * 100}%`;
+        // Time and length, always readable while the controls show (no need to hold the timeline).
+        if (tl && Number.isFinite(v.duration) && v.duration > 0) setText(tl, `${formatDuration(Math.floor(v.currentTime))} / ${formatDuration(Math.round(v.duration))}`);
+        record(i, v);
       });
       v.addEventListener('ended', () => {
         if (v) record(i, v, true);
         if (endMode === 'shuffle') {
           // A random reel not played yet in this feed (more are loaded when few are left); next if none.
-          const left = posts.map((_, j) => j).filter((j) => j !== i && !played.has(j));
-          if (left.length < 4 && hasNext) void more();
-          const pick = left[Math.floor(Math.random() * left.length)];
-          (slideOf(pick ?? i + 1) ?? slideOf(i + 1))?.scrollIntoView({ behavior: 'instant' });
+          const left: number[] = [];
+          for (let j = 0; j < posts.length; j++) if (j !== i && !played.has(j)) left.push(j);
+          if (left.length < 4 && (hasNext || pending.length)) void more();
+          goTo(left[Math.floor(Math.random() * left.length)] ?? i + 1);
           return;
         }
-        slideOf(i + 1)?.scrollIntoView({ behavior: 'smooth' });
+        goTo(i + 1, true);
       });
       v.addEventListener('error', () => {
-        // The sharpening route failed to load: play it the normal way instead (no sharpening).
-        if (v && v.crossOrigin === 'anonymous') {
-          v.removeAttribute('crossorigin');
-          v.src = pageUrl(s) ?? s.url;
-          void v.play().catch(() => undefined);
+        // A re-tagged stream that still won't open in the page: the full-screen player opens it (one tap).
+        if (s.retag === true && active === i) {
+          showState(el, `<button type="button" class="btn" style="width:auto;margin:0" data-snative="${i}">${icon('play.fill', 16)} Play</button>`);
           return;
         }
         showState(el, `<span>${icon('exclamationmark.triangle', 22)} This video didn't load.</span><button type="button" class="btn alt" style="width:auto;margin:0" data-sretry="${i}">Try Again</button>`);
       });
       fitTall(v, el);
-      const sharp = sharpOn ? sharpUrl(s, posts[i]?.height) : null;
-      if (sharp) v.crossOrigin = 'anonymous';
-      v.src = sharp ?? pageUrl(s) ?? s.url;
+      v.src = pageUrl(s) ?? s.url;
       el.prepend(v);
+      withVideo.add(i);
+      if (warmOnly) {
+        // iOS only buffers a video that has been asked to play: a muted play, paused on its first frame.
+        warm.add(i);
+        v.muted = true;
+        void v.play().catch(() => v?.load());
+        return;
+      }
       await v.play().catch(async (err: unknown) => {
         // Sound needs a tap on some systems: play muted and show the sound button state (a load error is the
         // video's own error event, not a reason to mute).
@@ -3963,29 +5101,81 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     if (i === active || closed) return;
     const prev = active;
     active = i;
+    ensureWindow(i);
     if (prev >= 0) {
       const pe = slideOf(prev);
       pe?.querySelector('video')?.pause();
       // iOS may drop a paused, off-screen video's picture: the preview goes back over it (no black slide on return).
       pe?.querySelector('img')?.classList.remove('is-hidden');
     }
-    for (const el of feed.querySelectorAll<HTMLElement>('[data-slide]')) {
-      const j = Number(el.dataset.slide);
-      if (Math.abs(j - i) > FEED_KEEP) unload(j);
-    }
     played.add(i);
     drawFeedSave();
     void play(i);
-    void streamOf(i + 1).catch(() => undefined); // the next one is ready when the swipe lands
+    // The next two reels' addresses are asked for now. Building the next players (and freeing far ones) waits for
+    // the swipe's frame to finish: the next one starts buffering a moment later, the one after it (and the one
+    // before, for a swipe back) after that.
+    void streamOf(i + 1).catch(() => undefined);
+    void streamOf(i + 2).catch(() => undefined);
+    window.setTimeout(() => {
+      if (closed || active !== i) return;
+      for (const j of [...withVideo]) if (!keeps(j)) unload(j);
+      void play(i + 1, true);
+    }, 120);
+    window.setTimeout(() => {
+      if (closed || active !== i) return;
+      void play(i + 2, true);
+      if (i > 0) void play(i - 1, true);
+    }, 400);
     if (i >= posts.length - 3) void more();
   };
 
-  const io = new IntersectionObserver(
-    (entries) => {
-      for (const e of entries) if (e.isIntersecting && e.intersectionRatio >= 0.6) setActive(Number((e.target as HTMLElement).dataset.slide));
+  // Which slide is on screen, from the scroll offset (no per-slide observers; O(1) per frame).
+  let holdUntil = 0;
+  const check = (): void => {
+    if (closed || performance.now() < holdUntil) return;
+    const h = feed.clientHeight;
+    if (!h || !posts.length) return;
+    const pos = feed.scrollTop / h;
+    const i = Math.max(0, Math.min(posts.length - 1, Math.round(pos)));
+    ensureWindow(i);
+    if (Math.abs(pos - i) <= 0.4) setActive(i);
+  };
+  let raf = 0;
+  feed.addEventListener(
+    'scroll',
+    () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        check();
+      });
     },
-    { root: feed, threshold: [0.6] },
+    { passive: true },
   );
+
+  // Turning the phone resizes every slide while the scroll offset stays in pixels: the feed landed on another
+  // slide (and played another video). While the size changes, the scroll is ignored and the feed is put back
+  // on the slide that was playing, at its new size.
+  let lastSize = `${feed.clientWidth}x${feed.clientHeight}`;
+  const keepSlide = (): void => {
+    const size = `${feed.clientWidth}x${feed.clientHeight}`;
+    if (size === lastSize || closed) return;
+    lastSize = size;
+    holdUntil = performance.now() + 700;
+    const pin = (): void => {
+      if (active >= 0) feed.scrollTop = active * feed.clientHeight;
+    };
+    pin();
+    requestAnimationFrame(() => {
+      pin();
+      requestAnimationFrame(pin);
+    });
+    window.setTimeout(pin, 350);
+    window.setTimeout(pin, 700);
+  };
+  const sizeWatch = new ResizeObserver(keepSlide);
+  sizeWatch.observe(feed);
+  p.onClose(() => sizeWatch.disconnect());
 
   p.body.addEventListener('click', (ev) => {
     const t = ev.target as Element;
@@ -3994,23 +5184,25 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       const x = posts[active];
       if (!x) return;
       const k = keyOf(x);
-      const on = !savedKeys.has(k);
-      if (on) savedKeys.add(k);
-      else savedKeys.delete(k);
+      const on = !savedTiles.has(k);
+      if (on) savedTiles.add(k);
+      else savedTiles.delete(k);
       drawFeedSave();
       haptic();
       // The post as a list shows it (the feed's own fields stripped; a per-video slide saves its whole post).
-      const { src: _src, videoIndex: vi, ...rest } = x;
-      const post = vi === undefined ? rest : { ...rest, title: rest.title.replace(/ · Video \d+$/, '') };
-      void callCore('media.save', { sourceId: srcOf(x).id, post, on })
-        .then(() => {
+      const { src: _src, videoIndex: vi, local: _local, base, ...rest } = x;
+      const post = base ?? (vi === undefined ? rest : { ...rest, title: rest.title.replace(/ · Video \d+$/, '') });
+      void callCore<SaveResult>('media.save', { sourceId: srcOf(x).id, post, on })
+        .then((r) => {
+          noteSaveCount(r);
           toast(on ? 'Saved' : 'Removed from Saved');
-          for (const w of savedWatchers) w();
+          savedChanged({ key: k, on });
         })
         .catch((err: unknown) => {
-          if (on) savedKeys.delete(k);
-          else savedKeys.add(k);
+          if (on) savedTiles.delete(k);
+          else savedTiles.add(k);
           drawFeedSave();
+          drawTileSaves(k);
           toast(errText(err), true);
         });
       return;
@@ -4025,7 +5217,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     if (retry) {
       const i = Number(retry.dataset.sretry);
       streams.delete(i);
-      slideOf(i)?.querySelector('video')?.remove();
+      unload(i);
       void play(i);
       return;
     }
@@ -4084,8 +5276,8 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     scrub.t = f * v.duration;
     const fill = slide.querySelector<HTMLElement>('.tn-m-sprog i');
     if (fill) fill.style.width = `${f * 100}%`;
-    const label = slide.querySelector('.tn-m-scrubt');
-    if (label) label.textContent = `${formatDuration(scrub.t)} / ${formatDuration(v.duration)}`;
+    const label = slide.querySelector<HTMLElement>('.tn-m-scrubt');
+    if (label) setText(label, `${formatDuration(scrub.t)} / ${formatDuration(v.duration)}`);
     framePreview(strip, v).show(scrub.t, x);
   };
   const endScrub = (commit: boolean): void => {
@@ -4094,7 +5286,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     scrub = null;
     slide.classList.remove('is-scrubbing');
     framePreview(strip, v).hide();
-    if (commit) v.currentTime = Math.min(t, Math.max(0, v.duration - 0.25));
+    if (commit) seekTo(v, Math.min(t, Math.max(0, v.duration - 0.25)));
     if (wasPlaying) void v.play().catch(() => undefined);
   };
   feed.addEventListener('pointerdown', (ev) => {
@@ -4122,31 +5314,78 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   document.addEventListener('visibilitychange', onHide);
   p.onClose(() => {
     closed = true;
-    io.disconnect();
+    cancelAnimationFrame(raf);
     document.removeEventListener('visibilitychange', onHide);
     const here = posts[active];
-    if (here) {
-      try {
-        localStorage.setItem(placeKey, JSON.stringify({ id: here.id, at: Date.now() }));
-      } catch {
-        // storage full: no place memory
-      }
-    }
-    for (const el of feed.querySelectorAll<HTMLElement>('[data-slide]')) unload(Number(el.dataset.slide));
+    if (here) rememberFeedPlace(placeKey, keyOf(here));
+    for (const j of [...mounted.keys()]) unload(j);
+    streams.clear();
+    if (progressed) flushProgress();
   });
   if (start && start.posts.length) {
     // Opened from a tapped video: the list's videos so far, scrolled to that one; then the list's next pages.
-    posts.push(...start.posts);
+    for (const x of start.posts) seenFeed.add(keyOf(x));
     page = start.nextPage;
     hasNext = start.hasNext;
-    feed.innerHTML = posts.map((x, i) => slideHtml(x, i)).join('');
-    watchRelayed(feed);
-    requestAnimationFrame(() => {
-      feed.scrollTop = Math.min(start.index, posts.length - 1) * feed.clientHeight;
-      for (const el of feed.querySelectorAll<HTMLElement>('[data-slide]')) io.observe(el);
-    });
+    const at = Math.min(Math.max(0, start.index), start.posts.length - 1);
+    posts.push(...start.posts.slice(0, Math.max(FEED_PAGE, at + FEED_WINDOW + 1)));
+    pending.push(...start.posts.slice(posts.length));
+    sizeFeed();
+    ensureWindow(at);
+    requestAnimationFrame(() => goTo(at));
   } else void more();
   return p;
+}
+
+/** Where each feed was left (one key, the 50 most recent feeds; a week), for "continue where I was". */
+const FEED_PLACES_KEY = 'tachinovel.v2.feedPlaces';
+function feedPlaces(): Record<string, { id: string; at: number }> {
+  try {
+    const v = JSON.parse(localStorage.getItem(FEED_PLACES_KEY) ?? '{}') as unknown;
+    return v && typeof v === 'object' ? (v as Record<string, { id: string; at: number }>) : {};
+  } catch {
+    return {};
+  }
+}
+function feedPlace(key: string): string | null {
+  const hit = feedPlaces()[key];
+  if (hit?.id && hit.at && Date.now() - hit.at < 7 * 86_400_000) return hit.id;
+  // An older build kept one key per feed: read it once, then it goes.
+  const oldKey = `tachinovel.v2.feedPlace:${key}`;
+  try {
+    const old = JSON.parse(localStorage.getItem(oldKey) ?? 'null') as { id?: string; at?: number } | null;
+    localStorage.removeItem(oldKey);
+    if (old?.id && old.at && Date.now() - old.at < 7 * 86_400_000) return old.id;
+  } catch {
+    // nothing saved
+  }
+  return null;
+}
+function rememberFeedPlace(key: string, id: string): void {
+  try {
+    const all = feedPlaces();
+    all[key] = { id, at: Date.now() };
+    const keep = Object.entries(all)
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, 50);
+    localStorage.setItem(FEED_PLACES_KEY, JSON.stringify(Object.fromEntries(keep)));
+  } catch {
+    // storage full: no place memory
+  }
+}
+
+/** Text of an element that only ever holds text: the text node changes in place (no child-list change per tick). */
+function setText(el: HTMLElement, txt: string): void {
+  const n = el.firstChild;
+  if (n && n.nodeType === Node.TEXT_NODE && !n.nextSibling) {
+    if (n.nodeValue !== txt) n.nodeValue = txt;
+  } else if (el.textContent !== txt) el.textContent = txt;
+}
+
+/** A jump in a video: to the nearest keyframe where the engine can (an instant picture), else exact. */
+function seekTo(v: HTMLVideoElement, t: number): void {
+  if (typeof v.fastSeek === 'function') v.fastSeek(t);
+  else v.currentTime = t;
 }
 
 /** 1234 → 1.2K, 3400000 → 3.4M. */
@@ -4181,52 +5420,46 @@ function rememberSearch(q: string): void {
   }
 }
 
-/** Sorts a loaded row by what the app knows (unknown values last); relevance/views/rating keep the site's order. */
-function sortLoaded(items: MediaPost[], sort: MediaFilters['sort']): MediaPost[] {
-  const by = (v: (p: MediaPost) => number | undefined, desc: boolean): MediaPost[] =>
-    [...items].sort((a, b) => {
-      const x = v(a);
-      const y = v(b);
-      if (x === undefined || y === undefined) return x === undefined ? (y === undefined ? 0 : 1) : -1;
-      return desc ? y - x : x - y;
-    });
-  if (sort === 'longest') return by((p) => p.durationSec, true);
-  if (sort === 'shortest') return by((p) => p.durationSec, false);
-  if (sort === 'quality') return by((p) => p.height, true);
-  if (sort === 'newest') return by((p) => (p.date ? Date.parse(p.date) || undefined : undefined), true);
-  return items;
-}
-
 /** What the filter sheet offers across every source: anything at least one source can do. */
 function allSections(list: MediaSourceInfo[]): FilterSections {
   const per = list.map((s) => sectionsFor(s.filters, seenOf(s.id), true));
-  // Search All sorts each row itself (lengths, qualities and dates it has), so every sort is offered there.
+  // The core sorts any row it can't have the site sort (media.list), so every sort is offered there.
   const sorts = MEDIA_SORT_ORDER.filter((k) => k !== 'views' && k !== 'rating' ? true : per.some((x) => x.sorts.includes(k)));
   return { sorts, length: per.some((x) => x.length), quality: per.some((x) => x.quality), within: per.some((x) => x.within), type: true };
 }
 const MEDIA_SORT_ORDER = ['relevance', 'newest', 'views', 'rating', 'longest', 'shortest', 'quality'] as const;
 
-/**
- * A length or quality filter on a source that can't apply it and whose post lacks the fact: hidden here, so a
- * "40+ min" search never shows posts of unknown length from sources that don't know.
- */
-function strictPass(p: MediaPost, f: MediaFilters, s: FilterSections, support: MediaSourceInfo['filters']): boolean {
-  if ((f.minMinutes !== undefined || f.maxMinutes !== undefined) && support?.duration !== true && p.durationSec === undefined && s.length) return false;
-  if (f.minHeight !== undefined && support?.quality !== true && p.height === undefined && s.quality) return false;
-  return true;
+/** Genres + categories for search (fetched once per app run; media.genres caches on the core side too). */
+let genreIndex: { from: Promise<GenrePayload>; list: Promise<GenreIndex> } | null = null;
+/** Genres (categories first) with their names normalised once, for matching on every search. */
+interface GenreIndex {
+  list: GenreEntry[];
+  names: string[][];
+}
+function genresForSearch(): Promise<GenreIndex> {
+  const from = genrePayload();
+  if (genreIndex?.from !== from) {
+    genreIndex = {
+      from,
+      list: from
+        .then(async (r) => {
+          const list = [...(r.categories ?? []), ...r.genres];
+          // Normalised in slices so a 15,000-genre list never blocks a frame for long.
+          const names: string[][] = [];
+          for (let i = 0; i < list.length; i += 1500) {
+            for (const g of list.slice(i, i + 1500)) names.push([g.name, ...(g.aka ?? [])].map(norm));
+            if (i + 1500 < list.length) await new Promise<void>((res) => setTimeout(res, 0));
+          }
+          return { list, names };
+        })
+        .catch(() => ({ list: [], names: [] })),
+    };
+  }
+  return genreIndex.list;
 }
 
-/** Genres + categories for search (fetched once per app run; media.genres caches on the core side too). */
-let genreIndex: Promise<GenreEntry[]> | null = null;
-function genresForSearch(): Promise<GenreEntry[]> {
-  genreIndex ??= callCore<{ genres: GenreEntry[]; categories?: GenreEntry[] }>('media.genres')
-    .then((r) => [...(r.categories ?? []), ...r.genres])
-    .catch(() => {
-      genreIndex = null;
-      return [];
-    });
-  return genreIndex;
-}
+// Videos left waiting to be enhanced when the app last closed start again (only where the phone has an enhancer).
+if (Capacitor.isNativePlatform()) startEnhanceQueue();
 
 /** Whether the native player can upscale here (iOS 26+), asked once; false on the PC and older builds. */
 let capsAsk: Promise<{ upscale: boolean }> | null = null;
@@ -4290,8 +5523,10 @@ export function openGallerySearch(initial = ''): Panel {
       el.textContent = `No results on ${none.join(', ')}.`;
     };
     void context(mine, srcs);
-    // People first: names that match across sources (each card opens that source's gallery for them).
     const cards = new Map<string, { source: MediaSourceInfo; g: GroupCard }>();
+    // People: names that match across sources (each card opens that source's gallery for them). Asked after the
+    // post rows (queued below first), so the rows land after one round trip.
+    const askPeople = (): void => {
     for (const s of people) {
       void run(() => callCore<MediaPage<GroupCard>>('media.groups', { sourceId: s.id, kind: 'person', page: 1, query }))
         .then((res) => {
@@ -4311,6 +5546,7 @@ export function openGallerySearch(initial = ''): Panel {
         })
         .catch(() => undefined); // people are extras: the post rows show the source's error
     }
+    };
     results.onclick = (ev) => {
       const t = ev.target as Element;
       const gk = t.closest<HTMLElement>('[data-gkey]');
@@ -4348,24 +5584,43 @@ export function openGallerySearch(initial = ''): Panel {
       const posts = new Map<string, MediaPost>();
       const mineSec = sectionsFor(s.filters, seenOf(s.id), true);
       const rowFilters = (): MediaFilters => ({ ...fitTo(f, { ...mineSec, type: true }), ...(f.minMinutes !== undefined ? { minMinutes: f.minMinutes } : {}), ...(f.maxMinutes !== undefined ? { maxMinutes: f.maxMinutes } : {}), ...(f.minHeight !== undefined ? { minHeight: f.minHeight } : {}) });
+      const rowLane = `search-all:${s.id}`;
+      const plainRow: FeedLoader = (page) => callCore<MediaPage<MediaPost>>('media.search', { sourceId: s.id, query, page, filters: rowFilters() });
+      // A filter or sort: the core's deep list (one order across many pages; no sorting or filtering of a page here).
+      const deepRow = (): Deep | null =>
+        !deepMissing && wantsDeep('all', rowFilters()) ? deepList({ list: 'search', sourceId: s.id, query, filters: rowFilters(), lane: rowLane }, plainRow, () => gen === mine && section.isConnected) : null;
+      let rowDeep: Deep | null = null;
       wireGrid(
         section,
-        { source: s, posts, feed: () => ({ title: `“${query}” · ${s.name}`, load: (page) => callCore<MediaPage<MediaPost>>('media.search', { sourceId: s.id, query, page, filters: rowFilters() }), nextPage: 2, hasNext: true }) },
+        { source: s, posts, feed: () => ({ title: `“${query}” · ${s.name}`, load: rowDeep?.load ?? plainRow, nextPage: 2, hasNext: true, chip: rowFilters().type ?? 'all' }) },
         new Map(),
       );
       section.querySelector('[data-all]')?.addEventListener('click', () => {
         if (tapOk()) openSource(s, { query });
       });
       const load = (): void => {
-        void run(() => callCore<MediaPage<MediaPost>>('media.search', { sourceId: s.id, query, page: 1, filters: rowFilters() }))
+        const deep = deepRow();
+        rowDeep = deep;
+        if (deep?.opts.progress) {
+          // The row's skeleton shows how far the gathering got.
+          deep.opts.progress.set = (t) => {
+            if (gen !== mine || !t || shelf.querySelector('.tn-m-tile[data-post]')) return;
+            let note = section.querySelector<HTMLElement>('[data-rowprog]');
+            if (!note) {
+              shelf.insertAdjacentHTML('afterend', '<p class="note" data-rowprog style="padding-left:0"></p>');
+              note = section.querySelector<HTMLElement>('[data-rowprog]');
+            }
+            if (note) note.textContent = t;
+          };
+        }
+        void run(() => (deep ? deep.load(1) : plainRow(1)))
           .then((res) => {
+            section.querySelector('[data-rowprog]')?.remove();
             if (gen !== mine) return;
             noteMeta(s.id, res.items);
-            const passed = res.items.filter((x) => strictPass(x, f, sec, s.filters));
-            const items = sortLoaded(
-              listOrder === 'popular' && !f.sort ? passed : rankByMatch(passed, query, (x) => `${x.title} ${(x.groups ?? []).map((g) => g.name).join(' ')}`),
-              f.sort,
-            );
+            // A filter or sort: the core's list comes filtered and in one order (nothing re-sorted here). No filter:
+            // the site's results, best matches first unless the most popular come first.
+            const items = deep || listOrder === 'popular' ? res.items : rankByMatch(res.items, query, (x) => `${x.title} ${(x.groups ?? []).map((g) => g.name).join(' ')}`);
             if (!items.length) {
               section.remove();
               noteNone(s.name);
@@ -4382,6 +5637,7 @@ export function openGallerySearch(initial = ''): Panel {
       };
       load();
     });
+    askPeople();
   };
 
   /**
@@ -4394,14 +5650,16 @@ export function openGallerySearch(initial = ''): Panel {
   let ctxSeen: { source: MediaSourceInfo; post: MediaPost }[] = [];
   const context = async (mine: number, srcs: MediaSourceInfo[]): Promise<void> => {
     const byId = new Map(srcs.map((s) => [s.id, s]));
-    const [genres, follows, hist] = await Promise.all([
+    // The rows paint first; this runs once the main thread is free.
+    await new Promise<void>((res) => setTimeout(res, 0));
+    const [gidx, follows, hist] = await Promise.all([
       genresForSearch(),
       callCore<FollowEntry[]>('media.follows').catch(() => [] as FollowEntry[]),
       callCore<HistoryEntry[]>('media.history').catch(() => [] as HistoryEntry[]),
     ]);
     const box = results.querySelector<HTMLElement>('[data-ctx]');
     if (gen !== mine || !box) return;
-    const gHits = bestMatches(genres, query, (g) => [g.name, ...(g.aka ?? [])], 2, 8);
+    const gHits = bestMatchesNorm(gidx.list, gidx.names, query, 2, 8);
     ctxGenres.clear();
     for (const g of gHits) ctxGenres.set(g.key, g);
     ctxFollows = bestMatches(
@@ -4426,7 +5684,7 @@ export function openGallerySearch(initial = ''): Panel {
         .map((g) => `<button type="button" class="tn-m-chip" data-gkey="${esc(g.key)}">${esc(g.name)}<span class="tn-m-chipn">${g.members ? plural(g.members.length, 'genre') : plural(g.sources.length, 'source')}</span></button>`)
         .join('')}</div>`;
     } else {
-      const guess = didYouMean(query, [...genres.map((g) => g.name), ...follows.map((x) => x.group.name)]);
+      const guess = didYouMean(query, [...gidx.list.map((g) => g.name), ...follows.map((x) => x.group.name)], gidx.names.map((n) => n[0] ?? ''));
       if (guess) html += `<p class="note" style="padding-left:0;margin-top:12px">Did you mean <button type="button" class="link" data-suggest="${esc(guess)}">${esc(guess)}</button>?</p>`;
     }
     if (ctxFollows.length) {

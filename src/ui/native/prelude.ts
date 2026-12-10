@@ -44,20 +44,37 @@ interface TachiNativePlugin {
   }): Promise<{ dir: string; files: { name: string; path: string; bytes: number }[]; skipped?: { name: string; code: string; message: string }[] }>;
   /** Stops a running download (its downloadFiles call rejects CANCELLED) and deletes its folder. */
   cancelDownload(opts: { id: string }): Promise<void>;
-  /** Deletes a saved download's folder (a running download for that id is cancelled first). */
+  /** Deletes a saved download's folder (a running download or enhance for that id is cancelled first). */
   deleteDownload(opts: { id: string }): Promise<void>;
+  /**
+   * ERO › Downloads: makes a saved video sharper and bigger (AI super-resolution to target: 4K = short side 2160,
+   * 1440p = 1440) and smoother (in-between frames to fps, 60 or 120, when it is slower) in one pass, then replaces the
+   * file (same name) once the new one plays (GalleryEnhance.swift, iOS 26 VideoToolbox). One at a time. method "none":
+   * already there, untouched. Rejects BUSY, CANCELLED, HOT / LOW_POWER / BACKGROUND (paused: try again later),
+   * UNSUPPORTED, NOT_FOUND, SAVE_FAILED, FAILED; the original is kept on every failure. Off the phone: unimplemented.
+   */
+  enhanceVideo(opts: { id: string; name: string; target: '4k' | '1440p'; fps?: 60 | 120 }): Promise<{ bytes: number; width: number; height: number; fps: number; method: string }>;
+  /** Stops a running enhanceVideo for download id (it rejects CANCELLED; the original stays). */
+  cancelEnhance(opts: { id: string }): Promise<void>;
+  /** A saved video's encoded size, length (s) and frame rate. */
+  videoInfo(opts: { id: string; name: string }): Promise<{ width: number; height: number; duration: number; fps: number }>;
   /** Total size of every saved download, in bytes. */
   downloadsUsage(): Promise<{ bytes: number }>;
   /** Absolute path of the GalleryDownloads folder (created when missing). */
   downloadsDir(): Promise<{ dir: string }>;
-  /** What the native player can do on this phone (GalleryVideo.swift / SuperRes.swift). */
-  videoCaps(): Promise<{ upscale: boolean }>;
+  /**
+   * What the native player can do on this phone (GalleryVideo.swift / SuperRes.swift). enhance: an AI scaler for
+   * enhanceVideo runs here; maxFps: the screen's top refresh rate (120 on ProMotion). Older builds: upscale only.
+   */
+  videoCaps(): Promise<{ upscale: boolean; enhance?: boolean; maxFps?: number }>;
   /** The app icon's quick action ("Voice Speed Test", DeveloperOptions.swift), kept natively until listened to. */
   addListener(event: 'launchAction', fn: (e: { action?: string }) => void): Promise<PluginListenerHandle>;
   /** Browse › Galleries: the native player's position every few seconds while it plays (GalleryVideo.swift). */
   addListener(event: 'galleryVideoProgress', fn: (e: { position: number; duration: number }) => void): Promise<PluginListenerHandle>;
   /** Browse › Galleries: a running downloadFiles call (fraction 0-1 over all its files), at most ~4 times a second. */
   addListener(event: 'galleryDownloadProgress', fn: (e: { id: string; done: number; total: number; fraction: number }) => void): Promise<PluginListenerHandle>;
+  /** ERO › Downloads: a running enhanceVideo call (fraction 0-1 of the video), at most ~4 times a second. */
+  addListener(event: 'galleryEnhanceProgress', fn: (e: { id: string; name: string; fraction: number }) => void): Promise<PluginListenerHandle>;
 }
 
 export const TachiNative = registerPlugin<TachiNativePlugin>('TachiNative');
