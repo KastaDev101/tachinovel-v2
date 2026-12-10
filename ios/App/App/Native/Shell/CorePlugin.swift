@@ -181,7 +181,9 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Browse › Galleries: saves photos/videos inside the app only (GalleryDownloader.swift), one after another, into
     /// Library/Application Support/GalleryDownloads/<id>/. Files already saved whole there are kept and skipped, so
-    /// calling it again resumes. Emits "galleryDownloadProgress" { id, done, total, fraction } at most ~4 times a
+    /// calling it again resumes. Several ids may run at once (the page's queue picks how many). `cellular: false`:
+    /// Wi-Fi only; `parallel`: HLS pieces fetched at once (1-4). Emits "galleryDownloadProgress"
+    /// { id, done, total, fraction, bytes (received by this call so far) } at most ~4 times a
     /// second; resolves { dir, files: [{ name, path, bytes, convert?, problem? }], skipped: [{ name, code, message }] }.
     /// `hls: true`: an .m3u8 stream saved as one MP4 (GalleryHLS.swift, else GalleryHLSFallback.swift); a protected,
     /// live or unreadable stream is skipped (listed in `skipped`) and the other files still download. Any other
@@ -195,6 +197,8 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("No files to download", "INVALID_ARGS")
             return
         }
+        let cellular = call.getBool("cellular", true)
+        let parallel = min(4, max(1, call.getInt("parallel") ?? 4))
         var specs: [GalleryDownloadSpec] = []
         var names = Set<String>()
         for item in list {
@@ -213,11 +217,12 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
             }
             let hls = entry["hls"] as? Bool ?? false
             let retag = !hls && (entry["retag"] as? Bool ?? false)
-            specs.append(GalleryDownloadSpec(url: url, headers: GalleryVideo.safeHeaders(headers), name: name, retag: retag, hls: hls))
+            specs.append(GalleryDownloadSpec(url: url, headers: GalleryVideo.safeHeaders(headers), name: name, retag: retag, hls: hls,
+                                             cellular: cellular, parallel: parallel))
         }
         let events = PluginEvents(self)
-        GalleryDownloader.shared.start(id: id, specs: specs, progress: { done, total, fraction in
-            events.send("galleryDownloadProgress", ["id": id, "done": done, "total": total, "fraction": fraction])
+        GalleryDownloader.shared.start(id: id, specs: specs, progress: { done, total, fraction, bytes in
+            events.send("galleryDownloadProgress", ["id": id, "done": done, "total": total, "fraction": fraction, "bytes": Double(bytes)])
         }, completion: { result in
             switch result {
             case .success(let saved):

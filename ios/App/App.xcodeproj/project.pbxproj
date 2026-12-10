@@ -86,6 +86,8 @@
 		F5E6C5F73641A217454AD86E /* GalleryNormalize.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC62285B70043B0E6778D3A8 /* GalleryNormalize.swift */; };
 		B7C07A8244C794D0E6119610 /* GalleryPower.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7523378F4E6F99007BF7087D /* GalleryPower.swift */; };
 		B62F4FB78A618B85729D1A80 /* GalleryTSCodecs.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1173E0E6E86B7F7E7D3FAD /* GalleryTSCodecs.swift */; };
+		721ED4047CFCD14B4D9A8309 /* PCVoiceSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65C1E5A580BA592C710589F9 /* PCVoiceSync.swift */; };
+		1882FFD6CF12D591FE6D85A3 /* WasmProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 898A0F7DFD7062BADD179029 /* WasmProbe.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -179,6 +181,8 @@
 		BC62285B70043B0E6778D3A8 /* GalleryNormalize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryNormalize.swift"; sourceTree = "<group>"; };
 		7523378F4E6F99007BF7087D /* GalleryPower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryPower.swift"; sourceTree = "<group>"; };
 		BB1173E0E6E86B7F7E7D3FAD /* GalleryTSCodecs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryTSCodecs.swift"; sourceTree = "<group>"; };
+		65C1E5A580BA592C710589F9 /* PCVoiceSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Narration/PCVoiceSync.swift"; sourceTree = "<group>"; };
+		898A0F7DFD7062BADD179029 /* WasmProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Manga/WasmProbe.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -309,6 +313,8 @@
 				BC62285B70043B0E6778D3A8 /* GalleryNormalize.swift */,
 				7523378F4E6F99007BF7087D /* GalleryPower.swift */,
 				BB1173E0E6E86B7F7E7D3FAD /* GalleryTSCodecs.swift */,
+				65C1E5A580BA592C710589F9 /* PCVoiceSync.swift */,
+				898A0F7DFD7062BADD179029 /* WasmProbe.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -505,6 +511,8 @@
 				F5E6C5F73641A217454AD86E /* GalleryNormalize.swift in Sources */,
 				B7C07A8244C794D0E6119610 /* GalleryPower.swift in Sources */,
 				B62F4FB78A618B85729D1A80 /* GalleryTSCodecs.swift in Sources */,
+				721ED4047CFCD14B4D9A8309 /* PCVoiceSync.swift in Sources */,
+				1882FFD6CF12D591FE6D85A3 /* WasmProbe.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

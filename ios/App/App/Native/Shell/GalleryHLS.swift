@@ -3,8 +3,10 @@
 //  the post's private downloads folder, so it plays in the web view's <video> and the native player like any saved
 //  MP4. GalleryDownloader runs it for a files[] entry with `hls: true` (CorePlugin.downloadFiles).
 //    multivariant playlist → the highest-BANDWIDTH variant → its media playlist (VOD only) →
-//      MPEG-TS pieces: fetched one after another and remuxed on the fly (GalleryTSDemux.swift → GalleryMP4Mux.swift);
+//      MPEG-TS pieces: remuxed on the fly (GalleryTSDemux.swift → GalleryMP4Mux.swift);
 //      fMP4 pieces (EXT-X-MAP): the init section + every piece appended into one fragmented MP4.
+//    Pieces are fetched up to 4 at once (spec.parallel) and written strictly in order (at most 4 held in memory),
+//    each with its own 3 tries.
 //    The result must load as playable in AVFoundation before it is kept.
 //  Refused (the file is skipped, the rest of the post still downloads): encrypted streams (any EXT-X-KEY or
 //  EXT-X-SESSION-KEY method other than NONE: DRM is never bypassed), live streams, separate audio renditions, codecs
@@ -181,7 +183,8 @@ enum HLSPlaylist {
 /// One HLS file of a downloadFiles call. Created, driven and called back on the downloader's queue (the URLSession's
 /// delegate queue runs there too).
 final class GalleryHLSTask: @unchecked Sendable {
-    typealias Progress = (Double) -> Void
+    /// Fraction of the pieces written, and the bytes received so far.
+    typealias Progress = (Double, Int64) -> Void
     typealias Completion = (Result<GalleryDownloadedFile, GalleryDownloadFailure>) -> Void
 
     /// Failures that skip this file instead of failing the whole download.
@@ -211,6 +214,12 @@ final class GalleryHLSTask: @unchecked Sendable {
     private var remux: TSRemux?
     private var joined: FileHandle?
     private var joinedBytes: Int64 = 0
+    /// Pieces: requests in flight and answers waiting for their turn (by index), the next index to ask for, and tries.
+    private var pieceTasks: [Int: URLSessionDataTask] = [:]
+    private var pieces: [Int: Data] = [:]
+    private var nextPiece = 0
+    private var pieceTries: [Int: Int] = [:]
+    private var receivedBytes: Int64 = 0
 
     init(spec: GalleryDownloadSpec, dir: URL, session: URLSession, queue: DispatchQueue) {
         self.spec = spec
@@ -238,13 +247,18 @@ final class GalleryHLSTask: @unchecked Sendable {
     // MARK: Requests
 
     private func send(_ resource: HLSResource) {
-        var req = URLRequest(url: resource.url, timeoutInterval: 60)
-        for (key, value) in spec.headers { req.setValue(value, forHTTPHeaderField: key) }
-        if let r = resource.range { req.setValue(r.header, forHTTPHeaderField: "Range") }
-        request = req
+        request = makeRequest(resource)
         range = resource.range
         attempt = 0
         resend()
+    }
+
+    private func makeRequest(_ resource: HLSResource) -> URLRequest {
+        var req = URLRequest(url: resource.url, timeoutInterval: 60)
+        for (key, value) in spec.headers { req.setValue(value, forHTTPHeaderField: key) }
+        if let r = resource.range { req.setValue(r.header, forHTTPHeaderField: "Range") }
+        req.allowsCellularAccess = spec.cellular
+        return req
     }
 
     private func resend() {
@@ -281,7 +295,9 @@ final class GalleryHLSTask: @unchecked Sendable {
         }
         let status = http.statusCode
         if status >= 500 || status == 429 {
-            return retryOrFail(GalleryDownloadFailure(message: "\(name): the server answered HTTP \(status)", code: "HTTP_\(status)"))
+            let later = GalleryDownloader.retryAfter(http)
+            let failure = GalleryDownloadFailure(message: "\(name): the server answered HTTP \(status)\(later)", code: "HTTP_\(status)")
+            return retryOrFail(failure)
         }
         guard (200 ... 299).contains(status) else {
             return finish(.failure(GalleryDownloadFailure(message: "\(name): the server answered HTTP \(status)", code: "HTTP_\(status)")))
@@ -324,9 +340,9 @@ final class GalleryHLSTask: @unchecked Sendable {
         case .map:
             try append(body)
             stage = .segment
-            send(playlist.segments[0])
+            fillPieces()
         case .segment:
-            try segment(body)
+            break // pieces arrive through pieceReceived
         case .verify:
             break
         }
@@ -367,6 +383,8 @@ final class GalleryHLSTask: @unchecked Sendable {
         if bandwidth > 0, Double(bandwidth) / 8 * media.duration > Double(Self.maxBytes) { throw Self.tooLarge() }
         playlist = media
         index = 0
+        nextPiece = 0
+        pieceTries.removeAll()
         if let map = media.map {
             let fm = FileManager.default
             if fm.fileExists(atPath: part.path) { try? fm.removeItem(at: part) }
@@ -379,7 +397,7 @@ final class GalleryHLSTask: @unchecked Sendable {
         } else {
             remux = try TSRemux(output: part, limit: Self.maxBytes)
             stage = .segment
-            send(media.segments[0])
+            fillPieces()
         }
     }
 
@@ -400,11 +418,90 @@ final class GalleryHLSTask: @unchecked Sendable {
             try remux.feed(body)
         }
         index += 1
-        progress?(min(0.99, Double(index) / Double(playlist.segments.count)))
-        if index < playlist.segments.count {
-            send(playlist.segments[index])
-        } else {
-            try complete()
+        progress?(min(0.99, Double(index) / Double(playlist.segments.count)), receivedBytes)
+    }
+
+    // MARK: Pieces, several at once
+
+    /// Asks for more pieces while fewer than `spec.parallel` are in flight or waiting for their turn.
+    private func fillPieces() {
+        let window = max(1, min(4, spec.parallel))
+        while !finished, nextPiece < playlist.segments.count, pieceTasks.count + pieces.count < window {
+            fetchPiece(nextPiece)
+            nextPiece += 1
+        }
+    }
+
+    private func fetchPiece(_ i: Int) {
+        guard !finished else { return }
+        let resource = playlist.segments[i]
+        let gen = generation
+        let task = session.dataTask(with: makeRequest(resource)) { [weak self] data, response, error in
+            self?.pieceReceived(gen, i, resource.range, data, response, error)
+        }
+        pieceTasks[i] = task
+        task.resume()
+    }
+
+    /// Network errors, 5xx and 429 are tried 3 times per piece (1 s, 2 s apart).
+    private func retryPiece(_ i: Int, _ failure: GalleryDownloadFailure) {
+        let tries = (pieceTries[i] ?? 0) + 1
+        pieceTries[i] = tries
+        guard tries < 3 else { return finish(.failure(failure)) }
+        let gen = generation
+        queue.asyncAfter(deadline: .now() + Double(tries)) { [weak self] in
+            guard let self, !self.finished, gen == self.generation else { return }
+            self.fetchPiece(i)
+        }
+    }
+
+    private func pieceReceived(_ gen: Int, _ i: Int, _ range: HLSByteRange?, _ data: Data?, _ response: URLResponse?, _ error: (any Error)?) {
+        guard !finished, gen == generation else { return }
+        pieceTasks.removeValue(forKey: i)
+        let name = spec.name
+        if let error {
+            return retryPiece(i, GalleryDownloadFailure(message: "\(name): download failed (\(error.localizedDescription))", code: "NETWORK"))
+        }
+        guard let http = response as? HTTPURLResponse else {
+            return retryPiece(i, GalleryDownloadFailure(message: "\(name): no HTTP response", code: "NETWORK"))
+        }
+        let status = http.statusCode
+        if status >= 500 || status == 429 {
+            let later = GalleryDownloader.retryAfter(http)
+            let failure = GalleryDownloadFailure(message: "\(name): the server answered HTTP \(status)\(later)", code: "HTTP_\(status)")
+            return retryPiece(i, failure)
+        }
+        guard (200 ... 299).contains(status) else {
+            return finish(.failure(GalleryDownloadFailure(message: "\(name): the server answered HTTP \(status)", code: "HTTP_\(status)")))
+        }
+        if let landed = http.url, landed.scheme?.lowercased() != "https" {
+            return finish(.failure(GalleryDownloadFailure(message: "\(name): redirected to a non-https address", code: "INSECURE")))
+        }
+        guard var body = data, !body.isEmpty else {
+            return finish(.failure(GalleryDownloadFailure(message: "\(name): the server sent an empty file", code: "EMPTY")))
+        }
+        if let range, status == 200 {
+            guard let piece = range.slice(of: body) else {
+                return finish(.failure(GalleryDownloadFailure(message: "\(name): the server ignored a byte range", code: "NETWORK")))
+            }
+            body = piece
+        }
+        receivedBytes += Int64(body.count)
+        pieces[i] = body
+        do {
+            // Write every piece that is next in order.
+            while let next = pieces.removeValue(forKey: index) {
+                try segment(next)
+            }
+            if index >= playlist.segments.count {
+                try complete()
+            } else {
+                fillPieces()
+            }
+        } catch let failure as GalleryDownloadFailure {
+            finish(.failure(failure))
+        } catch {
+            finish(.failure(GalleryDownloadFailure(message: "\(name): could not be saved (\(error.localizedDescription))", code: "SAVE_FAILED")))
         }
     }
 
@@ -472,6 +569,9 @@ final class GalleryHLSTask: @unchecked Sendable {
         generation += 1
         task?.cancel()
         task = nil
+        for piece in pieceTasks.values { piece.cancel() }
+        pieceTasks.removeAll()
+        pieces.removeAll()
         remux?.abort()
         remux = nil
         try? joined?.close()

@@ -947,7 +947,30 @@ function watchRelayed(root: HTMLElement): void {
 
 /** Gallery screens open: while any is, the app switcher shows a blur instead (PrivacyShield.swift). */
 let openScreens = 0;
+/** Set while an ERO tab builds its embedded view (embedGalleryView): the next mediaPanel fills that pane. */
+let embedHost: HTMLElement | null = null;
+
+/**
+ * Builds a gallery screen (openSaved, openDownloads, openHistory) as a tab of the ERO section: it fills `host`, has no
+ * Back button, isn't part of the reopen-after-recovery stack and doesn't hold the privacy cover (the section does).
+ * What it opens (a post, the feed) still slides in over everything as usual.
+ */
+export function embedGalleryView(host: HTMLElement, open: () => Panel): Panel {
+  embedHost = host;
+  try {
+    return open();
+  } finally {
+    embedHost = null;
+  }
+}
+
 function mediaPanel(title: string, testId: string, screen?: SavedGallery): Panel {
+  if (embedHost) {
+    const p = panel(title, testId, { host: embedHost });
+    embedHost = null;
+    barTopButton(p);
+    return p;
+  }
   const p = panel(title, testId);
   if (openScreens++ === 0) void TachiNative.setPrivacyCover({ on: true }).catch(() => undefined);
   if (screen) galleryStack.push(screen);
@@ -4750,8 +4773,9 @@ function bulkChanged(): void {
 /** The Saved button's view of the queue; setting `stop` (the button's Stop) empties the line. */
 function bulkFromQueue(): typeof bulkDl {
   const st = downloadQueue.state();
-  if (!st.current && !st.waiting.length) return null;
-  const view = { n: st.total, i: st.done, ok: st.done, failed: 0, frac: st.fraction, id: st.current?.id ?? '' };
+  if (!st.running.length && !st.waiting.length) return null;
+  const frac = st.running.length ? st.running.reduce((a, r) => a + r.fraction, 0) / st.running.length : 0;
+  const view = { n: st.total, i: st.done, ok: st.done, failed: 0, frac, id: st.current?.id ?? '' };
   return Object.defineProperty(view, 'stop', {
     enumerable: true,
     get: () => false,
@@ -4773,7 +4797,7 @@ async function downloadAll(list: { source: MediaSourceInfo; post: MediaPost }[])
     toast(ids.some((id) => downloadQueued(id)) ? 'Already in line' : 'Everything here is downloaded');
     return;
   }
-  if (!(await confirmStep(`Download ${todo.length} Post${todo.length === 1 ? '' : 's'}?`, 'They download one at a time and are kept inside this app only (never in Photos or phone search). Protected videos are skipped.', 'Download', false))) return;
+  if (!(await confirmStep(`Download ${todo.length} Post${todo.length === 1 ? '' : 's'}?`, 'Several download at once (on Wi-Fi only, unless changed in Downloads) and are kept inside this app only (never in Photos or phone search). Protected videos are skipped.', 'Download', false))) return;
   for (const x of todo) enqueueDownload({ source: x.source, post: x.post, id: downloadIdOf(x.source.id, x.post.id) }).done.catch(() => undefined);
   const st = downloadQueue.state();
   toast(`Added ${todo.length} to downloads · ${st.waiting.length + (st.current ? 1 : 0)} in line`);
@@ -4987,6 +5011,21 @@ export function openSaved(): Panel {
 }
 
 /** ERO → Watch: the newest videos of every source, one swipe feed (sources interleaved, a failing source skipped). */
+/** ERO › Watch: every source's videos in one swipe feed (null while no source has videos). */
+export function openWatch(): Panel | null {
+  return openWatchAll(sources ?? []);
+}
+
+/** ERO › Watch › Cosplay: cos videos from every site. */
+export function openCosplay(): Panel | null {
+  return openCosFeed(sources ?? []);
+}
+
+/** The gallery sources as last loaded (null until the first list arrives). */
+export function gallerySources(): readonly MediaSourceInfo[] | null {
+  return sources;
+}
+
 function openWatchAll(sources: MediaSourceInfo[]): Panel | null {
   return openMixedFeed('Watch', sources.map((s) => ({ source: s, load: (page) => callCore<MediaPage<MediaPost>>('media.latest', { sourceId: s.id, page, filter: 'video' }) })));
 }

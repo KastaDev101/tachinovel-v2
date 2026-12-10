@@ -138,6 +138,11 @@ export interface NativeHost {
   cookie?(url: string, name: string): string;
   /** Delete every cookie of a host (shared jar + web views); callback: how many web cookies went. */
   clearCookies?(host: string, cb: NativeCallback<number>): void;
+  /**
+   * The WebAssembly probe in a fresh JSContext made like the core's (WasmProbe.swift); callback: WasmProbeResult JSON
+   * (src/core/manga/contract.ts). Missing in app builds before the manhwa section.
+   */
+  wasmProbe?(cb: NativeCallback<string>): void;
   readonly timers: {
     set(ms: number, cb: () => void): number;
     clear(id: number): void;

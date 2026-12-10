@@ -7,7 +7,8 @@
  *   - Delivery Internals: Natural Delivery, AI Scene Reading, Studio Sound (automatic unless switched off here), Reset
  *     to Defaults;
  *   - Diagnostics: Scene-Reading Test, Mood Test, Voice Report (copied), Now Playing (read once per tap), Voice Models
- *     (expressive-lab.ts: download, delete, free memory), Show Voice Details in the Player;
+ *     (expressive-lab.ts: download, delete, free memory), WebAssembly Probe (can Aidoku manga sources run here?
+ *     diagnostics.wasmProbe, saved to logs/wasm-probe.json), Show Voice Details in the Player;
  *   - Backup Voice: Mix a Voice (voices-ui.ts openMixer);
  *   - Pronunciations: the phonemes field and JSON paste in the pronunciation editor.
  * Nothing here polls: each number is read when the screen opens or when its row is tapped.
@@ -19,10 +20,21 @@ import { chapterMoodTest, sceneReadingTest } from './voice-lab.ts';
 import { normalizePacks, openVoicePacks, packsSummary } from './voice-packs.ts';
 import { openVoiceSpeedTest } from './voice-speed.ts';
 import { chipSummary, copyText, openVoiceTest } from './voice-test.ts';
+import { callCore } from '../capacitor-client.ts';
 import { chevron, esc, panel, segmented, skeleton, switchInput, toast, unavailable } from './panel.ts';
 import { deliverySwitch, normalizeVoiceSettings, openMixer } from './voices-ui.ts';
 
 type Obj = Record<string, unknown>;
+
+/** One context's line from diagnostics.wasmProbe (src/core/manga/contract.ts WasmProbeResult). */
+function wasmLine(name: string, r: unknown): string {
+  if (!r || typeof r !== 'object') return `${name}: not run`;
+  const o = r as Obj;
+  if (o.supported !== true) return `${name}: no (${typeof o.error === 'string' ? o.error : o.hasGlobal === true ? 'failed' : 'no WebAssembly'})`;
+  const ms = typeof o.msPer1M === 'number' ? `${o.msPer1M.toFixed(1)} ms per 1M loops` : 'speed unknown';
+  const mem = o.memory && typeof o.memory === 'object' && (o.memory as Obj).touchOk === true ? ', memory grows' : '';
+  return `${name}: yes, ${ms}${mem}`;
+}
 
 /** Her packs and studio exist in the personal flavor only (NephisModelPack.swift). */
 const PACKS = __FLAVOR__ === 'personal';
@@ -83,6 +95,7 @@ export function openDeveloperScreen(): void {
   let mood = '';
   let moodReport: Obj | null = null;
   let nowPlaying = '';
+  let wasm = '';
   let busy = new Set<string>();
 
   const studioRows = (): string => {
@@ -139,6 +152,7 @@ export function openDeveloperScreen(): void {
         ${row('report', 'Voice Report', 'Copies the voice’s numbers (speed, fallbacks, crashes, device)')}
         ${row('now-playing', 'Now Playing', nowPlaying || 'What CarPlay and the lock screen show, read when you tap')}
         ${row('models', 'Voice Models', 'Her model: status, delete, free memory')}
+        ${row('wasm', 'WebAssembly Probe', wasm || (busy.has('wasm') ? 'Running…' : 'Can manga sources (Aidoku) run on this iPhone? Saved to Diagnostics'))}
         ${toggle('player-details', 'Show Voice Details in the Player', 'The player names the voice that really speaks, and why a stand-in reads', dev.playerDetails)}
       </div>
       <div class="sec">Backup Voice</div>
@@ -219,6 +233,12 @@ export function openDeveloperScreen(): void {
       case 'scene':
         return run('scene', async () => {
           scene = await sceneReadingTest();
+        });
+      case 'wasm':
+        return run('wasm', async () => {
+          const r = await callCore<Obj>('diagnostics.wasmProbe');
+          wasm = `${wasmLine('Core', r.core)} · ${r.fresh ? wasmLine('Fresh', r.fresh) : `Fresh: ${typeof r.freshError === 'string' ? r.freshError : 'not run'}`}`;
+          toast('Saved to logs/wasm-probe.json');
         });
       case 'mood':
         return run('mood', async () => {

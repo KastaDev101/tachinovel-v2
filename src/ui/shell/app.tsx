@@ -1,0 +1,283 @@
+/**
+ * v2 app shell (replaces v1's ui/app.tsx at build time: tools/v1.ts appShellPlugin). Same boot, appearance, global
+ * listeners and navigation stack as v1's; the stack's root is the sectioned shell instead of v1's five tabs:
+ *
+ *   Web Novels  Library · Updates · Browse · History · More     (v1's screens; More = Listen, Voices, Downloads, …)
+ *   Manhwa      Library · Updates · Browse · History · More     (src/ui/manga; More = For You, Downloads, settings)
+ *   ERO         Home · Saved · Downloads · Recent · Watch       (src/ui/media/ero-section.ts)
+ *   Settings    app-wide settings + a page per content type     (settings-screens.tsx)
+ *
+ * Every section and tab stays mounted once shown (state and scroll kept); pushed screens slide over the whole shell
+ * (v1's Navigator: iOS push/pop, interactive edge-swipe back).
+ */
+import { useComputed } from '@preact/signals';
+import { render, type VNode } from 'preact';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { CategoryPickerHost } from '@v1/ui/components/category-picker.tsx';
+import { ErrorState, ToastHost } from '@v1/ui/components/feedback.tsx';
+import { Icon } from '@v1/ui/components/icon.tsx';
+import { Navigator } from '@v1/ui/components/navigator.tsx';
+import { NoticeHost } from '@v1/ui/components/notice-banner.tsx';
+import { bridge } from '@v1/ui/bridge/client.ts';
+import { installPressManager } from '@v1/ui/lib/gestures.ts';
+import { BrowseScreen } from '@v1/ui/screens/browse.tsx';
+import { DiagnosticsScreen } from '@v1/ui/screens/diagnostics.tsx';
+import { ForYouScreen, GenreScreen, LatestScreen } from '@v1/ui/screens/genre.tsx';
+import { GlobalSearchScreen } from '@v1/ui/screens/global-search.tsx';
+import { HelpScreen } from '@v1/ui/screens/help.tsx';
+import { HistoryScreen } from '@v1/ui/screens/history.tsx';
+import { LibraryScreen } from '@v1/ui/screens/library.tsx';
+import { MigrateScreen, MigrateSearchScreen } from '@v1/ui/screens/migrate.tsx';
+import { NarrationScreen } from '@v1/ui/screens/narration.tsx';
+import { NovelScreen } from '@v1/ui/screens/novel.tsx';
+import { LaunchIntro } from '@v1/ui/screens/onboarding.tsx';
+import { ReaderTips } from '@v1/ui/screens/reader-tips.tsx';
+import { ReaderScreen } from '@v1/ui/screens/reader/reader.tsx';
+import { SettingsScreen } from '@v1/ui/screens/settings.tsx';
+import { SourceSettingsScreen } from '@v1/ui/screens/source-settings.tsx';
+import { SourceScreen } from '@v1/ui/screens/source.tsx';
+import { StatsScreen } from '@v1/ui/screens/stats.tsx';
+import { UpdatesScreen } from '@v1/ui/screens/updates.tsx';
+import { installLifecycle } from '@v1/ui/state/lifecycle.ts';
+import { activeTab, pop, popToRoot, push, selectTab, stack, type Route, type TabName } from '@v1/ui/state/nav.ts';
+import { boot, bootError, booted, installEventListeners, library, settings, updatesBadge } from '@v1/ui/state/store.ts';
+import { ensureShellSymbols } from './icons.ts';
+import { renderV2Route, type V2Route } from './routes.tsx';
+import { SectionBar, type BarTab } from './section-bar.tsx';
+import { activeSection, installSections, mangaTab, selectMangaTab, type SectionId } from './sections.ts';
+import { NovelMoreScreen, SettingsHome } from './settings-screens.tsx';
+import { MangaSection, mangaUpdatesBadge } from '../manga/section.tsx';
+import { EroSection, eroBarTabs } from '../media/ero-host.tsx';
+import './shell.css';
+
+const NOVEL_TABS: { name: TabName; label: string; icon: string; render: () => VNode }[] = [
+  { name: 'library', label: 'Library', icon: 'books.vertical.fill', render: () => <LibraryScreen /> },
+  { name: 'updates', label: 'Updates', icon: 'bolt.fill', render: () => <UpdatesScreen /> },
+  { name: 'browse', label: 'Browse', icon: 'safari', render: () => <BrowseScreen /> },
+  { name: 'history', label: 'History', icon: 'clock.fill', render: () => <HistoryScreen /> },
+  { name: 'more', label: 'More', icon: 'ellipsis.circle.fill', render: () => <NovelMoreScreen /> },
+];
+
+const MANGA_TABS: { name: (typeof mangaTab)['value']; label: string; icon: string }[] = [
+  { name: 'library', label: 'Library', icon: 'books.vertical.fill' },
+  { name: 'updates', label: 'Updates', icon: 'bolt.fill' },
+  { name: 'browse', label: 'Browse', icon: 'safari' },
+  { name: 'history', label: 'History', icon: 'clock.fill' },
+  { name: 'more', label: 'More', icon: 'ellipsis.circle.fill' },
+];
+
+function NovelSection({ active }: { active: boolean }): VNode {
+  const tab = activeTab.value;
+  const mounted = useRef(new Set<TabName>());
+  if (active) mounted.current.add(tab);
+  return (
+    <>
+      {NOVEL_TABS.filter((t) => mounted.current.has(t.name)).map((t) => (
+        <div class={`tab-pane${active && t.name === tab ? ' is-active' : ''}`} key={t.name} inert={!active || t.name !== tab} data-tab={t.name}>
+          {t.render()}
+        </div>
+      ))}
+    </>
+  );
+}
+
+function noAnimations(): boolean {
+  return window.__TACHI_DEV__?.noAnimations === true || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function SectionsRoot(): VNode {
+  const section = activeSection.value;
+  const mounted = useRef(new Set<SectionId>());
+  mounted.current.add(section);
+  const panes = useRef(new Map<SectionId, HTMLElement>());
+  const first = useRef(true);
+
+  useEffect(() => ensureShellSymbols(), []);
+
+  // The section that comes in fades in (opacity only, 200 ms): instant like a tab switch, but readable as a change.
+  useLayoutEffect(() => {
+    if (first.current) {
+      first.current = false;
+      return;
+    }
+    const el = panes.current.get(section);
+    if (el && !noAnimations()) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' });
+  }, [section]);
+
+  let tabs: BarTab[] = [];
+  if (section === 'novels') {
+    const tab = activeTab.value;
+    const badge = updatesBadge.value;
+    tabs = NOVEL_TABS.map((t) => ({ id: t.name, label: t.label, icon: t.icon, active: t.name === tab, testId: `tab-${t.name}`, onClick: () => selectTab(t.name), ...(t.name === 'updates' ? { badge } : {}) }));
+  } else if (section === 'manhwa') {
+    const tab = mangaTab.value;
+    const badge = mangaUpdatesBadge.value;
+    tabs = MANGA_TABS.map((t) => ({ id: t.name, label: t.label, icon: t.icon, active: t.name === tab, testId: `manga-tab-${t.name}`, onClick: () => selectMangaTab(t.name), ...(t.name === 'updates' ? { badge } : {}) }));
+  } else if (section === 'ero') {
+    tabs = eroBarTabs();
+  }
+
+  const pane = (id: SectionId, body: VNode): VNode | null =>
+    mounted.current.has(id) ? (
+      <div
+        class={`section-pane${section === id ? ' is-active' : ''}`}
+        key={id}
+        data-section={id}
+        inert={section !== id}
+        ref={(el) => {
+          if (el) panes.current.set(id, el);
+        }}
+      >
+        {body}
+      </div>
+    ) : null;
+
+  return (
+    <div class="tabs-root sections-root" data-section={section}>
+      {pane('novels', <NovelSection active={section === 'novels'} />)}
+      {__FLAVOR__ === 'personal' && pane('manhwa', <MangaSection active={section === 'manhwa'} />)}
+      {__FLAVOR__ === 'personal' && pane('ero', <EroSection active={section === 'ero'} />)}
+      {pane(
+        'settings',
+        <div class="tab-pane is-active" data-tab="settings">
+          <SettingsHome />
+        </div>,
+      )}
+      <SectionBar tabs={tabs} />
+    </div>
+  );
+}
+
+function renderRoute(route: Route | V2Route): VNode {
+  switch (route.name) {
+    case 'tabs':
+      return <SectionsRoot />;
+    case 'novel':
+      return <NovelScreen pluginId={route.pluginId} path={route.path} {...(route.preview ? { preview: route.preview } : {})} />;
+    case 'reader':
+      return <ReaderScreen pluginId={route.pluginId} novelPath={route.novelPath} chapterPath={route.chapterPath} {...(route.novelName !== undefined ? { novelName: route.novelName } : {})} />;
+    case 'source':
+      return <SourceScreen pluginId={route.pluginId} {...(route.query !== undefined ? { query: route.query } : {})} {...(route.openFilters ? { openFilters: true } : {})} {...(route.filters ? { filters: route.filters } : {})} {...(route.mode ? { mode: route.mode } : {})} />;
+    case 'globalSearch':
+      return <GlobalSearchScreen {...(route.query !== undefined ? { query: route.query } : {})} />;
+    case 'genre':
+      return <GenreScreen genre={route.genre} {...(route.pluginId !== undefined ? { pluginId: route.pluginId } : {})} {...(route.also ? { also: route.also } : {})} />;
+    case 'latest':
+      return <LatestScreen />;
+    case 'forYou':
+      return <ForYouScreen />;
+    case 'sourceSettings':
+      return <SourceSettingsScreen pluginId={route.pluginId} />;
+    case 'settings':
+      return <SettingsScreen page={route.page} />;
+    case 'stats':
+      return <StatsScreen />;
+    case 'migrate':
+      return <MigrateScreen />;
+    case 'migrateSearch':
+      return <MigrateSearchScreen pluginId={route.pluginId} path={route.path} />;
+    case 'diagnostics':
+      return <DiagnosticsScreen />;
+    case 'help':
+      return <HelpScreen />;
+    case 'narration':
+      return <NarrationScreen />;
+    case 'settingsNovels':
+    case 'settingsManga':
+    case 'settingsEro':
+    case 'settingsSync':
+    case 'mangaSource':
+    case 'mangaSeries':
+    case 'mangaReader':
+    case 'mangaSearch':
+    case 'mangaDownloads':
+    case 'mangaForYou':
+      return renderV2Route(route);
+  }
+}
+
+function Splash(): VNode {
+  return (
+    <div class="splash" aria-busy="true">
+      <div class="splash-mark">
+        <Icon name="books.vertical.fill" size={44} />
+      </div>
+    </div>
+  );
+}
+
+function App(): VNode {
+  const err = bootError.value;
+  const ready = booted.value;
+  const appearance = useComputed(() => settings.value.appearance).value;
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (appearance === 'system') root.removeAttribute('data-appearance');
+    else root.setAttribute('data-appearance', appearance);
+  }, [appearance]);
+
+  if (err) {
+    return (
+      <div class="boot-error">
+        <ErrorState error={err} onRetry={() => void boot()} />
+      </div>
+    );
+  }
+  if (!ready) return <Splash />;
+  return (
+    <>
+      <Navigator render={renderRoute} />
+      <CategoryPickerHost />
+      <NoticeHost />
+      <ToastHost />
+      <LaunchIntro />
+      <ReaderTips />
+    </>
+  );
+}
+
+function applyDevSafeArea(): void {
+  const flags = window.__TACHI_DEV__;
+  const sa = flags?.safeArea;
+  const root = document.documentElement;
+  if (sa) {
+    if (sa.top !== undefined) root.style.setProperty('--safe-top', `${sa.top}px`);
+    if (sa.bottom !== undefined) root.style.setProperty('--safe-bottom', `${sa.bottom}px`);
+    if (sa.left !== undefined) root.style.setProperty('--safe-left', `${sa.left}px`);
+    if (sa.right !== undefined) root.style.setProperty('--safe-right', `${sa.right}px`);
+  }
+  if (flags?.noAnimations) root.classList.add('no-animations');
+}
+
+/**
+ * A tachinovel://open link while the app runs (core app.openLink → `app.deepLink`): Web Novels, the novel, and the
+ * chapter if the link names one. (v1 only handled the link a cold start carries: store.ts boot.)
+ */
+function installRunningDeepLinks(): void {
+  bridge().on('app.deepLink', (p) => {
+    if (!booted.peek() || !p?.pluginId || !p.novelPath) return;
+    popToRoot();
+    const entry = library.peek().find((e) => e.pluginId === p.pluginId && e.path === p.novelPath);
+    push({ name: 'novel', pluginId: p.pluginId, path: p.novelPath, ...(entry ? { preview: entry } : {}) });
+    if (p.chapterPath) push({ name: 'reader', pluginId: p.pluginId, novelPath: p.novelPath, chapterPath: p.chapterPath, ...(entry ? { novelName: entry.name } : {}) });
+  });
+}
+
+export function start(): void {
+  applyDevSafeArea();
+  installPressManager();
+  installEventListeners();
+  installLifecycle();
+  installSections();
+  installRunningDeepLinks();
+  window.addEventListener('keydown', (e) => {
+    if ((e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && !document.querySelector('.sheet-wrap, .mock-native')) {
+      if (stack.peek().length > 1) pop();
+    }
+  });
+  const host = document.getElementById('app');
+  if (!host) throw new Error('#app missing');
+  render(<App />, host);
+  void boot();
+}

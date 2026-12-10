@@ -2784,6 +2784,16 @@ export class MediaService {
     return { updated: true, entry };
   }
 
+  /** The source's declared pacing (MediaAdapter.rate): the download queue caps its lanes per host with it. */
+  async sourceRate(sourceId: string): Promise<{ maxConcurrent?: number; minGapMs?: number }> {
+    const a = await this.loadAdapter(sourceId);
+    const r = (a as { rate?: unknown }).rate as { maxConcurrent?: unknown; minGapMs?: unknown } | undefined;
+    const out: { maxConcurrent?: number; minGapMs?: number } = {};
+    if (typeof r?.maxConcurrent === 'number' && r.maxConcurrent >= 1) out.maxConcurrent = Math.min(16, Math.floor(r.maxConcurrent));
+    if (typeof r?.minGapMs === 'number' && r.minGapMs >= 0) out.minGapMs = Math.min(60_000, r.minGapMs);
+    return out;
+  }
+
   /** Videos waiting to be enhanced, in order (jobs whose download is gone are left out). */
   async enhanceQueue(): Promise<EnhanceJob[]> {
     const s = await this.loadState();

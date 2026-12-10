@@ -1,11 +1,14 @@
 //
 //  GalleryPower.swift — the phone's charging, heat and Low Power Mode for ERO › Downloads › Enhance: the page's
 //  enhance queue runs by default only while the phone charges and stays cool (src/ui/media/enhance-queue.ts). Read
-//  once with powerState, then pushed as "galleryPowerState" { charging, thermal, lowPower } whenever one changes
-//  (battery state, ProcessInfo thermal state and power state notifications), so the page never polls.
+//  once with powerState, then pushed as "galleryPowerState" { charging, thermal, lowPower, cellular } whenever one
+//  changes (battery state, ProcessInfo thermal state and power state notifications, NWPathMonitor), so the page never
+//  polls. `cellular` (online through cellular only, no Wi-Fi or wire) lets the download queue hold new downloads
+//  ("Wi-Fi only") and run fewer at once; `thermal` serious drops it to 2 at once (src/ui/media/download-queue.ts).
 //
 
 import Foundation
+import Network
 import UIKit
 
 @MainActor
@@ -14,6 +17,8 @@ final class GalleryPower {
 
     private var events: PluginEvents?
     private var watching = false
+    private var monitor: NWPathMonitor?
+    private var cellular = false
 
     private init() {}
 
@@ -35,6 +40,7 @@ final class GalleryPower {
             "charging": battery == .charging || battery == .full,
             "thermal": Self.thermalName(info.thermalState),
             "lowPower": info.isLowPowerModeEnabled,
+            "cellular": cellular,
         ]
     }
 
@@ -55,6 +61,21 @@ final class GalleryPower {
                 MainActor.assumeIsolated { GalleryPower.shared.send() }
             }
         }
+        let monitor = NWPathMonitor()
+        // @Sendable: runs on the monitor's own queue, never the main actor (so it isn't main-actor isolated).
+        monitor.pathUpdateHandler = { @Sendable path in
+            let onCellular = path.status == .satisfied && path.usesInterfaceType(.cellular)
+                && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)
+            Task { @MainActor in GalleryPower.shared.setCellular(onCellular) }
+        }
+        monitor.start(queue: DispatchQueue(label: "app.tachinovel.gallery-network", qos: .utility))
+        self.monitor = monitor
+    }
+
+    private func setCellular(_ on: Bool) {
+        guard cellular != on else { return }
+        cellular = on
+        send()
     }
 
     private func send() {

@@ -1,0 +1,85 @@
+/* ===== Sectioned shell (src/ui/shell) ===== */
+
+/* Section panes fill the root like v1's tab panes; only the active one is visible (kept mounted). */
+.sections-root > .section-pane {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+  content-visibility: hidden;
+}
+
+.sections-root > .section-pane.is-active {
+  visibility: visible;
+  content-visibility: visible;
+}
+
+/* The bar: v1's floating pill, a little wider (6 items: the switcher + 5 tabs), two rows that swap in place. */
+.tabbar.sb {
+  display: block;
+  left: calc(12px + var(--safe-left));
+  right: calc(12px + var(--safe-right));
+}
+
+.sb-row {
+  position: absolute;
+  inset: 4px;
+  display: flex;
+  gap: 2px;
+  transition:
+    opacity 220ms ease,
+    transform 350ms var(--ease-ios);
+}
+
+.sb-row.is-off {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Tabs drop down and away, the sections rise in (and back). */
+.sb-tabs.is-off {
+  transform: translate3d(0, 10px, 0) scale(0.94);
+}
+
+.sb-sections.is-off {
+  transform: translate3d(0, -10px, 0) scale(0.94);
+}
+
+.no-animations .sb-row {
+  transition: none;
+}
+
+/* The switcher: the section's name under a grid glyph, set off from the tabs by a hairline. */
+.sb-switch {
+  flex: 0.9;
+  color: var(--label2, var(--label));
+}
+
+.sb-switch::after {
+  content: '';
+  position: absolute;
+  top: 12px;
+  bottom: 12px;
+  right: -2px;
+  width: 1px;
+  background: var(--separator);
+}
+
+.sb-switch .tabbar-label {
+  font-weight: 600;
+}
+
+/* A clear layer over the screen while the switcher is open: a tap anywhere closes it. */
+.sb-scrim {
+  position: absolute;
+  inset: 0;
+  z-index: 29;
+}
+
+/* Settings list header above the sections group. */
+.sx-header {
+  margin-top: 6px;
+}
+
+.sx-ero .grouped {
+  padding-top: 0;
+}

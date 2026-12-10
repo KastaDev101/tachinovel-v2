@@ -1,0 +1,313 @@
+/* ===== Manhwa section (src/ui/manga): v1's classes do most of it; these are the extras. ===== */
+
+.mg-demo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 4px var(--gutter) 10px;
+  font-size: 12.5px;
+  color: var(--label3, var(--label2));
+}
+
+.mg-srcicon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 22%;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.mg-srcicon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mg-nsfw {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--red);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 16px;
+  vertical-align: 2px;
+}
+
+.mg-browse-acc {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 var(--gutter) 8px;
+}
+
+.mg-browse-acc .search-field,
+.mg-browse-acc form {
+  margin: 0;
+}
+
+.mg-more {
+  display: flex;
+  justify-content: center;
+  min-height: 64px;
+  padding: 16px 0 8px;
+}
+
+.mg-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px var(--gutter);
+}
+
+.mg-gs-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mg-list .mg-row {
+  width: 100%;
+}
+
+/* ===== Reader ===== */
+.mg-reader {
+  overflow: hidden;
+  touch-action: pan-x pan-y;
+}
+
+.mg-reader-state {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--rd-fg);
+}
+
+.mg-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mg-scroll.is-zoomed {
+  overflow-x: auto;
+}
+
+.mg-strip {
+  width: 100%;
+  min-height: 100%;
+  padding-top: var(--safe-top);
+  will-change: transform;
+}
+
+.mg-page {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 120px;
+  background: #0d0d0f;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.mg-page[style*='aspect-ratio'] {
+  min-height: 0;
+}
+
+.mg-strip.is-gap .mg-page + .mg-page {
+  margin-top: 10px;
+}
+
+.mg-transition {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 96px;
+  padding: 18px var(--gutter);
+  color: var(--rd-fg2);
+  font-size: 14px;
+  text-align: center;
+}
+
+button.mg-transition {
+  flex-direction: row;
+  min-height: 64px;
+}
+
+.mg-transition.is-end {
+  min-height: 160px;
+  border-top: var(--hairline) solid var(--rd-sep);
+  border-bottom: var(--hairline) solid var(--rd-sep);
+}
+
+.mg-end-title {
+  color: var(--rd-fg);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.mg-end-sub {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--rd-fg2);
+  font-size: 14px;
+}
+
+.mg-paged {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.mg-track {
+  position: absolute;
+  inset: 0;
+  will-change: transform;
+}
+
+.mg-spread {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--safe-top) 0 var(--safe-bottom);
+}
+
+.mg-zoom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  transform-origin: center center;
+}
+
+.mg-zoom.is-rtl {
+  flex-direction: row-reverse;
+}
+
+.mg-zoom .mg-page {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 100%;
+  min-height: 0;
+  object-fit: contain;
+}
+
+.mg-zoom.is-double .mg-page {
+  max-width: 50%;
+}
+
+.mg-endcard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 0 32px;
+  text-align: center;
+}
+
+.rd-progress-row.is-rtl .rd-slider {
+  direction: rtl;
+}
+
+.mg-flex {
+  flex: 1;
+}
+
+.rd-tool.is-on {
+  color: var(--tint);
+}
+
+.mg-toast {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--safe-bottom) + 150px);
+  z-index: 30;
+  max-width: calc(100% - 48px);
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: rgba(40, 40, 44, 0.94);
+  color: #fff;
+  font-size: 14px;
+  transform: translateX(-50%);
+}
+
+.mg-bright {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.mg-bright .slider {
+  flex: 1;
+}
+
+.mg-full {
+  width: 100%;
+  justify-content: center;
+}
+
+.mg-page.is-unsized {
+  min-height: 70vh;
+}
+
+.mg-zoom .mg-page.is-unsized {
+  min-height: 0;
+}
+
+.mg-textpage {
+  padding: 48px var(--gutter);
+  color: var(--rd-fg);
+  font-size: 16px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.mg-webpage,
+.mg-pagefail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 50vh;
+  padding: 32px var(--gutter);
+  color: var(--rd-fg2);
+  text-align: center;
+}
+
+.mg-pagefail {
+  min-height: 240px;
+}
+
+.mg-list .mg-row.is-new .media-title::after {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--tint);
+  vertical-align: 2px;
+}

@@ -1,7 +1,8 @@
 /**
  * ERO › Downloads queue (src/ui/media/download-queue.ts) and the enhance gate (src/ui/media/enhance-queue.ts):
- * strictly one download at a time, first in first out, no duplicates, kept across a reload (adopt), retries with a
- * watchdog, skip after 3 tries, stop; Download All never waits on Enhance; enhance only when charging and cool.
+ * several posts at once (per-source caps taken in turn, a throughput controller, 429 back-off), tap order within a
+ * source, no duplicates, kept across a reload (adopt), retries with a watchdog, skip after 3 tries, stop; a simulated
+ * 300-post batch against one at a time; Download All never waits on Enhance; enhance only when charging and cool.
  * The native bridge (TachiNative) and the core (callCore) are fakes; no site is ever contacted.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -58,14 +59,15 @@ function memoryStorage(): Storage {
   };
 }
 
-const { createDownloadQueue, DlError } = await import('../src/ui/media/download-queue.ts');
+const { createDownloadQueue, DlError, LaneController } = await import('../src/ui/media/download-queue.ts');
 const { enhanceGate } = await import('../src/ui/media/enhance-queue.ts');
 type Deps = Parameters<typeof createDownloadQueue>[0];
 type Item = Parameters<Deps['run']>[0];
 type Ctl = Parameters<Deps['run']>[1];
 
 const post = (id: string) => ({ id, title: `Post ${id}`, hasVideo: true });
-const item = (id: string) => ({ id, sourceId: 's1', post: post(id) });
+const item = (id: string, sourceId = 's1', size?: number) => ({ id, sourceId, post: post(id), ...(size ? { size } : {}) });
+const tick = (ms = 5) => new Promise((r) => setTimeout(r, ms));
 
 interface Harness {
   q: ReturnType<typeof createDownloadQueue>;
@@ -110,7 +112,7 @@ afterEach(() => {
 });
 
 describe('download queue engine', () => {
-  it('runs strictly one post at a time, first in first out', async () => {
+  it('a source that takes one at a time downloads one post at a time, in tap order', async () => {
     let active = 0;
     let peak = 0;
     const order: string[] = [];
@@ -121,7 +123,7 @@ describe('download queue engine', () => {
       await new Promise((r) => setTimeout(r, 15));
       active--;
       return { skipped: 0 };
-    });
+    }, { hostCap: () => 1 });
     h.q.start();
     for (const id of ['a', 'b', 'c', 'd']) h.q.add(item(id));
     await h.q.idle();
@@ -177,16 +179,16 @@ describe('download queue engine', () => {
     const h = harness(async (it) => {
       await Promise.resolve();
       tries[it.id] = (tries[it.id] ?? 0) + 1;
-      if (it.id === 'bad') throw new DlError('the server answered HTTP 503', 'HTTP_503');
+      if (it.id === 'bad') throw new DlError('the server answered HTTP 500', 'HTTP_500');
       return { skipped: 0 };
     });
     h.q.start();
     const bad = h.q.add(item('bad'));
     const good = h.q.add(item('good'));
-    await expect(bad.done).rejects.toThrow('HTTP 503');
+    await expect(bad.done).rejects.toThrow('HTTP 500');
     await expect(good.done).resolves.toEqual({ skipped: 0 });
     expect(tries).toEqual({ bad: 3, good: 1 });
-    expect(h.q.state().lastSkip?.reason).toContain('503');
+    expect(h.q.state().lastSkip?.reason).toContain('500');
     expect(h.discards).toEqual(['bad']);
     expect(h.log.filter((l) => l.startsWith('retry'))).toHaveLength(2);
     expect(h.log.some((l) => l.startsWith('skip bad'))).toBe(true);
@@ -232,16 +234,15 @@ describe('download queue engine', () => {
     expect(h.aborts).toEqual([]);
   });
 
-  it('stop all empties the line and stops the current post', async () => {
+  it('stop all empties the line and stops every running post', async () => {
     const h = harness(() => new Promise(() => undefined));
     h.q.start();
-    const a = h.q.add(item('a'));
-    const b = h.q.add(item('b'));
-    await new Promise((r) => setTimeout(r, 5));
+    const runs = ['a', 'b', 'c', 'd', 'e'].map((id) => h.q.add(item(id)).done);
+    await tick();
+    expect(h.q.state().running.map((r) => r.item.id)).toEqual(['a', 'b', 'c']);
     h.q.stopAll();
-    await expect(a.done).rejects.toThrow(/stopped|cancel/i);
-    await expect(b.done).rejects.toThrow(/cancel/i);
-    expect(h.aborts).toEqual(['a:stop']);
+    for (const r of runs) await expect(r).rejects.toThrow(/stopped|cancel/i);
+    expect(h.aborts).toEqual(['a:stop', 'b:stop', 'c:stop']);
     await h.q.idle();
     expect(h.q.state().total).toBe(0);
   });
@@ -253,7 +254,7 @@ describe('download queue engine', () => {
       order.push(it.id);
       if (it.id === 'a' && order.length === 1) await new Promise<void>((r) => (release = r));
       return { skipped: 0 };
-    });
+    }, { hostCap: () => 1 });
     h.q.start();
     for (const id of ['a', 'b', 'c', 'd']) h.q.add(item(id)).done.catch(() => undefined);
     await new Promise((r) => setTimeout(r, 5));
@@ -267,11 +268,11 @@ describe('download queue engine', () => {
     expect(h.q.state().waiting.map((x) => x.id)).toEqual(['a', 'd', 'c']);
     h.q.resume();
     await h.q.idle();
-    expect(order).toEqual(['a', 'a', 'd', 'c']);
+    expect(order).toEqual(['a', 'd', 'a', 'c']); // the moved post goes in the next free lane
   });
 
   it('a native cancel (a tile tapped stop) takes a waiting post out of the line', async () => {
-    const h = harness(() => new Promise(() => undefined));
+    const h = harness(() => new Promise(() => undefined), { hostCap: () => 1 });
     h.q.start();
     h.q.add(item('a'));
     const b = h.q.add(item('b'));
@@ -291,6 +292,198 @@ describe('download queue engine', () => {
     expect(busy.at(-1)).toBe(false);
   });
 });
+
+describe('parallel downloads', () => {
+  it('takes sources in turn, so a long line from one site never holds up another', async () => {
+    const started: string[] = [];
+    const h = harness(async (it) => {
+      started.push(it.id);
+      await tick(20);
+      return { skipped: 0 };
+    }, { hostCap: () => 2, startLanes: 2, laneCap: () => 2 });
+    for (const id of ['a1', 'a2', 'a3', 'a4', 'a5', 'a6']) h.q.add(item(id, 's1'));
+    for (const id of ['b1', 'b2']) h.q.add(item(id, 's2'));
+    h.q.start();
+    await h.q.idle();
+    // Two lanes: one post from each site first, not the first two taps of s1.
+    expect(started.slice(0, 2).sort()).toEqual(['a1', 'b1']);
+    expect(started.indexOf('b2')).toBeLessThan(started.indexOf('a4'));
+    // Tap order within each site.
+    expect(started.filter((x) => x.startsWith('a'))).toEqual(['a1', 'a2', 'a3', 'a4', 'a5', 'a6']);
+  });
+
+  it("keeps each source within its own limit (its adapter's rate hint, read once)", async () => {
+    const active: Record<string, number> = {};
+    const peak: Record<string, number> = {};
+    const asked: string[] = [];
+    const h = harness(async (it) => {
+      active[it.sourceId] = (active[it.sourceId] ?? 0) + 1;
+      peak[it.sourceId] = Math.max(peak[it.sourceId] ?? 0, active[it.sourceId] ?? 0);
+      await tick(15);
+      active[it.sourceId] = (active[it.sourceId] ?? 1) - 1;
+      return { skipped: 0 };
+    }, {
+      startLanes: 8,
+      hostCap: (sourceId) => {
+        asked.push(sourceId);
+        return Promise.resolve(sourceId === 'slow' ? 1 : 3);
+      },
+    });
+    h.q.start();
+    for (let i = 0; i < 6; i++) h.q.add(item(`s${i}`, 'slow'));
+    for (let i = 0; i < 9; i++) h.q.add(item(`f${i}`, 'fast'));
+    await h.q.idle();
+    expect(peak.slow).toBe(1);
+    expect(peak.fast).toBe(3);
+    expect(asked.sort()).toEqual(['fast', 'slow']);
+  });
+
+  it('a 429 halves that source and waits out Retry-After, while other sources go on', async () => {
+    let throttledAt = 0;
+    const starts: { id: string; at: number; active: number }[] = [];
+    let s1Active = 0;
+    const h = harness(async (it) => {
+      if (it.id === 'a1' && !throttledAt) {
+        await tick(2);
+        throttledAt = Date.now();
+        throw new DlError('v01.mp4: the server answered HTTP 429 (retry after 0.1 s)', 'HTTP_429');
+      }
+      if (it.sourceId === 's1') s1Active++;
+      starts.push({ id: it.id, at: Date.now(), active: s1Active });
+      await tick(30);
+      if (it.sourceId === 's1') s1Active--;
+      return { skipped: 0 };
+    }, { hostCap: () => 4, startLanes: 8 });
+    h.q.start();
+    const all = [...['a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7', 'a8'].map((id) => h.q.add(item(id, 's1')).done), ...['b1', 'b2', 'b3'].map((id) => h.q.add(item(id, 's2')).done)];
+    await Promise.all(all);
+    expect(h.log.some((l) => l.startsWith('pause a1') && /HTTP 429/.test(l))).toBe(true);
+    const later = starts.filter((x) => x.id.startsWith('a') && x.at > throttledAt);
+    expect(later.length).toBeGreaterThan(0);
+    // Nothing new from s1 before Retry-After ran out, and then at most half the lanes (4 -> 2).
+    expect(Math.min(...later.map((x) => x.at)) - throttledAt).toBeGreaterThanOrEqual(90);
+    expect(Math.max(...later.map((x) => x.active))).toBeLessThanOrEqual(2);
+    // The other site was never held up.
+    expect(starts.filter((x) => x.id.startsWith('b'))).toHaveLength(3);
+  });
+
+  it('the throughput controller adds lanes while each one helps, stops at the plateau, and backs off', () => {
+    // Throughput levels off at 5 lanes (each lane 2 MB/s, the pipe 10 MB/s).
+    const rateAt = (n: number) => Math.min(n, 5) * 2e6;
+    const c = new LaneController(3);
+    const seen: number[] = [];
+    for (let w = 0; w < 10; w++) seen.push(c.observe({ rate: rateAt(c.target), saturated: true, errors: 0, cap: 8 }));
+    expect(seen.slice(0, 3)).toEqual([4, 5, 6]);
+    expect(c.target).toBe(5); // 6 didn't help: back to 5 and stays
+    expect(seen.slice(4)).toEqual([5, 5, 5, 5, 5, 5]);
+    // Errors (a site throttling, failures) drop a lane.
+    expect(c.observe({ rate: rateAt(5), saturated: true, errors: 2, cap: 8 })).toBe(4);
+    // Throughput falling hard drops a lane too.
+    const d = new LaneController(5);
+    for (let w = 0; w < 3; w++) d.observe({ rate: rateAt(d.target), saturated: true, errors: 0, cap: 8 });
+    const before = d.target;
+    expect(d.observe({ rate: rateAt(before) * 0.5, saturated: true, errors: 0, cap: 8 })).toBe(before - 1);
+    // The caps win: cellular 3, a hot phone 2.
+    expect(new LaneController(3).observe({ rate: 1e6, saturated: true, errors: 0, cap: 2 })).toBe(2);
+    // A line running dry says nothing about more lanes.
+    expect(new LaneController(3).observe({ rate: 1e6, saturated: false, errors: 0, cap: 8 })).toBe(3);
+  });
+
+  it('keeps the line across a reload with several posts in flight, and resumes them all', async () => {
+    const store: Harness['store'] = { v: null };
+    const first = harness(() => new Promise(() => undefined), {}, store);
+    first.q.start();
+    for (const id of ['a', 'b', 'c', 'd', 'e']) first.q.add(item(id, 's1', 9e6));
+    await tick();
+    expect(first.q.state().running).toHaveLength(3);
+    expect(store.v?.items.map((x) => x.id)).toEqual(['a', 'b', 'c', 'd', 'e']);
+    expect(store.v?.items[0]).not.toHaveProperty('front');
+    expect(store.v?.items[0]?.size).toBe(9e6);
+    // The page reloads: a new queue from the same storage runs the same three again (the app adopts each).
+    const runs: string[] = [];
+    const second = harness(async (it) => {
+      runs.push(it.id);
+      await tick(5);
+      return { skipped: 0 };
+    }, {}, store);
+    second.q.start();
+    expect(second.log[0]).toMatch(/^adopt a resumed 5 queued/);
+    expect(second.q.state().running.map((r) => r.item.id)).toEqual(['a', 'b', 'c']);
+    await second.q.idle();
+    expect(runs.slice(0, 3)).toEqual(['a', 'b', 'c']);
+    expect(runs.sort()).toEqual(['a', 'b', 'c', 'd', 'e']);
+    expect(store.v?.items).toEqual([]);
+  });
+
+  it('a simulated 300-post batch finishes far sooner than one at a time', async () => {
+    const result = await simulateBatch(8);
+    const fixed3 = await simulateBatch(3);
+    console.info(
+      `[download sim] 300 posts, ${(result.bytes / 1e6).toFixed(0)} MB: one at a time ${result.sequential.toFixed(0)} s, ` +
+        `fixed 3 at once ${fixed3.seconds.toFixed(0)} s, adaptive ${result.seconds.toFixed(0)} s (lanes up to ${result.lanes}, ` +
+        `the ideal at the 12 MB/s pipe ${result.ideal.toFixed(0)} s)`,
+    );
+    expect(result.seconds).toBeLessThan(result.sequential / 3);
+    expect(result.seconds).toBeLessThan(fixed3.seconds);
+    expect(result.seconds).toBeLessThan(result.ideal * 1.35);
+    expect(result.lanes).toBeGreaterThanOrEqual(5);
+  }, 60_000);
+});
+
+/**
+ * A 300-post batch in simulated time: three sites (two take 4 at once at 2.5 MB/s per download, one takes 1 at
+ * 1 MB/s), a 12 MB/s line shared fairly, 0.5 s of setup per post (details, first byte), 30 large videos (150 MB)
+ * among 270 small posts (8 MB). `cap` = the hard lane cap (8 = the adaptive controller, 3 = a fixed 3 at once).
+ */
+async function simulateBatch(cap: number): Promise<{ seconds: number; sequential: number; ideal: number; bytes: number; lanes: number }> {
+  vi.useFakeTimers();
+  const pipe = 12e6;
+  const site = (i: number) => (i < 20 ? 'slow' : i % 2 ? 'a' : 'b');
+  const perConn = (s: string) => (s === 'slow' ? 1e6 : 2.5e6);
+  const sizeAt = (i: number) => (i % 10 === 5 ? 150e6 : 8e6);
+  let t = 0;
+  const active = new Map<string, { got: number; size: number; conn: number; from: number; ctl: Ctl; resolve: (r: { skipped: number }) => void }>();
+  const sizes = new Map<string, number>();
+  const h = harness(
+    (it, ctl) =>
+      new Promise((resolve) => {
+        active.set(it.id, { got: 0, size: sizes.get(it.id) ?? 1, conn: perConn(it.sourceId), from: t + 0.5, ctl, resolve });
+      }),
+    { hostCap: (s) => (s === 'slow' ? 1 : 4), laneCap: () => cap, startLanes: 3, watchdogMs: 3_600_000 },
+  );
+  let bytes = 0;
+  let sequential = 0;
+  for (let i = 0; i < 300; i++) {
+    const size = sizeAt(i);
+    sizes.set(`p${i}`, size);
+    bytes += size;
+    sequential += 0.5 + size / perConn(site(i));
+    h.q.add(item(`p${i}`, site(i), size)).done.catch(() => undefined);
+  }
+  h.q.start();
+  const step = 0.25;
+  let lanes = 0;
+  while (h.q.state().total > 0 && t < 20_000) {
+    // Fair share of the line, each download at most its own speed (water filling).
+    const flowing = [...active.entries()].filter(([, a]) => t >= a.from).sort((x, y) => x[1].conn - y[1].conn);
+    let left = pipe;
+    flowing.forEach(([id, a], k) => {
+      const r = Math.min(a.conn, left / (flowing.length - k));
+      left -= r;
+      a.got += r * step;
+      a.ctl.progress(Math.min(1, a.got / a.size), a.got);
+      if (a.got >= a.size) {
+        active.delete(id);
+        a.resolve({ skipped: 0 });
+      }
+    });
+    await vi.advanceTimersByTimeAsync(step * 1000);
+    t += step;
+    lanes = Math.max(lanes, h.q.state().running.length);
+  }
+  vi.useRealTimers();
+  return { seconds: t, sequential, ideal: bytes / pipe, bytes, lanes };
+}
 
 describe('the app queue (native bridge faked)', () => {
   it('Download All never waits on Enhance: every post downloads while enhancing never finishes', async () => {

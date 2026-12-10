@@ -30,6 +30,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // requests resume a moment after the first paint.
         DrivePrep.register()
         DispatchQueue.main.asyncAfter(deadline: .now() + 3) { DrivePrep.shared.start() }
+        // PC voice: chapter audio the PC companion copied in over USB is imported, and PCSync/state.json tells the PC
+        // where reading is (PCVoiceSync.swift).
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { PCVoiceSync.shared.start() }
         // A Nephis model pack copied into Documents (file sharing) is installed first (NephisModelPack.swift).
         NephisModelPack.installFromDocuments()
         // Nephis as the reader: her model loads in the background now, so Listen starts with her (no stand-in voice).

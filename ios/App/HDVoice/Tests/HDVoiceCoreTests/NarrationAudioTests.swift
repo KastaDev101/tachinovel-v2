@@ -92,6 +92,30 @@ final class NarrationAudioIndexTests: XCTestCase {
         XCTAssertEqual(stale.map(\.chapterPath), ["old"])
     }
 
+    func testPCVoiceAudioAlwaysPlaysAndIsNeverStale() throws {
+        let nephis = NarrationVoiceKey(family: .nephis, narrator: "p", chain: "c", lexicon: "l")
+        let kokoro = NarrationVoiceKey(family: .kokoro, narrator: "af_heart", chain: "x", lexicon: "l")
+        XCTAssertTrue(NarrationVoiceKey.isPC("pc:Ava"))
+        XCTAssertFalse(NarrationVoiceKey.isPC("nephis|r1"))
+        for current in [nephis, kokoro, nil] {
+            XCTAssertEqual(NarrationAudioFreshness.of(stored: "pc:Ava", current: current), .fresh)
+        }
+        var idx = NarrationAudioIndex()
+        idx.upsert(entry("a:n", "c1", kind: .pc, voice: "pc:Ava"))
+        XCTAssertTrue(idx.stale { _ in kokoro }.isEmpty)
+        // A PC chapter replacing a download stays PC audio (the download rule only keeps downloads from turning drive).
+        idx.upsert(entry("a:n", "c2", kind: .download))
+        idx.upsert(entry("a:n", "c2", kind: .pc, voice: "pc:Ava"))
+        XCTAssertEqual(idx.find(novelKey: "a:n", chapterPath: "c2")?.kind, .pc)
+        XCTAssertNotEqual(NarrationAudioIndex.pcStem(chapterPath: "c1"), NarrationAudioIndex.stem(chapterPath: "c1"))
+        // Its SHA-256 is stored; older index files (no field) still load.
+        var e = entry("a:n", "c3", kind: .pc, voice: "pc:Ava")
+        e.sourceSha256 = "ab"
+        let back = try JSONDecoder().decode(NarrationAudioEntry.self, from: JSONEncoder().encode(e))
+        XCTAssertEqual(back.sourceSha256, "ab")
+        XCTAssertEqual(back.kind, .pc)
+    }
+
     func testTheDriveFolderMigratesAsDriveAudio() throws {
         var old = DriveCacheIndex()
         old.upsert(PreparedChapter(novelKey: "src:novel", chapterPath: "ch/1", title: "One", voice: "nephis|abc|made|studio",

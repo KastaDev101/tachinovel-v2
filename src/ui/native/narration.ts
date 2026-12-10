@@ -235,8 +235,9 @@ export interface DriveJobInfo {
 
 /** When a request may render: right away, only while charging, or while charging or on Wi-Fi. */
 export type AudioWhen = 'now' | 'charging' | 'chargingOrWifi';
-/** Downloads stay until deleted; drive audio goes after listening. */
-export type AudioKind = 'download' | 'drive';
+/** Downloads stay until deleted; drive audio goes after listening; PC voice audio was narrated on the PC and copied in
+ * over USB (PCVoiceSync.swift; always plays, voice "pc:<name>"). */
+export type AudioKind = 'download' | 'drive' | 'pc';
 export type AudioStep = 'director' | 'rendering' | 'waiting' | 'encoding';
 
 export interface PreparedChapterInfo {

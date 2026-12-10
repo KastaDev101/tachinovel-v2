@@ -23,6 +23,7 @@
 import { isKokoroPhonemes, validateLexicon, type Lexicon, type LexiconEntry } from '@v1tts/frontend.ts';
 import { engineEntry } from '../../core/narration/user-pronunciations.ts';
 import { callCore } from '../capacitor-client.ts';
+import { pcVoiceName } from './audio-status.ts';
 import { isDeveloper, normalizeDeveloper, showsPhonemes, showsVoiceDetails } from './dev-flags.ts';
 import { normalizeDriveStatus, storageLine } from './drive-status.ts';
 import { ExpressiveVoice } from './expressive-lab.ts';
@@ -55,6 +56,8 @@ export const SAMPLE_TEXT = 'The rain had stopped by the time we reached the old 
  */
 export function voiceLabel(s: Pick<NarrationState, 'engine' | 'voice' | 'status' | 'prepared'>, details = showsVoiceDetails()): string {
   if (s.engine === 'audio' && s.prepared) {
+    const pc = pcVoiceName(s.voice?.kokoroVoice);
+    if (pc) return details ? `PC voice · ${pc}` : 'PC voice';
     if ((s.voice?.kokoroVoice ?? '').startsWith('nephis|')) return 'Nephis · prepared';
     return details ? `Kokoro · ${s.voice?.kokoroName ?? 'prepared'} · prepared` : 'Backup voice · prepared';
   }

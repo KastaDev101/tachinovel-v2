@@ -20,6 +20,10 @@ struct GalleryDownloadSpec: Sendable {
     let retag: Bool
     /// An HLS playlist: its pieces are fetched and saved as one MP4 named `name` (GalleryHLS.swift).
     let hls: Bool
+    /// false: Wi-Fi only (the page's "Download on" setting); requests never go over cellular.
+    var cellular = true
+    /// HLS pieces fetched at once (1-4); pieces are still written in order.
+    var parallel = 4
 }
 
 struct GalleryDownloadedFile: Sendable {

@@ -306,6 +306,7 @@ final class DrivePrep: @unchecked Sendable {
             "totalBytes": store.index.totalBytes,
             "downloadBytes": store.index.bytes(kind: .download),
             "driveBytes": store.index.bytes(kind: .drive),
+            "pcBytes": store.index.bytes(kind: .pc),
             "workBytes": work,
             "capBytes": DrivePrepPolicy.defaultCapBytes,
             "deleteAfterListening": NarrationAudioStore.deleteAfterListening,
@@ -511,8 +512,8 @@ final class DrivePrep: @unchecked Sendable {
             self.store.withCurrentKey(novelKey: job.novelKey) { key in
                 guard self.runningKey == job.key else { return self.done() }
                 guard let key else { return self.failed(job, "Couldn't read the novel's pronunciations") }
-                // Already in the voice that reads now: nothing to render.
-                if let e = self.store.entry(novelKey: job.novelKey, chapterPath: chapterPath), e.voice == key.text {
+                // Already in the voice that reads now, or narrated on the PC (PC voice wins): nothing to render.
+                if let e = self.store.entry(novelKey: job.novelKey, chapterPath: chapterPath), e.voice == key.text || NarrationVoiceKey.isPC(e.voice) {
                     self.store.removeWork(novelKey: job.novelKey, chapterPath: chapterPath)
                     return self.completed(job, chapterPath: chapterPath, title: ch.chapterName, next: ch.nextPath)
                 }

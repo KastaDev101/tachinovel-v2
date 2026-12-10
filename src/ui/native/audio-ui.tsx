@@ -32,6 +32,7 @@ import { chevron, confirmStep, esc, icon, panel, toast } from './panel.ts';
 
 const CSS = `
 .tn-audio-badge{color:var(--tint)}
+.tn-pc-badge{flex:none;font-size:var(--fs-caption2,11px);font-weight:600;line-height:1;padding:3px 6px;border-radius:6px;color:var(--tint);background:color-mix(in srgb,var(--tint) 14%,transparent);white-space:nowrap}
 .tn-ring{flex:none;color:var(--tint)}
 .tn-warn{color:var(--orange)}
 .row.tn-stack{flex-direction:column;align-items:stretch;gap:8px}
@@ -97,6 +98,7 @@ function badge(novelKey: string, chapterPath: string, downloaded: boolean): VNod
   const b = badges.value.get(`${novelKey}\u001f${chapterPath}`);
   // headphones.circle.fill from iOS; v1's drawn headphones until it arrives (or where there are no SF Symbols).
   if (b === 'audio') return <Icon name={AUDIO_SYMBOL in symbols.value ? AUDIO_SYMBOL : 'headphones'} size={17} class="chapter-dl tn-audio-badge" />;
+  if (b === 'pc') return <span class="chapter-dl tn-pc-badge" aria-label="Audio from the PC voice" data-testid="pc-voice-badge">PC voice</span>;
   if (typeof b === 'number') return <Ring value={b} label={`Making audio, ${Math.round(b * 100)} percent`} />;
   return downloaded ? <Icon name="arrow.down.circle.fill" size={17} class="chapter-dl" /> : null;
 }

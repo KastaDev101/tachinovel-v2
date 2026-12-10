@@ -37,6 +37,9 @@ final class GalleryDownloadJob: @unchecked Sendable {
     var failure: GalleryDownloadFailure?
     var lastEmit: TimeInterval = 0
     var fraction = 0.0
+    /// Bytes received by this call: files finished, and the current file so far (the page's throughput controller).
+    var doneBytes: Int64 = 0
+    var fileBytes: Int64 = 0
 
     init(id: String, dir: URL, specs: [GalleryDownloadSpec],
          progress: @escaping GalleryDownloader.Progress,
@@ -101,7 +104,7 @@ enum GalleryDownloadHold {
 }
 
 final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    typealias Progress = @Sendable (_ done: Int, _ total: Int, _ fraction: Double) -> Void
+    typealias Progress = @Sendable (_ done: Int, _ total: Int, _ fraction: Double, _ bytes: Int64) -> Void
     typealias Completion = @Sendable (Result<GalleryDownloadResult, GalleryDownloadFailure>) -> Void
 
     static let sessionId = "app.tachinovel.gallery-downloads"
@@ -130,6 +133,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 60
         cfg.timeoutIntervalForResource = 6 * 3600
+        cfg.httpMaximumConnectionsPerHost = 8 // the page's queue runs up to 8 posts at once (fewer per site)
         let made = URLSession(configuration: cfg, delegate: self, delegateQueue: ops)
         session = made
         let hlsCfg = URLSessionConfiguration.default
@@ -140,6 +144,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         hlsCfg.timeoutIntervalForRequest = 60
         hlsCfg.timeoutIntervalForResource = 600 // one piece or playlist
         hlsCfg.waitsForConnectivity = false
+        hlsCfg.httpMaximumConnectionsPerHost = 16 // several HLS posts, each fetching up to 4 pieces at once
         hlsSession = URLSession(configuration: hlsCfg, delegate: nil, delegateQueue: ops)
         // The shared downloader lives as long as the app: a strong capture is fine.
         made.getAllTasks { tasks in
@@ -273,6 +278,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         }
         var request = URLRequest(url: spec.url, timeoutInterval: 60)
         for (key, value) in spec.headers { request.setValue(value, forHTTPHeaderField: key) }
+        request.allowsCellularAccess = spec.cellular
         let task = session.downloadTask(with: request)
         task.taskDescription = "\(job.id)/\(spec.name)/\(spec.retag ? 1 : 0)"
         job.task = task
@@ -284,7 +290,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     private func finishJob(_ job: GalleryDownloadJob) {
         let files = job.done
         let busyName = GalleryEnhancer.shared.busyName(for: job.id)
-        job.progress(job.specs.count, job.specs.count, 0.99)
+        job.progress(job.specs.count, job.specs.count, 0.99, job.doneBytes)
         Task { [self] in
             let checked = await GalleryNormalize.run(files, busyName: busyName)
             queue.async { [self] in
@@ -293,7 +299,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
                 if jobs.isEmpty { GalleryDownloadHold.set(false) }
                 let manifest = GalleryDownloadManifest(expected: job.specs.map(\.name), skipped: job.skipped.map(\.name), complete: true)
                 GalleryDownloadFolder.writeManifest(manifest, to: job.dir)
-                job.progress(job.specs.count, job.specs.count, 1)
+                job.progress(job.specs.count, job.specs.count, 1, job.doneBytes)
                 job.completion(.success(GalleryDownloadResult(dir: job.dir.path, files: checked, skipped: job.skipped)))
             }
         }
@@ -317,8 +323,9 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         }
         let hls = GalleryHLSTask(spec: spec, dir: job.dir, session: hlsSession, queue: queue)
         job.hls = hls
-        hls.start(progress: { [weak self] fraction in
+        hls.start(progress: { [weak self] fraction, bytes in
             guard let self, self.jobs[job.id] === job, job.hls === hls else { return }
+            job.fileBytes = bytes
             self.emit(job, fileFraction: fraction * 0.98, force: false)
         }, completion: { [weak self] result in
             guard let self, self.jobs[job.id] === job, job.hls === hls else { return }
@@ -355,6 +362,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
 
     private func skipOrFail(_ job: GalleryDownloadJob, spec: GalleryDownloadSpec, _ failure: GalleryDownloadFailure) {
         guard GalleryHLSTask.skippable.contains(failure.code) else { return fail(job, failure) }
+        job.fileBytes = 0
         job.skipped.append(GalleryDownloadSkip(name: spec.name, code: failure.code, message: failure.message))
         job.index += 1
         emit(job, fileFraction: 0, force: true)
@@ -362,6 +370,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     }
 
     private func fileDone(_ job: GalleryDownloadJob, _ file: GalleryDownloadedFile) {
+        job.doneBytes += max(job.fileBytes, file.bytes)
+        job.fileBytes = 0
         job.done.append(file)
         job.index += 1
         emit(job, fileFraction: 0, force: true)
@@ -378,7 +388,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         let finished = min(job.index, total)
         let overall = total == 0 ? 1 : (Double(finished) + fileFraction) / Double(total)
         job.fraction = min(0.99, max(0, overall))
-        job.progress(finished, total, job.fraction)
+        job.progress(finished, total, job.fraction, job.doneBytes + job.fileBytes)
     }
 
     private func activeJob(_ task: URLSessionTask) -> GalleryDownloadJob? {
@@ -404,7 +414,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         guard let job = activeJob(downloadTask), job.failure == nil, job.index < job.specs.count else { return }
         let name = job.specs[job.index].name
         if let http = downloadTask.response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
-            job.failure = GalleryDownloadFailure(message: "\(name): the server answered HTTP \(http.statusCode)", code: "HTTP_\(http.statusCode)")
+            let status = http.statusCode
+            job.failure = GalleryDownloadFailure(message: "\(name): the server answered HTTP \(status)\(Self.retryAfter(http))", code: "HTTP_\(status)")
             downloadTask.cancel()
             return
         }
@@ -417,7 +428,20 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         if totalBytesExpectedToWrite > 0 {
             fraction = min(1, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
         }
+        job.fileBytes = totalBytesWritten
         emit(job, fileFraction: fraction, force: false)
+    }
+
+    /// " (retry after 30 s)" from a 429/503 answer's Retry-After (seconds or a date), else "". The page's queue reads it.
+    static func retryAfter(_ http: HTTPURLResponse) -> String {
+        guard http.statusCode == 429 || http.statusCode == 503, let raw = http.value(forHTTPHeaderField: "Retry-After") else { return "" }
+        let text = raw.trimmingCharacters(in: .whitespaces)
+        if let seconds = Double(text) { return " (retry after \(Int(max(0, seconds))) s)" }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        guard let date = format.date(from: text) else { return "" }
+        return " (retry after \(Int(max(0, date.timeIntervalSinceNow))) s)"
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
@@ -449,9 +473,11 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         if let error {
             return fail(job, GalleryDownloadFailure(message: "\(name): download failed (\(error.localizedDescription))", code: "NETWORK"))
         }
-        guard job.done.last?.name == name else {
+        guard let saved = job.done.last, saved.name == name else {
             return fail(job, GalleryDownloadFailure(message: "\(name): the download produced no file", code: "NETWORK"))
         }
+        job.doneBytes += max(job.fileBytes, saved.bytes)
+        job.fileBytes = 0
         job.index += 1
         emit(job, fileFraction: 0, force: true)
         next(job)

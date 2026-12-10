@@ -26,6 +26,9 @@ public enum NarrationAudioKind: String, Codable, Sendable, Equatable, CaseIterab
     case download
     /// "Prepare for the drive": deleted after listening, capped at DrivePrepPolicy.defaultCapBytes.
     case drive
+    /// "PC voice": narrated on the PC and copied in over USB (PCVoiceSync.swift). Plays whatever voice is chosen, wins
+    /// over audio made on the iPhone, never re-rendered; kept like a download.
+    case pc
 }
 
 // MARK: - Voice key
@@ -90,6 +93,12 @@ public struct NarrationVoiceKey: Equatable, Sendable {
     public static func family(of stored: String) -> Family {
         stored.hasPrefix("nephis|") ? .nephis : .kokoro
     }
+
+    /// PC voice audio is stored under "pc:<voice name>" (src/core/narration/pc-voice.ts pcVoiceKey).
+    public static let pcPrefix = "pc:"
+
+    /// The stored key is PC voice audio: always playable, never stale.
+    public static func isPC(_ stored: String) -> Bool { stored.hasPrefix(pcPrefix) }
 }
 
 /// Whether stored audio may play, given the current key for its novel.
@@ -103,6 +112,8 @@ public enum NarrationAudioFreshness: Equatable, Sendable {
     case other
 
     public static func of(stored: String, current: NarrationVoiceKey?) -> NarrationAudioFreshness {
+        // PC voice audio plays for its chapter whatever voice is chosen (and is never re-rendered).
+        if NarrationVoiceKey.isPC(stored) { return .fresh }
         guard let current else { return .other }
         if stored == current.text { return .fresh }
         return NarrationVoiceKey.family(of: stored) == current.family ? .stale : .other
@@ -129,10 +140,12 @@ public struct NarrationAudioEntry: Codable, Equatable, Sendable {
     public var textHash: String?
     /// The novel's name (a re-render's request names it).
     public var novelName: String?
+    /// PC voice: the SHA-256 of the audio as the PC sent it (the PC skips what the iPhone has).
+    public var sourceSha256: String?
 
     public init(novelKey: String, chapterPath: String, title: String, kind: NarrationAudioKind, voice: String, audioFile: String,
                 manifestFile: String, bytes: Int, durationMs: Double, sentences: Int, createdAt: Double, textHash: String? = nil,
-                novelName: String? = nil) {
+                novelName: String? = nil, sourceSha256: String? = nil) {
         self.novelKey = novelKey
         self.chapterPath = chapterPath
         self.title = title
@@ -146,6 +159,7 @@ public struct NarrationAudioEntry: Codable, Equatable, Sendable {
         self.createdAt = createdAt
         self.textHash = textHash
         self.novelName = novelName
+        self.sourceSha256 = sourceSha256
     }
 
     /// The novel key's source and path ("pluginId:novelPath": a source id has no colon).
@@ -170,6 +184,8 @@ public struct NarrationAudioIndex: Codable, Equatable, Sendable {
     /// A novel's folder and a chapter's file stem: short, fixed names (a chapter's audio is replaced in place).
     public static func folder(novelKey: String) -> String { "n" + NarrationAudioHash.fnv(novelKey) }
     public static func stem(chapterPath: String) -> String { "c" + NarrationAudioHash.fnv(chapterPath) }
+    /// PC voice audio's stem: its own names, so a render made on the iPhone meanwhile never overwrites it.
+    public static func pcStem(chapterPath: String) -> String { "p" + NarrationAudioHash.fnv(chapterPath) }
     /// The work folder of a chapter being rendered.
     public static func workFolder(novelKey: String, chapterPath: String) -> String {
         "w" + NarrationAudioHash.fnv(id(novelKey: novelKey, chapterPath: chapterPath))
@@ -186,7 +202,7 @@ public struct NarrationAudioIndex: Codable, Equatable, Sendable {
             let old = entries[i]
             // A drive request never turns a download into drive audio (it would then be deleted after listening).
             var e = e
-            if old.kind == .download { e.kind = .download }
+            if old.kind == .download, e.kind == .drive { e.kind = .download }
             entries[i] = e
             return old
         }

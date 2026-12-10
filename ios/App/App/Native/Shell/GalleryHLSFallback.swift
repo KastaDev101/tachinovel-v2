@@ -91,6 +91,7 @@ final class GalleryHLSFallback: @unchecked Sendable {
         self.completion = completion
         var options: [String: Any] = [:]
         if !spec.headers.isEmpty { options["AVURLAssetHTTPHeaderFieldsKey"] = spec.headers }
+        if !spec.cellular { options[AVURLAssetAllowsCellularAccessKey] = false } // Wi-Fi only
         let asset = AVURLAsset(url: spec.url, options: options)
         guard let made = GalleryAssetDownloads.shared.download(asset, title: spec.name, owner: self) else {
             return finish(.failure(GalleryDownloadFailure(message: "This video's format can't be saved yet.", code: "UNAVAILABLE")))

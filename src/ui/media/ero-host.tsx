@@ -1,0 +1,113 @@
+/**
+ * The ERO section's panes inside the sectioned shell (ero-section.ts builds what is in them). Each tab's pane is
+ * built the first time it shows and then kept (scroll and state stay); Saved and Recent rebuild when what they list
+ * changed while they were hidden, Downloads every time it comes back (its list moves on its own).
+ */
+import type { VNode } from 'preact';
+import { useEffect, useRef } from 'preact/hooks';
+import { pushV2 } from '../shell/routes.tsx';
+import type { BarTab } from '../shell/section-bar.tsx';
+import { eroReselect, eroTab, selectEroTab, type EroTab } from '../shell/sections.ts';
+import { buildEmbedded, buildEroHome, buildEroWatch, ensureEroSymbols, onGalleryStateChange, setEroPrivacy } from './ero-section.ts';
+import { openWatch, renderGalleries } from './media-ui.ts';
+
+const TABS: { id: EroTab; label: string; icon: string }[] = [
+  { id: 'home', label: 'Home', icon: 'flame.fill' },
+  { id: 'saved', label: 'Saved', icon: 'bookmark.fill' },
+  { id: 'downloads', label: 'Downloads', icon: 'arrow.down.circle.fill' },
+  { id: 'recent', label: 'Recent', icon: 'clock.fill' },
+  { id: 'watch', label: 'Watch', icon: 'play.rectangle.fill' },
+];
+
+/** The ERO bar's tabs. Watch also starts the feed of every video on a tap (its pane holds the other feeds). */
+export function eroBarTabs(): BarTab[] {
+  const tab = eroTab.value;
+  return TABS.map((t) => ({
+    id: t.id,
+    label: t.label,
+    icon: t.icon,
+    active: t.id === tab,
+    testId: `ero-tab-${t.id}`,
+    onClick: () => {
+      selectEroTab(t.id);
+      if (t.id === 'watch') openWatch();
+    },
+  }));
+}
+
+export function EroSection({ active }: { active: boolean }): VNode {
+  const tab = eroTab.value;
+  const panes = useRef(new Map<EroTab, HTMLElement>());
+  const built = useRef(new Set<EroTab>());
+  const dirty = useRef(new Set<EroTab>());
+  const lastShown = useRef<EroTab | null>(null);
+
+  useEffect(() => {
+    ensureEroSymbols();
+    onGalleryStateChange(() => {
+      dirty.current.add('saved');
+      dirty.current.add('recent');
+    });
+  }, []);
+
+  useEffect(() => setEroPrivacy(active), [active]);
+  useEffect(() => () => setEroPrivacy(false), []);
+
+  // Build (or rebuild) the pane of the tab that shows.
+  useEffect(() => {
+    if (!active) {
+      lastShown.current = null;
+      return;
+    }
+    const host = panes.current.get(tab);
+    if (!host) return;
+    const cameBack = lastShown.current !== tab;
+    lastShown.current = tab;
+    if (!built.current.has(tab)) {
+      built.current.add(tab);
+      if (tab === 'home') host.append(buildEroHome(() => pushV2({ name: 'settingsEro' })));
+      else if (tab === 'watch') host.append(buildEroWatch());
+      else buildEmbedded(tab, host);
+      dirty.current.delete(tab);
+      return;
+    }
+    if (tab === 'home' && cameBack) {
+      const list = host.querySelector<HTMLElement>('[data-ero-list]');
+      if (list) renderGalleries(list);
+    }
+    const embedded = tab === 'saved' || tab === 'downloads' || tab === 'recent';
+    if (embedded && cameBack && (tab === 'downloads' || dirty.current.has(tab))) {
+      dirty.current.delete(tab);
+      buildEmbedded(tab, host);
+    }
+  }, [tab, active]);
+
+  // Tapping the shown tab again: back to the top.
+  useEffect(() => {
+    let first = true;
+    return eroReselect.subscribe((r) => {
+      if (first) {
+        first = false;
+        return;
+      }
+      const host = panes.current.get(r.tab);
+      host?.querySelector<HTMLElement>('.screen-scroll, .tn-v .body')?.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }, []);
+
+  return (
+    <>
+      {TABS.map((t) => (
+        <div
+          key={t.id}
+          class={`tab-pane tn-ero-pane${active && t.id === tab ? ' is-active' : ''}`}
+          data-tab={`ero-${t.id}`}
+          inert={!active || t.id !== tab}
+          ref={(el) => {
+            if (el) panes.current.set(t.id, el);
+          }}
+        />
+      ))}
+    </>
+  );
+}
