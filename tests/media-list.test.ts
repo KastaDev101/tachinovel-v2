@@ -7,10 +7,11 @@
 import { describe, expect, it } from 'vitest';
 import type { FileStore } from '@v1/shared/contracts/platform.ts';
 import { MEDIA_FORMAT, type MediaPost } from '../src/core/media/contract.ts';
+import { RateGroup, retryAfterMs } from '../src/core/media/rate.ts';
 import { createMediaAdapter, type MediaHostDeps } from '../src/core/media/host.ts';
-import { cleanDetail, type ListItem, type ListPage, type MediaLimits, MediaService, type MediaServiceDeps, sortPosts } from '../src/core/media/service.ts';
+import { cleanDetail, factsFrom, factsJson, type ListItem, type ListPage, type MediaLimits, MediaService, type MediaServiceDeps, sortPosts } from '../src/core/media/service.ts';
 
-function store(): FileStore {
+export function store(): FileStore {
   const files = new Map<string, string>();
   return {
     root: '/mem',
@@ -63,7 +64,7 @@ function timer(): NonNullable<MediaServiceDeps['timer']> {
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
 /** A source whose lists pass the page, kind and the site filters on to the mock site as query parameters. */
-const SRC = (id: string, extra = '') => `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) {
+export const SRC = (id: string, extra = '') => `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) {
   const json = async (u) => JSON.parse((await ctx.http.get('https://${id}.test' + u)).text);
   const qs = (page, kind, f) => '?page=' + page + '&kind=' + (kind || '') + '&sort=' + ((f && f.sort) || '') + '&min=' + ((f && f.minMinutes) || '');
   return { id: '${id}', name: '${id}', site: 'https://${id}.test', version: '1.0.0', kinds: ['person'], ${extra}
@@ -89,11 +90,20 @@ interface Site {
   page: (src: string, pg: number, params: URLSearchParams) => { items: Card[]; hasNext: boolean };
   /** Photos on a post page (for "Both" lookups). */
   photos: (src: string, id: string) => number;
-  listDelay: number;
+  /** ms before a list page answers (a number, or per page). */
+  listDelay: number | ((pg: number) => number);
+  /** Answer a list request with this status instead (e.g. 429), with its headers. */
+  status: (src: string, pg: number) => { status: number; headers?: Record<string, string> } | undefined;
+  /** /list requests in flight right now, and the most at once. */
+  open: number;
+  peak: number;
+  /** A post page's length (default 60 s) and how long it takes. */
+  length: (src: string, id: string) => number;
+  postDelay: number;
 }
 
-function setup(limits: Partial<MediaLimits> = {}): { svc: MediaService; site: Site } {
-  const site: Site = { requests: [], page: () => ({ items: [], hasNext: false }), photos: () => 0, listDelay: 0 };
+export function setup(limits: Partial<MediaLimits> = {}, local: FileStore = store()): { svc: MediaService; site: Site; local: FileStore } {
+  const site: Site = { requests: [], page: () => ({ items: [], hasNext: false }), photos: () => 0, listDelay: 0, status: () => undefined, open: 0, peak: 0, length: () => 60, postDelay: 0 };
   const lib = {
     createMediaAdapter: (code: string, deps: Omit<MediaHostDeps, 'loadHtml' | 'wrapHtml' | 'aesCbcDecrypt'>, label?: string) =>
       createMediaAdapter(
@@ -113,7 +123,7 @@ function setup(limits: Partial<MediaLimits> = {}): { svc: MediaService; site: Si
   };
   const reply = (body: unknown) => ({ status: 200, url: '', text: JSON.stringify(body), headers: {} });
   const svc = new MediaService({
-    local: store(),
+    local,
     synced: store(),
     loadLib: () => Promise.resolve(lib),
     get: async (url) => {
@@ -121,14 +131,25 @@ function setup(limits: Partial<MediaLimits> = {}): { svc: MediaService; site: Si
       const src = u.host.replace(/\.test$/, '');
       site.requests.push(`${src}${u.pathname}${u.search}`);
       if (u.pathname === '/list') {
-        if (site.listDelay) await wait(site.listDelay);
-        const p = site.page(src, Number(u.searchParams.get('page') ?? '1'), u.searchParams);
-        return reply({ items: p.items.map((c) => ({ title: c.id, hasVideo: true, ...c })), hasNext: p.hasNext });
+        const pg = Number(u.searchParams.get('page') ?? '1');
+        site.open++;
+        site.peak = Math.max(site.peak, site.open);
+        try {
+          const ms = typeof site.listDelay === 'function' ? site.listDelay(pg) : site.listDelay;
+          if (ms) await wait(ms);
+          const st = site.status(src, pg);
+          if (st) return { status: st.status, url, text: '', headers: st.headers ?? {} };
+          const p = site.page(src, pg, u.searchParams);
+          return reply({ items: p.items.map((c) => ({ title: c.id, hasVideo: true, ...c })), hasNext: p.hasNext });
+        } finally {
+          site.open--;
+        }
       }
       if (u.pathname.startsWith('/post/')) {
         const id = u.pathname.slice(6);
         const n = site.photos(src, id);
-        return reply({ id, title: id, hasVideo: true, durationSec: 60, photos: Array.from({ length: n }, (_, i) => ({ url: `https://${src}.test/${i}.jpg` })), videos: [{ ref: 'v' }], groups: [] });
+        if (site.postDelay) await wait(site.postDelay);
+        return reply({ id, title: id, hasVideo: true, durationSec: site.length(src, id), photos: Array.from({ length: n }, (_, i) => ({ url: `https://${src}.test/${i}.jpg` })), videos: [{ ref: 'v' }], groups: [] });
       }
       return { status: 404, url, text: '', headers: {} };
     },
@@ -141,7 +162,7 @@ function setup(limits: Partial<MediaLimits> = {}): { svc: MediaService; site: Si
     timer: timer(),
     limits: { callMs: 2000, lookupMs: 500, progressMs: 10_000, batchMs: 20, ...limits },
   });
-  return { svc, site };
+  return { svc, site, local };
 }
 
 const listAsked = (site: Site, src: string): string[] => site.requests.filter((r) => r.startsWith(`${src}/list`));
@@ -206,23 +227,35 @@ describe('media.list: app-side deep sort', () => {
     expect(ready.done).toBe(true);
   });
 
-  it('stops at the budget (exhaustive:false, more:true); media.more reads further and re-sorts', async () => {
-    const { svc, site } = setup({ listPages: 3 });
-    await svc.add({ code: SRC('inf') }, { silent: true });
-    // An endless list: page N has lengths N, N+10 and N+20 minutes, so later pages hold longer posts.
-    site.page = (_s, pg) => ({ items: [pg, pg + 10, pg + 20].map((m, i) => ({ id: `p${pg}-${i}`, durationSec: m * 60 })), hasNext: true });
-    const args = { list: 'latest', sourceId: 'inf', filters: { sort: 'longest' }, lane: 'inf', limit: 50 };
+  it('first answer after the initial gather, then reads on in the background; shown positions never move', async () => {
+    const { svc, site } = setup({ listPages: 3, listMaxPages: 8 });
+    await svc.add({ code: SRC('inf', 'rate: { minGapMs: 0 },') }, { silent: true });
+    // An endless list: page N has lengths N, N+10 … N+90 minutes, so later pages hold longer posts.
+    site.page = (_s, pg) => ({ items: Array.from({ length: 10 }, (_, k) => ({ id: `p${pg}-${k}`, durationSec: (pg + 10 * k) * 60 })), hasNext: true });
+    site.listDelay = 15;
+    const args = { list: 'latest', sourceId: 'inf', filters: { sort: 'longest' }, lane: 'inf', limit: 4 };
     const r1 = await svc.list(args);
-    expect(r1).toMatchObject({ exhaustive: false, more: true, done: true, total: 9, scanned: { pages: 3, posts: 9 } });
-    expect(mins(r1.items)[0]).toBe(23);
-    const r2 = await svc.more('inf', { limit: 50, waitMs: 5000 });
-    expect(r2).toMatchObject({ exhaustive: false, more: true, total: 18, scanned: { pages: 6, posts: 18 } });
-    expect(mins(r2.items)[0]).toBe(26);
-    expect(isDesc(mins(r2.items))).toBe(true);
-    // The same list asked again keeps its buffer (no re-read).
-    const before = listAsked(site, 'inf').length;
-    expect((await svc.list(args)).total).toBe(18);
-    expect(listAsked(site, 'inf').length).toBe(before);
+    expect(r1).toMatchObject({ done: true, exhaustive: false, order: 'app' });
+    expect(r1.scanned.pages).toBeGreaterThanOrEqual(3);
+    expect(r1.scanned.pages).toBeLessThan(8);
+    const shown = r1.items.map((x) => x.id);
+    expect(isDesc(mins(r1.items))).toBe(true);
+    // Background reading goes on to the cap (8 pages) by itself, then idles (more:true: optional).
+    await wait(400);
+    const r2 = await svc.list({ ...args, limit: 50 });
+    expect(r2).toMatchObject({ reading: false, more: true, scanned: { pages: 8 } });
+    // The 4 positions already shown stay; the longer posts found later are sorted into the rest.
+    expect(r2.items.slice(0, 4).map((x) => x.id)).toEqual(shown);
+    expect(mins(r2.items.slice(4))[0]).toBe(98);
+    expect(isDesc(mins(r2.items.slice(4)))).toBe(true);
+    const r3 = await svc.more('inf', { limit: 50, waitMs: 5000 });
+    expect(r3.scanned.pages).toBe(11);
+    expect(r3.items.slice(0, 4).map((x) => x.id)).toEqual(shown);
+    // Scrolling near the end of what was read reads on without media.more.
+    const near = await svc.list({ ...args, offset: 90, limit: 20 });
+    expect(near.items.length).toBeGreaterThan(0);
+    await wait(300);
+    expect((await svc.list({ ...args, limit: 1 })).scanned.pages).toBeGreaterThan(11);
     await expect(svc.more('nobody')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });
@@ -307,30 +340,95 @@ describe('media.list: filters without a sort', () => {
     expect(last).toMatchObject({ exhaustive: true, done: true, total: 8, scanned: { pages: 8, posts: 80 } });
   });
 
-  it('answers once about a screen (24) of matches is in, and reads on only as the UI asks', async () => {
+  it('answers once about a screen (24) of matches is in, keeps 3 screens ahead, and reads on as the UI asks', async () => {
     const { svc, site } = setup();
-    await svc.add({ code: SRC('lazy') }, { silent: true });
+    await svc.add({ code: SRC('lazy', 'rate: { minGapMs: 0 },') }, { silent: true });
     site.page = (_s, pg) => ({ items: Array.from({ length: 10 }, (_, i) => ({ id: `p${pg}-${i}`, durationSec: 600 })), hasNext: true });
     const r = await svc.list({ list: 'latest', sourceId: 'lazy', lane: 'lazy', limit: 20 });
     expect(r.items).toHaveLength(20);
     expect(r).toMatchObject({ done: true, exhaustive: false, more: false });
-    await wait(30);
-    // A screen ahead of the 20 asked for: 44 posts = 5 pages, then it waits for the UI.
-    expect(listAsked(site, 'lazy')).toHaveLength(5);
-    const r2 = await svc.list({ list: 'latest', sourceId: 'lazy', lane: 'lazy', offset: 40, limit: 20 });
-    expect(r2.items.map((x) => x.id)[0]).toBe('p5-0');
+    expect(r.ended).toBeUndefined();
+    await wait(100);
+    // 3 screens ahead of the 20 asked for (92 posts = 10 pages), then 10 pages of lookahead while idle (plus at most
+    // the pages that were in flight).
+    const n = listAsked(site, 'lazy').length;
+    expect(n).toBeGreaterThanOrEqual(20);
+    expect(n).toBeLessThanOrEqual(26);
+    await wait(60);
+    expect(listAsked(site, 'lazy')).toHaveLength(n);
+    const r2 = await svc.list({ list: 'latest', sourceId: 'lazy', lane: 'lazy', offset: 400, limit: 20 });
+    expect(r2.items.map((x) => x.id)[0]).toBe('p41-0');
     expect(r2.items).toHaveLength(20);
   });
 
-  it('a filter that runs out of budget says so (more:true) and media.more reads the next pages', async () => {
-    const { svc, site } = setup({ listPages: 4 });
-    await svc.add({ code: SRC('rare') }, { silent: true });
-    site.page = (_s, pg) => ({ items: [{ id: `p${pg}`, durationSec: (pg % 6 === 0 ? 30 : 5) * 60 }], hasNext: true });
-    const r = await svc.list({ list: 'latest', sourceId: 'rare', filters: { minMinutes: 20 }, lane: 'rare' });
-    expect(r).toMatchObject({ items: [], done: true, exhaustive: false, more: true, scanned: { pages: 4 } });
-    const m = await svc.more('rare', { waitMs: 5000 });
-    expect(m.items.map((x) => x.id)).toEqual(['p6']);
-    expect(m.scanned.pages).toBe(8);
+  it('a sparse filter over an endless source keeps producing matches as offsets grow (no media.more)', async () => {
+    const { svc, site } = setup({ listPages: 2 });
+    await svc.add({ code: SRC('rare', 'rate: { minGapMs: 0, maxConcurrent: 8 },') }, { silent: true });
+    // One 20-40 min video every 3rd page, endless.
+    site.page = (_s, pg) => ({ items: [{ id: `p${pg}`, durationSec: (pg % 3 === 0 ? 30 : 5) * 60 }, { id: `q${pg}`, durationSec: 300 }], hasNext: true });
+    const args = { list: 'latest', sourceId: 'rare', filters: { minMinutes: 20, maxMinutes: 40 }, lane: 'rare', limit: 10 };
+    const got: string[] = [];
+    for (let offset = 0; offset < 60; offset += 10) {
+      const r = await svc.list({ ...args, offset });
+      expect(r.items).toHaveLength(10);
+      expect(r).toMatchObject({ more: false, exhaustive: false });
+      expect(r.ended).toBeUndefined();
+      got.push(...r.items.map((x) => x.id));
+    }
+    expect(got).toEqual(Array.from({ length: 60 }, (_, k) => `p${(k + 1) * 3}`));
+  });
+
+  it('pages that land out of order still give the site order', async () => {
+    const { svc, site } = setup();
+    await svc.add({ code: SRC('ooo', 'rate: { minGapMs: 0 },') }, { silent: true });
+    site.page = (_s, pg) => ({ items: [0, 1].map((i) => ({ id: `p${pg}-${i}`, durationSec: 600 })), hasNext: pg < 6 });
+    // Page 1 is the slowest, page 2 the fastest.
+    site.listDelay = (pg) => [0, 120, 5, 60, 10, 40, 1][pg] ?? 0;
+    const { items, last } = await readAll(svc, { list: 'latest', sourceId: 'ooo', lane: 'ooo' }, 5);
+    expect(items.map((x) => x.id)).toEqual([1, 2, 3, 4, 5, 6].flatMap((pg) => [`p${pg}-0`, `p${pg}-1`]));
+    expect(last.ended).toEqual({ reason: 'end' });
+    expect(site.peak).toBeGreaterThan(1);
+  });
+
+  it('never has more pages in flight than the source allows', async () => {
+    const { svc, site } = setup();
+    await svc.add({ code: SRC('cap', 'rate: { minGapMs: 0, maxConcurrent: 2 },') }, { silent: true });
+    site.listDelay = 20;
+    site.page = (_s, pg) => ({ items: [{ id: `p${pg}`, durationSec: 600 }], hasNext: pg < 30 });
+    const { items } = await readAll(svc, { list: 'latest', sourceId: 'cap', lane: 'cap' }, 10);
+    expect(items).toHaveLength(30);
+    expect(site.peak).toBe(2);
+  });
+
+  it('a 429 backs off (Retry-After) and recovers without losing a page', async () => {
+    const { svc, site } = setup();
+    await svc.add({ code: SRC('lim', 'rate: { minGapMs: 0 },') }, { silent: true });
+    site.page = (_s, pg) => ({ items: [{ id: `p${pg}`, durationSec: 600 }], hasNext: pg < 8 });
+    let hits = 0;
+    const times: number[] = [];
+    site.status = (_s, pg) => {
+      if (pg !== 3) return undefined;
+      times.push(Date.now());
+      return ++hits <= 2 ? { status: 429, headers: { 'retry-after': '0.2' } } : undefined;
+    };
+    const first = await svc.list({ list: 'latest', sourceId: 'lim', lane: 'lim', limit: 2, waitMs: 0 });
+    expect(first).toMatchObject({ reading: true, rate: { inFlight: expect.any(Number) as unknown } });
+    const { items, last } = await readAll(svc, { list: 'latest', sourceId: 'lim', lane: 'lim' }, 4);
+    expect(items.map((x) => x.id)).toEqual([1, 2, 3, 4, 5, 6, 7, 8].map((pg) => `p${pg}`));
+    expect(last).toMatchObject({ exhaustive: true, ended: { reason: 'end' } });
+    expect(times).toHaveLength(3);
+    expect((times[1] ?? 0) - (times[0] ?? 0)).toBeGreaterThanOrEqual(180);
+  });
+
+  it('stops when the site repeats itself (300 posts in a row already read) and says so', async () => {
+    const { svc, site } = setup({ listRepeat: 300 });
+    await svc.add({ code: SRC('rep', 'rate: { minGapMs: 0, maxConcurrent: 8 },') }, { silent: true });
+    // Page 3 onward serves pages 1-2 again, forever (hasNext stays true).
+    site.page = (_s, pg) => ({ items: Array.from({ length: 50 }, (_, i) => ({ id: `p${pg > 2 ? ((pg - 1) % 2) + 1 : pg}-${i}`, durationSec: 600 })), hasNext: true });
+    // Asking past the 100 real posts waits until reading stops.
+    const past = await svc.list({ list: 'latest', sourceId: 'rep', lane: 'rep', offset: 100, limit: 10, waitMs: 10_000 });
+    expect(past).toMatchObject({ items: [], ended: { reason: 'repeat' }, exhaustive: true, done: true, reading: false, scanned: { pages: 8 } });
+    expect((await svc.list({ list: 'latest', sourceId: 'rep', lane: 'rep', limit: 200 })).items).toHaveLength(100);
   });
 });
 
@@ -407,10 +505,12 @@ describe('media.list: dedupe, mix and cancel', () => {
     expect((await svc.list(args)).done).toBe(false);
     await wait(100);
     expect(svc.cancel('cx')).toEqual({ cancelled: true });
-    await wait(80);
+    expect((await svc.list({ ...args, waitMs: 0 })).ended === undefined).toBe(true); // asking again resumes…
+    expect(svc.cancel('cx')).toEqual({ cancelled: true }); // …so cancel again
+    await wait(400);
     const stopped = listAsked(site, 'cx').length;
-    expect(stopped).toBeLessThan(10);
-    await wait(120);
+    expect(stopped).toBeLessThan(15);
+    await wait(200);
     expect(listAsked(site, 'cx').length).toBe(stopped);
     // Asked again: it continues from the next page (no page read twice) and finishes.
     const r = await svc.list({ ...args, waitMs: 10_000, limit: 3 });
@@ -463,4 +563,147 @@ describe('post detail photos', () => {
     });
     expect(d.photos).toEqual([{ url: 'https://img.test/1.jpg', thumb: 'https://img.test/1s.jpg', width: 800 }, { url: 'https://img.test/2.jpg' }, { url: 'https://img.test/3.jpg' }]);
   });
+});
+
+describe('request pacing (rate.ts)', () => {
+  const t = (): NonNullable<MediaServiceDeps['timer']> => ({ set: (ms, cb) => setTimeout(cb, ms) as unknown as number, clear: (id) => clearTimeout(id) });
+  const ok = (status = 200, headers: Record<string, string> = {}) => ({ status, url: '', text: '', headers });
+
+  it('never runs more than the allowance at once, starts at 4 and climbs to the declared max after fast successes', async () => {
+    const g = new RateGroup(() => Date.now(), t());
+    g.setHint({ maxConcurrent: 5, minGapMs: 0 });
+    let open = 0;
+    let peak = 0;
+    const call = async () => {
+      open++;
+      peak = Math.max(peak, open);
+      await wait(5);
+      open--;
+      return ok();
+    };
+    await Promise.all(Array.from({ length: 6 }, () => g.fetch('https://a.test/x', call)));
+    expect(peak).toBe(4);
+    await Promise.all(Array.from({ length: 40 }, () => g.fetch('https://a.test/x', call)));
+    expect(peak).toBe(5);
+    expect(g.window()).toBe(5);
+  });
+
+  it('halves on 429, waits out Retry-After, retries, and keeps hosts apart', async () => {
+    const g = new RateGroup(() => Date.now(), t());
+    g.setHint({ maxConcurrent: 4, minGapMs: 0 });
+    // Starts at 4: one 429 halves it to 2.
+    let n = 0;
+    const at: number[] = [];
+    const t0 = Date.now();
+    const res = await g.fetch('https://b.test/x', () => {
+      at.push(Date.now() - t0);
+      return Promise.resolve(++n === 1 ? ok(429, { 'retry-after': '0.15' }) : ok());
+    });
+    expect(res.status).toBe(200);
+    expect(at).toHaveLength(2);
+    expect((at[1] ?? 0) - (at[0] ?? 0)).toBeGreaterThanOrEqual(140);
+    expect(g.window()).toBe(2);
+    // A 503 that never clears is handed back after two retries.
+    const bad = await g.fetch('https://c.test/x', () => Promise.resolve(ok(503)));
+    expect(bad.status).toBe(503);
+    expect(retryAfterMs({ 'retry-after': '2' }, 0)).toBe(2000);
+    expect(retryAfterMs({ 'retry-after': new Date(10_000).toUTCString() }, 4000)).toBe(6000);
+    expect(retryAfterMs({}, 0)).toBeUndefined();
+  });
+
+  it('spaces request starts by the minimum gap', async () => {
+    const g = new RateGroup(() => Date.now(), t());
+    g.setHint({ maxConcurrent: 4, minGapMs: 40 });
+    const at: number[] = [];
+    const t0 = Date.now();
+    await Promise.all(Array.from({ length: 4 }, () => g.fetch('https://d.test/x', () => (at.push(Date.now() - t0), Promise.resolve(ok())))));
+    for (let k = 1; k < at.length; k++) expect((at[k] ?? 0) - (at[k - 1] ?? 0)).toBeGreaterThanOrEqual(35);
+  });
+});
+
+describe('learned lengths and photo counts', () => {
+  it('are kept across sessions (no post read twice), compact on disk, and the old format still reads', async () => {
+    const first = setup();
+    await first.svc.add({ code: SRC('mem', 'rate: { minGapMs: 0 },') }, { silent: true });
+    first.site.page = () => ({ items: Array.from({ length: 10 }, (_, i) => ({ id: `p${i}` })), hasNext: false });
+    const r1 = await first.svc.list({ list: 'latest', sourceId: 'mem', filters: { minMinutes: 0, maxMinutes: 5 }, lane: 'm' });
+    expect(r1.items).toHaveLength(10);
+    expect(first.site.requests.filter((x) => x.startsWith('mem/post/'))).toHaveLength(10);
+    await first.svc.flush();
+    const disk = JSON.parse((await first.local.readText('media/durations.json')) ?? '{}') as { v: number; s: string[]; e: unknown[] };
+    expect(disk).toMatchObject({ v: 2, s: ['mem'] });
+    expect(disk.e).toHaveLength(10);
+    // A new session on the same device: every length is known, no post page is read.
+    const second = setup({}, first.local);
+    await second.svc.add({ code: SRC('mem', 'rate: { minGapMs: 0 },') }, { silent: true });
+    second.site.page = first.site.page;
+    const r2 = await second.svc.list({ list: 'latest', sourceId: 'mem', filters: { minMinutes: 0, maxMinutes: 5 }, lane: 'm' });
+    expect(r2.items).toHaveLength(10);
+    expect(second.site.requests.filter((x) => x.startsWith('mem/post/'))).toHaveLength(0);
+    expect(factsFrom({ 'a|x': 60, 'b|y': 'bad' })).toEqual(new Map([['a|x', 60]]));
+    expect(factsFrom(JSON.parse(factsJson(new Map([['a|x', 60], ['b|y|z', 7]]))))).toEqual(new Map([['a|x', 60], ['b|y|z', 7]]));
+  });
+});
+
+/**
+ * Throughput: a fake endless source, 30 posts a page, 1 in 10 a 20-40 min video, 40 ms per request (list and post
+ * pages), the default pacing (4 → 6 at once, 50 ms apart). A scroll step = the UI asking for the next 24 tiles, then
+ * 300 ms of reading. Before = the old per-page path (one media.latest page per step); after = media.list.
+ * BENCH=1 also runs the no-card-length cases (every post needs a lookup) and prints a table.
+ */
+describe('throughput: pages and matches per scroll step', () => {
+  const STEP_PAUSE = 300;
+  const f = { minMinutes: 20, maxMinutes: 40 };
+  async function bench(opts: { cards: boolean; steps: number; extra?: string; path: 'old' | 'new' }) {
+    const { svc, site } = setup();
+    await svc.add({ code: SRC('bench', opts.extra ?? '') }, { silent: true });
+    site.listDelay = 40;
+    site.postDelay = 40;
+    const len = (id: string) => (Number(id.split('-')[1]) % 10 === 3 ? 25 : 5) * 60;
+    site.length = (_s, id) => len(id);
+    site.page = (_s, pg) => ({ items: Array.from({ length: 30 }, (_, i) => ({ id: `p${pg}-${i}`, ...(opts.cards ? { durationSec: len(`p${pg}-${i}`) } : {}) })), hasNext: pg < 2000 });
+    const pages = () => listAsked(site, 'bench').length;
+    const t0 = Date.now();
+    const perStep: { pages: number; matches: number; ms: number }[] = [];
+    let before = 0;
+    let shown = 0;
+    for (let k = 0; k < opts.steps; k++) {
+      const s0 = Date.now();
+      const got = opts.path === 'old' ? (await svc.latest('bench', k + 1, 'all', f, 'old')).items.length : (await svc.list({ list: 'latest', sourceId: 'bench', filters: f, lane: 'new', offset: shown, limit: 24, waitMs: 25_000 })).items.length;
+      shown += got;
+      const ms = Date.now() - s0;
+      await wait(STEP_PAUSE);
+      perStep.push({ pages: pages() - before, matches: got, ms });
+      before = pages();
+    }
+    const secs = (Date.now() - t0) / 1000;
+    svc.cancel('new');
+    const avg = (pick: (x: { pages: number; matches: number; ms: number }) => number) => perStep.reduce((n, x) => n + pick(x), 0) / perStep.length;
+    return { pagesPerStep: avg((x) => x.pages), matchesPerStep: avg((x) => x.matches), stepMs: Math.round(avg((x) => x.ms)), pagesPerSec: pages() / secs, lookups: site.requests.filter((r) => r.startsWith('bench/post/')).length };
+  }
+
+  it('cards with lengths: 8x the matches and ~9x the pages per scroll step of the old per-page path', async () => {
+    const old = await bench({ cards: true, steps: 4, path: 'old' });
+    const now = await bench({ cards: true, steps: 4, path: 'new' });
+    console.log('[bench] cards with lengths', JSON.stringify({ old, new: now }));
+    // Measured 9.25 vs 1 pages and 16.2 vs 2.8 pages/s (the 50 ms default gap is the cap); margins left for slow CI.
+    expect(now.pagesPerStep).toBeGreaterThanOrEqual(6 * old.pagesPerStep);
+    expect(now.pagesPerSec).toBeGreaterThanOrEqual(3 * old.pagesPerSec);
+    expect(now.matchesPerStep).toBe(24);
+    expect(old.matchesPerStep).toBeLessThanOrEqual(3);
+  }, 30_000);
+
+  it.runIf(process.env.BENCH === '1')('no card lengths (every video needs a lookup), default and permissive pacing', async () => {
+    const rows = {
+      oldCards: await bench({ cards: true, steps: 4, path: 'old' }),
+      oldNoCards: await bench({ cards: false, steps: 3, path: 'old' }),
+      newNoCards: await bench({ cards: false, steps: 2, path: 'new' }),
+      newNoCardsFastSite: await bench({ cards: false, steps: 2, path: 'new', extra: 'rate: { minGapMs: 0, maxConcurrent: 8 },' }),
+      newCardsFastSite: await bench({ cards: true, steps: 4, path: 'new', extra: 'rate: { minGapMs: 0, maxConcurrent: 8 },' }),
+    };
+    console.log('[bench] no card lengths', JSON.stringify(rows));
+    expect(rows.newNoCards.matchesPerStep).toBeGreaterThan(rows.oldNoCards.matchesPerStep);
+    // A site that allows it (no start gap, 8 at once): 10x+ the old path's pages per second (measured ~19x).
+    expect(rows.newCardsFastSite.pagesPerSec).toBeGreaterThanOrEqual(10 * rows.oldCards.pagesPerSec);
+  }, 120_000);
 });

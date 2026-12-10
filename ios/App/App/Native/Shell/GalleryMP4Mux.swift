@@ -1,6 +1,7 @@
 //
-//  GalleryMP4Mux.swift — writes one plain MP4 (ftyp, a 64-bit mdat, moov at the end) from H.264 access units and
-//  AAC / MPEG audio frames that GalleryTSDemux.swift pulls out of an HLS stream's MPEG-TS segments. Nothing is
+//  GalleryMP4Mux.swift — writes one plain MP4 (ftyp, a 64-bit mdat, moov at the end) from H.264 / HEVC access units
+//  and AAC / MPEG / AC-3 / E-AC-3 audio frames that GalleryTSDemux.swift pulls out of an HLS stream's MPEG-TS segments
+//  (HEVC as 'hvc1', the form the iPhone's players accept; AC-3 as 'ac-3' + dac3, E-AC-3 as 'ec-3' + dec3). Nothing is
 //  re-encoded: the samples are copied as they are, so the file plays in the web view's <video> and the native player
 //  like any downloaded MP4. Sample data goes straight to disk a segment at a time; only the sample tables stay in
 //  memory. The same algorithm was checked on the PC against ffmpeg-made streams (frame counts, clean decode, A/V
@@ -45,6 +46,18 @@ struct MP4BoxWriter {
     }
 }
 
+enum MP4VideoCodec {
+    case avc
+    case hevc
+}
+
+enum MP4AudioCodec {
+    /// AAC or MPEG audio, described by an esds box.
+    case mpeg
+    case ac3
+    case eac3
+}
+
 struct MP4VideoInfo {
     let sps: [UInt8]
     let pps: [UInt8]
@@ -54,15 +67,21 @@ struct MP4VideoInfo {
     let chroma: Int
     let depthLuma: Int
     let depthChroma: Int
+    var codec: MP4VideoCodec = .avc
+    /// The whole avcC / hvcC record when CoreMedia made it (GalleryTSCodecs.swift); nil: avcC built from the fields.
+    var record: [UInt8]?
 }
 
 struct MP4AudioInfo {
     let rate: Int
     let channels: Int
-    /// MPEG-4 object type indication: 0x40 AAC, 0x6B MPEG-1 audio, 0x69 MPEG-2 audio.
+    /// MPEG-4 object type indication: 0x40 AAC, 0x6B MPEG-1 audio, 0x69 MPEG-2 audio (unused for AC-3 / E-AC-3).
     let oti: UInt8
     /// AudioSpecificConfig (AAC only).
     let asc: [UInt8]?
+    var codec: MP4AudioCodec = .mpeg
+    /// The dac3 / dec3 record body (AC-3 / E-AC-3 only).
+    var record: [UInt8]?
 }
 
 private struct MP4Chunk {
@@ -371,7 +390,7 @@ final class MP4Muxer {
         guard let info = video else { return }
         w.full("stsd") { x in
             x.u32(1)
-            x.box("avc1") { e in
+            x.box(info.codec == .hevc ? "hvc1" : "avc1") { e in
                 e.zeros(6)
                 e.u16(1)
                 e.zeros(16)
@@ -384,7 +403,13 @@ final class MP4Muxer {
                 e.zeros(32)
                 e.u16(0x18)
                 e.u16(0xFFFF)
-                e.box("avcC") { c in MP4Tables.avcC(&c, info) }
+                if info.codec == .hevc {
+                    e.box("hvcC") { c in c.bytes(info.record ?? []) }
+                } else if let record = info.record {
+                    e.box("avcC") { c in c.bytes(record) }
+                } else {
+                    e.box("avcC") { c in MP4Tables.avcC(&c, info) }
+                }
             }
         }
         MP4Tables.stts(&w, durations)
@@ -414,16 +439,22 @@ final class MP4Muxer {
         guard let info = audio else { return }
         w.full("stsd") { x in
             x.u32(1)
-            x.box("mp4a") { e in
+            let entry = info.codec == .ac3 ? "ac-3" : info.codec == .eac3 ? "ec-3" : "mp4a"
+            x.box(entry) { e in
                 e.zeros(6)
                 e.u16(1)
                 e.zeros(8)
-                e.u16(UInt16(info.channels > 0 ? info.channels : 2))
+                // AC-3 / E-AC-3 entries carry 2 here (the real layout is in dac3 / dec3).
+                e.u16(info.codec != .mpeg ? 2 : UInt16(info.channels > 0 ? info.channels : 2))
                 e.u16(16)
                 e.u16(0)
                 e.u16(0)
                 e.u32(UInt32(clamping: info.rate << 16))
-                e.full("esds") { d in MP4Tables.esds(&d, info) }
+                switch info.codec {
+                case .mpeg: e.full("esds") { d in MP4Tables.esds(&d, info) }
+                case .ac3: e.box("dac3") { d in d.bytes(info.record ?? []) }
+                case .eac3: e.box("dec3") { d in d.bytes(info.record ?? []) }
+                }
             }
         }
         MP4Tables.stts(&w, audioDurations)

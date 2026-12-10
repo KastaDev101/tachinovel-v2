@@ -19,6 +19,7 @@ import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
 import type { GroupKind, MediaAdapter, MediaFilterSupport, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaSort, MediaStream, MediaWithin, PostFilter } from './contract.ts';
 import { probeLength } from './probe.ts';
 import { mediaUrl } from './blocklist.ts';
+import { RateGroup } from './rate.ts';
 import { APP_SORTS, DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN, type MediaSortEntry } from './contract.ts';
 import type { MediaHttpResponse } from './contract.ts';
 import { isAiMade, isAiTag } from './ai-filter.ts';
@@ -174,7 +175,8 @@ export interface HiddenEntry {
 }
 
 const hideKey = (name: string): string => name.trim().toLowerCase();
-const MAX_DURATIONS = 5000;
+/** Learned lengths and photo counts kept (each), least recently used dropped first. */
+const MAX_DURATIONS = 50_000;
 /** Post pages read per list page to learn lengths (3 at a time) while a length filter is on. */
 const DURATION_LOOKUPS = 24;
 const LENGTHS_PER_CALL = 12;
@@ -187,6 +189,47 @@ const SYNC_PAGES = 8;
 const SYNC_FIRST_EMPTY_STOP = 2;
 
 /** How many post pages the app may open per list page for this adapter (its lookupBudget, else the default). */
+/**
+ * Learned per-post numbers (lengths, photo counts) on disk, compact and in recency order:
+ * { v: 2, s: [sourceId…], e: [[sourceIndex, postId, n]…] }. The first format ({ "source|post": n }) still reads.
+ */
+export function factsFrom(raw: unknown): Map<string, number> {
+  const m = new Map<string, number>();
+  if (!raw || typeof raw !== 'object') return m;
+  const o = raw as { v?: unknown; s?: unknown; e?: unknown };
+  if (o.v === 2 && Array.isArray(o.s) && Array.isArray(o.e)) {
+    const src = o.s as unknown[];
+    for (const row of o.e as unknown[]) {
+      if (!Array.isArray(row)) continue;
+      const [si, id, n] = row as [unknown, unknown, unknown];
+      const sid = typeof si === 'number' ? src[si] : undefined;
+      if (typeof sid === 'string' && typeof id === 'string' && typeof n === 'number' && Number.isFinite(n)) m.set(`${sid}|${id}`, n);
+    }
+    return m;
+  }
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) if (typeof v === 'number' && Number.isFinite(v)) m.set(k, v);
+  return m;
+}
+
+export function factsJson(m: Map<string, number>): string {
+  const src: string[] = [];
+  const at = new Map<string, number>();
+  const e: [number, string, number][] = [];
+  for (const [k, n] of m) {
+    const cut = k.indexOf('|');
+    if (cut < 0) continue;
+    const sid = k.slice(0, cut);
+    let si = at.get(sid);
+    if (si === undefined) {
+      si = src.length;
+      src.push(sid);
+      at.set(sid, si);
+    }
+    e.push([si, k.slice(cut + 1), n]);
+  }
+  return JSON.stringify({ v: 2, s: src, e });
+}
+
 export function lookupBudgetOf(a: Pick<MediaAdapter, 'lookupBudget'>, fallback: number): number {
   const b = a.lookupBudget;
   return typeof b === 'number' && Number.isFinite(b) && b >= 0 ? Math.min(fallback, Math.floor(b)) : fallback;
@@ -275,6 +318,7 @@ export interface MediaHostLib {
       cookie?(url: string, name: string): string;
       storage?: { get(key: string): Promise<string | null>; set(key: string, value: string | null): Promise<void> };
       sleep?(ms: number): Promise<void>;
+      maxConcurrent?: number;
     },
     label?: string,
   ): MediaAdapter;
@@ -319,10 +363,14 @@ export interface MediaLimits {
   progressMs: number;
   /** Other batched writes (group covers, learned lengths) wait this long. */
   batchMs: number;
-  /** One media.list gather run (and each media.more) reads at most this many pages, posts and milliseconds. */
+  /** App sort: the initial gather before the first answer (and each media.more) is at most this many pages, posts, ms. */
   listPages: number;
   listPosts: number;
   listMs: number;
+  /** App sort: pages read in the background after the first answer (more when the reader nears the end). */
+  listMaxPages: number;
+  /** Reading ends after this many posts in a row that were already read (the site repeating itself). */
+  listRepeat: number;
 }
 
 /**
@@ -343,7 +391,7 @@ interface LookupCtl {
   ended: boolean;
 }
 
-export const DEFAULT_LIMITS: MediaLimits = { callMs: 20_000, lookupMs: 1200, progressMs: 10_000, batchMs: 3000, listPages: 25, listPosts: 1000, listMs: 20_000 };
+export const DEFAULT_LIMITS: MediaLimits = { callMs: 20_000, lookupMs: 1200, progressMs: 10_000, batchMs: 3000, listPages: 25, listPosts: 1000, listMs: 20_000, listMaxPages: 200, listRepeat: 300 };
 /** A list page carries at most this many posts (a broken or hostile adapter can't push megabyte pages over the bridge). */
 export const MAX_PAGE_ITEMS = 500;
 /** Group pages (people, series, genres) at most this many (a group is ~10x smaller than a post). */
@@ -711,9 +759,10 @@ interface ListSpec {
 export type ListItem = MediaPost & { sourceId: string };
 
 /**
- * A media.list answer. `items`: the slice [offset, offset+limit) of the list in its final order (site order: may be
- * short while gathering, never reordered; app sort: empty until the gather ends). `done`: this slice won't change.
- * `exhaustive`: the whole list was read. `more`: media.more can read further. `order`: who ordered it.
+ * A media.list answer. `items`: the slice [offset, offset+limit) of the list (site order: may be short while reading,
+ * never reordered; app sort: empty until the initial gather is done, and positions handed out never move).
+ * `done`: this slice won't change. `exhaustive`: the whole list was read. `more`: an app sort is idle past its
+ * background cap (media.more reads on; scrolling near the end also does). `order`: who ordered it.
  */
 export interface ListPage {
   items: ListItem[];
@@ -724,8 +773,21 @@ export interface ListPage {
   scanned: { pages: number; posts: number };
   order: 'site' | 'app';
   failed: string[];
+  /** Pages are being read right now. */
+  reading: boolean;
+  /** The sources' requests in flight, and until when they wait after a 429/503 (ms since epoch). */
+  rate: { inFlight: number; backoffUntil?: number };
+  /** Reading stopped for good: the list's end, the site repeating itself, an error; or paused by media.cancel. */
+  ended?: { reason: 'end' | 'repeat' | 'cancel' | 'error' };
 }
 
+/** A page read by a media.list gather, waiting for its round to commit. */
+type Landed = { kind: 'ok'; items: ListItem[]; rawKeys: string[]; hasNext: boolean; raw: number } | { kind: 'retry' } | { kind: 'error'; err: unknown };
+
+/**
+ * A media.list buffer. Pages are fetched in parallel and committed in rounds (round r = page r of every list, page =
+ * round - shift); a list that failed and is retried later gets a shift so its pages join the current round.
+ */
 interface Gather {
   key: string;
   spec: ListSpec;
@@ -733,30 +795,71 @@ interface Gather {
   appSort: MediaSort | null;
   /** Per list: the filters the site is asked for. */
   plans: MediaFilters[];
+  /** Per list: its source's request pacing. */
+  rates: (RateGroup | undefined)[];
   buf: ListItem[];
+  /** Keys of the posts in buf. */
   seen: Set<string>;
-  sorted: ListItem[] | null;
-  next: number[];
-  open: boolean[];
-  /** Lists (part indexes) whose last page failed: retried on media.more or the next ask after an error. */
+  /** Keys of every post read (matching or not), for the repeat stop. */
+  seenRaw: Set<string>;
+  /** Posts in a row that were already read before (the site repeating itself). */
+  dry: number;
+  /** App sort: the order shown (frozen prefix + sorted rest); null or short = re-sort on the next answer. */
+  order: ListItem[] | null;
+  /** App sort: positions handed out (they never move). */
+  frozen: number;
+  /** Next round to commit. */
+  round: number;
+  nextRound: number[];
+  /** Last round of each list (Infinity until its end is known; below `round` once ended or failed). */
+  endRound: number[];
+  shift: number[];
+  /** Bumped when a list fails or is retried: answers from before are dropped. */
+  epoch: number[];
+  failPage: number[];
+  landed: Map<number, Landed>[];
+  /** Per list and round: does the list go on past that page (lookups of the next page wait for it). */
+  cont: Map<number, { p: Promise<boolean>; set: (v: boolean) => void }>[];
+  /** Per list and round: that page's checks are done (the next page's start then: checks go in page order). */
+  checked: Map<number, { p: Promise<boolean>; set: (v: boolean) => void }>[];
+  inFlight: number[];
+  /** Rounds to fetch again (posts left unchecked). */
+  reissue: number[][];
+  attempts: Map<string, number>;
+  /** Lists (part indexes) that failed: retried on media.more or the next ask after an error. */
   failed: Set<number>;
   pages: number;
   posts: number;
-  running: boolean;
-  stop: 'exhausted' | 'budget' | 'demand' | 'cancelled' | 'error' | null;
-  exhaustive: boolean;
+  startedAt: number;
+  /** App sort: the initial gather is done and answers can page the sorted buffer. */
+  firstReady: boolean;
+  /** Read at least this many pages (app sort: the background cap; media.more raises it). */
+  minPages: number;
   /** How far the UI has asked (offset + limit). */
   demand: number;
-  waiters: Set<() => void>;
+  /** Site order: the demand whose 3 screens were covered, and the pages read by then (lookahead base). */
+  coveredFor: number;
+  coveredAt: number;
+  /** media.cancel: no new pages until asked again. */
+  paused: boolean;
+  /** Evicted or refreshed. */
+  dead: boolean;
+  ended: { reason: 'end' | 'repeat' | 'error' } | null;
   error: unknown;
-  /** Bumped to stop the running gather (cancel, eviction). */
-  gen: number;
+  waiters: Set<() => void>;
+  readyTimer?: number;
 }
 
 /** About a screen of tiles: a site-order call answers once this much of its slice is in. */
 export const LIST_SCREEN = 24;
 /** Gathered lists kept per session. */
 const LIST_BUFFERS = 4;
+/** Site order: a call waiting for its screen answers with the matches it has after this long. */
+export const LIST_PARTIAL_MS = 1500;
+/** Site order: pages read ahead of what covers the reader's 3 screens, while idle. */
+export const LIST_LOOKAHEAD = 10;
+/** A list's page numbers stop here (endless lists). */
+const MAX_LIST_PAGE = 2000;
 
 /** media.list arguments → what to list. `list`: latest | search | group | feed | mix (with parts). */
 function listSpecOf(v: unknown): ListSpec {
@@ -863,8 +966,15 @@ export class MediaService {
   }
 
   private build(lib: MediaHostLib, code: string, label: string): MediaAdapter {
-    return this.guard(this.create(lib, code, label));
+    const rate = new RateGroup(() => this.d.now(), this.d.timer);
+    const a = this.guard(this.create(lib, code, label, rate));
+    rate.setHint((a as { rate?: unknown }).rate);
+    this.rates.set(a, rate);
+    return a;
   }
+
+  /** Each adapter's request pacing (rate.ts). */
+  private rates = new WeakMap<MediaAdapter, RateGroup>();
 
   /**
    * The adapter with a deadline on every site call (limits.callMs, 20 s): a call that hangs fails with a retryable
@@ -907,11 +1017,13 @@ export class MediaService {
     });
   }
 
-  private create(lib: MediaHostLib, code: string, label: string): MediaAdapter {
+  private create(lib: MediaHostLib, code: string, label: string, rate?: RateGroup): MediaAdapter {
     return lib.createMediaAdapter(
       code,
       {
-        get: (u, h, b) => this.d.get(u, h, b),
+        get: (u, h, b) => (rate ? rate.fetch(u, () => this.d.get(u, h, b)) : this.d.get(u, h, b)),
+        // The pacing above decides how many run at once (up to 8); the host's own cap stays out of its way.
+        maxConcurrent: 16,
         log: (l, m) => this.d.log(l, m),
         ...(this.d.sha256Hex ? { sha256Hex: (t: string) => this.d.sha256Hex?.(t) ?? '' } : {}),
         ...(this.d.cookie ? { cookie: (u: string, n: string) => this.d.cookie?.(u, n) ?? '' } : {}),
@@ -1401,10 +1513,10 @@ export class MediaService {
    * (remembered in media/durations.json; at most DURATION_LOOKUPS reads per page, 3 at a time). Once a page has known
    * lengths, a video whose length stays unknown is left out, so the filter means what it says.
    */
-  private async filtered(sourceId: string, a: MediaAdapter, res: MediaPage<MediaPost>, f: MediaFilters, lane?: unknown, ms?: number): Promise<MediaListPage> {
-    const ctl = this.lookupCtl(lane, ms);
+  private async filtered(sourceId: string, a: MediaAdapter, res: MediaPage<MediaPost>, f: MediaFilters, lane?: unknown, ms?: number, stop?: () => boolean, budget?: number): Promise<MediaListPage> {
+    const ctl = this.lookupCtl(lane, ms, stop);
     try {
-      return await this.filteredIn(sourceId, a, res, f, ctl);
+      return await this.filteredIn(sourceId, a, res, f, ctl, budget);
     } finally {
       ctl.end();
     }
@@ -1415,7 +1527,7 @@ export class MediaService {
    * spent or a newer request in the same lane (or media.cancel) makes this one stale. Reads already running finish
    * in the background and are remembered (a later page or media.photoCounts / media.lengths picks them up).
    */
-  private lookupCtl(lane: unknown, ms?: number): LookupCtl {
+  private lookupCtl(lane: unknown, ms?: number, stop?: () => boolean): LookupCtl {
     const name = typeof lane === 'string' && lane ? lane.slice(0, 200) : null;
     const gen = name ? this.bumpLane(name) : 0;
     const t = this.d.timer;
@@ -1432,7 +1544,7 @@ export class MediaService {
         })
       : null;
     const ctl: LookupCtl = {
-      over: () => timedOut || (name !== null && this.lanes.get(name) !== gen),
+      over: () => timedOut || (name !== null && this.lanes.get(name) !== gen) || stop?.() === true,
       wait: async (p) => {
         await (deadline ? Promise.race([p, deadline]) : p);
       },
@@ -1447,7 +1559,7 @@ export class MediaService {
   }
 
   /** Lookups for one page, 3 at a time, under the page's control; returns once done or the budget is over. */
-  private async runLookups(todo: MediaPost[], ctl: LookupCtl, job: (x: MediaPost) => Promise<void>, what: string): Promise<void> {
+  private async runLookups(todo: MediaPost[], ctl: LookupCtl, job: (x: MediaPost) => Promise<void>, what: string, workers = 3): Promise<void> {
     let i = 0;
     const worker = async (): Promise<void> => {
       while (i < todo.length && !ctl.over()) {
@@ -1461,7 +1573,7 @@ export class MediaService {
         if (ctl.ended) void this.scheduleBatch();
       }
     };
-    await ctl.wait(Promise.all([worker(), worker(), worker()]));
+    await ctl.wait(Promise.all(Array.from({ length: Math.max(1, workers) }, () => worker())));
   }
 
   private lanes = new Map<string, number>();
@@ -1482,9 +1594,10 @@ export class MediaService {
     // A media.list gather in this lane stops after the page it is reading (its buffer is kept; asking again resumes).
     const key = this.listLanes.get(name);
     const g = key ? this.gathers.get(key) : undefined;
-    if (g?.running) {
-      g.gen++;
+    if (g && !g.ended && !g.paused) {
+      g.paused = true;
       hit = true;
+      this.wake(g);
     }
     for (const l of [...this.lanes.keys()]) {
       if (l !== name && !l.startsWith(`${name}#`)) continue;
@@ -1494,7 +1607,7 @@ export class MediaService {
     return { cancelled: hit };
   }
 
-  private async filteredIn(sourceId: string, a: MediaAdapter, res: MediaPage<MediaPost>, f: MediaFilters, ctl: LookupCtl): Promise<MediaListPage> {
+  private async filteredIn(sourceId: string, a: MediaAdapter, res: MediaPage<MediaPost>, f: MediaFilters, ctl: LookupCtl, budgetOverride?: number): Promise<MediaListPage> {
     // A length range the site filters itself (filters.duration declared) needs no post-page reads here.
     const lengthRange = (f.minMinutes !== undefined || f.maxMinutes !== undefined) && filterSupportOf(a.filters)?.duration !== true;
     const wantsLength = lengthRange || f.sort === 'longest' || f.sort === 'shortest';
@@ -1516,7 +1629,9 @@ export class MediaService {
       }
     }
     // Post pages this adapter lets the app open for this page (0 = its lists carry all it knows).
-    const budget = lookupBudgetOf(a, DURATION_LOOKUPS);
+    const budget = budgetOverride ?? lookupBudgetOf(a, DURATION_LOOKUPS);
+    // As many reads at once as the source's pacing allows (it queues the rest, in page order).
+    const workers = Math.max(3, this.rates.get(a)?.window() ?? 3);
     // Posts whose check didn't finish in time (or was cancelled): left out of the page, handed back as `pending`.
     let unchecked: MediaPost[] = [];
     if (f.type === 'both' && budget > 0) {
@@ -1526,7 +1641,13 @@ export class MediaService {
         todo,
         ctl,
         async (x) => {
-          const d = cleanDetail(await a.post(x.id));
+          // Learned meanwhile (another page or list had the same post): no second read.
+          const c = this.photoCounts?.get(postKey(sourceId, x.id));
+          if (c !== undefined) {
+            x.photoCount = c;
+            return;
+          }
+          const d = await this.postOnce(sourceId, a, x.id);
           x.photoCount = d.photos.length;
           this.rememberPhotoCount(sourceId, x.id, d.photos.length);
           if (x.durationSec === undefined && d.durationSec !== undefined) {
@@ -1535,6 +1656,7 @@ export class MediaService {
           }
         },
         `photos of a ${sourceId} post not found`,
+        workers,
       );
       if (ctl.over()) unchecked = todo.filter((x) => x.photoCount === undefined);
     }
@@ -1544,12 +1666,14 @@ export class MediaService {
         todo,
         ctl,
         async (x) => {
-          const d = await this.lengthOf(a, x.id);
+          const k = this.durations?.get(postKey(sourceId, x.id));
+          const d = k ?? (await this.lengthOnce(sourceId, a, x.id));
           if (d === undefined) return;
           x.durationSec = d;
           this.rememberDuration(sourceId, x.id, d);
         },
         `length of a ${sourceId} post not found`,
+        workers,
       );
       if (lengthRange && res.items.some((x) => x.hasVideo && x.durationSec !== undefined)) {
         if (ctl.over()) unchecked = [...new Set([...unchecked, ...todo.filter((x) => x.durationSec === undefined)])];
@@ -1646,6 +1770,33 @@ export class MediaService {
   }
 
   /** One post's video length: the post page's, else read from its first video (probe.ts). */
+  /** One read of a post page at a time per post (pages read in parallel may share posts). */
+  private postReads = new Map<string, Promise<MediaPostDetail>>();
+  private lengthReads = new Map<string, Promise<number | undefined>>();
+
+  private postOnce(sourceId: string, a: MediaAdapter, id: string): Promise<MediaPostDetail> {
+    const k = postKey(sourceId, id);
+    let p = this.postReads.get(k);
+    if (!p) {
+      p = a
+        .post(id)
+        .then(cleanDetail)
+        .finally(() => this.postReads.delete(k));
+      this.postReads.set(k, p);
+    }
+    return p;
+  }
+
+  private lengthOnce(sourceId: string, a: MediaAdapter, id: string): Promise<number | undefined> {
+    const k = postKey(sourceId, id);
+    let p = this.lengthReads.get(k);
+    if (!p) {
+      p = this.lengthOf(a, id).finally(() => this.lengthReads.delete(k));
+      this.lengthReads.set(k, p);
+    }
+    return p;
+  }
+
   private async lengthOf(a: MediaAdapter, id: string): Promise<number | undefined> {
     const detail = cleanDetail(await a.post(id));
     if (detail.durationSec !== undefined) return detail.durationSec;
@@ -1778,8 +1929,9 @@ export class MediaService {
         feedEnd: raw?.feedEnd === 'loop' || raw?.feedEnd === 'shuffle' ? raw.feedEnd : 'next',
         searchOrder: raw?.searchOrder === 'match' ? 'match' : 'popular',
         hidden: Array.isArray(raw?.hidden) ? raw.hidden.filter((h) => h && typeof h.name === 'string' && GROUP_KINDS.includes(h.kind)).slice(0, 2000) : [],
-        enhanceTarget: raw?.enhanceTarget === '1440p' || raw?.enhanceTarget === 'off' ? raw.enhanceTarget : '4k',
-        enhanceFps: raw?.enhanceFps === 60 ? 60 : 120, // 120 by default (the UI sends 60 on a 60 Hz screen)
+        // 1440p at 60 fps by default (4K and 120 fps are heavier options the owner picks by hand).
+        enhanceTarget: raw?.enhanceTarget === '4k' || raw?.enhanceTarget === 'off' ? raw.enhanceTarget : '1440p',
+        enhanceFps: raw?.enhanceFps === 120 ? 120 : 60,
       };
     }
     return this.prefsCache;
@@ -1813,8 +1965,7 @@ export class MediaService {
 
   private async knownPhotoCounts(): Promise<Map<string, number>> {
     if (!this.photoCounts) {
-      const raw = await this.readJson<Record<string, number>>(this.d.local, PHOTO_COUNTS, {});
-      this.photoCounts = new Map(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter((e): e is [string, number] => typeof e[1] === 'number'));
+      this.photoCounts = factsFrom(await this.readJson<unknown>(this.d.local, PHOTO_COUNTS, {}));
     }
     return this.photoCounts;
   }
@@ -1834,13 +1985,12 @@ export class MediaService {
     if (!this.photoCountsDirty || !this.photoCounts) return;
     this.photoCountsDirty = false;
     this.d.local.mkdirp('media');
-    await this.d.local.writeText(PHOTO_COUNTS, JSON.stringify(Object.fromEntries(this.photoCounts)));
+    await this.d.local.writeText(PHOTO_COUNTS, factsJson(this.photoCounts));
   }
 
   private async knownDurations(): Promise<Map<string, number>> {
     if (!this.durations) {
-      const raw = await this.readJson<Record<string, number>>(this.d.local, DURATIONS, {});
-      this.durations = new Map(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter((e): e is [string, number] => typeof e[1] === 'number'));
+      this.durations = factsFrom(await this.readJson<unknown>(this.d.local, DURATIONS, {}));
     }
     return this.durations;
   }
@@ -1860,7 +2010,7 @@ export class MediaService {
     if (!this.durationsDirty || !this.durations) return;
     this.durationsDirty = false;
     this.d.local.mkdirp('media');
-    await this.d.local.writeText(DURATIONS, JSON.stringify(Object.fromEntries(this.durations)));
+    await this.d.local.writeText(DURATIONS, factsJson(this.durations));
   }
 
   /** One page of a feed the source declared (its own tab, e.g. the user's bookmarks). */
@@ -2021,19 +2171,20 @@ export class MediaService {
 
   /**
    * media.list: the one entry for any filtered or sorted post list (a source's Latest, a search, a group, a feed tab,
-   * or several sources mixed). The site does what its adapter declares (filters + filters.sorts, passed through as
-   * usual); everything else (an undeclared sort, type chips, lengths, quality, dates, hide-AI, hidden people) is done
-   * by the app over a buffer gathered page by page, so the list has one stable order instead of each page being
-   * filtered and sorted on its own (30 min → 5 min, then 25 min again on the next page).
+   * or several sources mixed). The site does what its adapter declares (filters, filters.sorts / sortsOn); everything
+   * else (an undeclared sort, type chips, lengths, quality, dates, hide-AI, hidden people) is done by the app over a
+   * buffer gathered page by page, so the list keeps one stable order (never 30 min → 5 min → 25 min again).
    *
-   *  - Site order (no app-side sort): pages are read one after another while the UI asks for more; matches are
-   *    appended in the site's order and never move. A call returns as soon as about a screen (24) of its slice is in.
-   *  - App sort: pages are read until the list ends or the budget (25 pages / 1,000 posts / 20 s) is spent, with
-   *    lengths filled by the budgeted lookups, then the whole set is stable-sorted. Until then calls answer done:false
-   *    with `scanned` (the UI shows progress); then they page the sorted buffer by offset/limit.
-   *  - exhaustive:true = the whole list was read (a true global order / every match). Otherwise `more:true` and
-   *    media.more({lane}) reads another 25 pages (and re-sorts); the UI keeps its place by offset.
-   * Buffers are kept per session for the same list (lane + params), a few at a time. media.cancel({lane}) stops one.
+   *  - Pages are read several at a time (the source's request allowance, rate.ts) and committed in page order, so the
+   *    order never depends on which page lands first. Several sources interleave one page each per round.
+   *  - Site order: reading follows the reader, always about 3 screens of matches ahead of the furthest offset asked
+   *    for, with no page budget. It ends only at the list's real end, when the site repeats itself (300 posts in a
+   *    row already seen), on an error, or pauses on media.cancel. No "look further" is ever needed while scrolling.
+   *  - App sort: the first answer comes after an initial gather (limits.listPages / listPosts / listMs); reading then
+   *    goes on in the background up to limits.listMaxPages pages, and further whenever the reader nears the end.
+   *    Positions already handed out stay where they are; later finds are sorted into the part not shown yet.
+   *  - media.more({lane}) still reads another listPages pages on demand (kept for older UIs).
+   * Buffers are kept per session for the same list (lane + params + hide prefs), a few at a time.
    */
   async list(args: unknown): Promise<ListPage> {
     const spec = listSpecOf(args);
@@ -2041,11 +2192,10 @@ export class MediaService {
     const prefs = await this.prefs();
     spec.key += `|${shortHash(JSON.stringify([prefs.hideAi, prefs.hidden, prefs.searchOrder]))}`;
     if ((args as { refresh?: unknown })?.refresh === true) this.dropGather(spec.key);
-    const offset = typeof (args as { offset?: unknown })?.offset === 'number' ? Math.max(0, Math.floor((args as { offset: number }).offset)) : 0;
-    const rawLimit = (args as { limit?: unknown })?.limit;
-    const limit = typeof rawLimit === 'number' && rawLimit > 0 ? Math.min(200, Math.floor(rawLimit)) : 60;
-    const rawWait = (args as { waitMs?: unknown })?.waitMs;
-    const waitMs = typeof rawWait === 'number' && rawWait >= 0 ? Math.min(25_000, rawWait) : 15_000;
+    const o = (args ?? {}) as { offset?: unknown; limit?: unknown; waitMs?: unknown };
+    const offset = typeof o.offset === 'number' ? Math.max(0, Math.floor(o.offset)) : 0;
+    const limit = typeof o.limit === 'number' && o.limit > 0 ? Math.min(200, Math.floor(o.limit)) : 60;
+    const waitMs = typeof o.waitMs === 'number' && o.waitMs >= 0 ? Math.min(25_000, o.waitMs) : 15_000;
     let g = this.gathers.get(spec.key);
     if (!g) g = await this.newGather(spec);
     else {
@@ -2055,24 +2205,20 @@ export class MediaService {
     }
     if (spec.lane) this.listLanes.set(spec.lane, spec.key);
     g.demand = Math.max(g.demand, offset + limit);
-    // A new ask restarts a gather that stopped for lack of demand, was cancelled, or failed (one retry per ask).
-    if (!g.running && !g.exhaustive && (g.stop === 'demand' || g.stop === 'cancelled' || g.stop === 'error' || g.stop === null)) {
-      if (g.appSort === null ? g.buf.length < g.demand + LIST_SCREEN : g.stop !== 'demand') this.runGather(g, g.stop === 'error');
-    }
+    g.paused = false;
+    if (g.ended?.reason === 'error') this.retryFailed(g);
+    this.pump(g);
     const gg = g;
-    const ready = (): boolean => !gg.running || (gg.appSort === null && gg.buf.length >= offset + Math.min(limit, LIST_SCREEN));
     const t0 = this.d.now();
-    await this.waitGather(g, ready, waitMs);
-    // Cancelled just before this ask (its last page was still landing): carry on now.
-    if (!g.running && g.stop === 'cancelled' && this.gathers.get(spec.key) === g) {
-      this.runGather(g);
-      await this.waitGather(g, ready, Math.max(0, waitMs - (this.d.now() - t0)));
-    }
-    if (g.error && !g.buf.length && !g.running) throw g.error instanceof Error ? g.error : new Error('The gallery source failed');
+    // Site order never reorders, so a slow list (every post needing a lookup) answers with what it has after
+    // LIST_PARTIAL_MS (done:false; the UI asks again for the rest) instead of making the reader wait for a screen.
+    const ready = (): boolean => this.listReady(gg, offset, limit) || (!gg.appSort && gg.buf.length > offset && this.d.now() - t0 >= LIST_PARTIAL_MS);
+    await this.waitGather(g, ready, waitMs, LIST_PARTIAL_MS);
+    if (g.ended?.reason === 'error' && !g.buf.length) throw g.error instanceof Error ? g.error : new Error('The gallery source failed');
     return this.listAnswer(g, offset, limit);
   }
 
-  /** Reads another budget's worth (25 pages / 1,000 posts / 20 s) of a list that wasn't read to the end. */
+  /** Reads another limits.listPages pages of the lane's list (older UIs' "look further"; never needed to scroll). */
   async more(lane: unknown, args?: unknown): Promise<ListPage> {
     const key = typeof lane === 'string' ? this.listLanes.get(lane.slice(0, 200)) : undefined;
     const g = key ? this.gathers.get(key) : undefined;
@@ -2081,11 +2227,12 @@ export class MediaService {
     const offset = typeof o.offset === 'number' ? Math.max(0, Math.floor(o.offset)) : 0;
     const limit = typeof o.limit === 'number' && o.limit > 0 ? Math.min(200, Math.floor(o.limit)) : 60;
     const waitMs = typeof o.waitMs === 'number' && o.waitMs >= 0 ? Math.min(25_000, o.waitMs) : 15_000;
-    if (!g.running && !g.exhaustive) {
-      g.demand = Math.max(g.demand, g.buf.length + LIST_SCREEN);
-      this.runGather(g, true);
-    }
-    await this.waitGather(g, () => !g.running, waitMs);
+    g.paused = false;
+    if (g.ended?.reason === 'error') this.retryFailed(g);
+    const target = g.pages + this.limit('listPages');
+    g.minPages = Math.max(g.minPages, target);
+    this.pump(g);
+    await this.waitGather(g, () => !this.reading(g) || g.pages >= target, waitMs);
     return this.listAnswer(g, offset, limit);
   }
 
@@ -2095,20 +2242,25 @@ export class MediaService {
   private dropGather(key: string): void {
     const g = this.gathers.get(key);
     if (!g) return;
-    g.gen++;
+    g.dead = true;
+    for (let i = 0; i < g.cont.length; i++) this.contReset(g, i);
+    if (g.readyTimer !== undefined) this.d.timer?.clear(g.readyTimer);
     this.gathers.delete(key);
+    this.wake(g);
   }
 
   private async newGather(spec: ListSpec): Promise<Gather> {
     const adapters = await Promise.all(spec.parts.map((p) => this.adapter(p.sourceId)));
     const prefs = await this.prefs();
-    // The site sorts when every list's adapter declares the sort (one source: a global order already). Several
-    // sources are always merged by the app (each site's order is only its own).
+    // The site sorts when every list's adapter declares the sort for that list (one source: a global order already).
+    // Several sources are always merged by the app (each site's order is only its own).
     const sort = spec.filters.sort && spec.filters.sort !== 'relevance' ? spec.filters.sort : undefined;
     const entries = spec.parts.map((p) => entryOf(p.list));
     const appSort = sort && (spec.parts.length > 1 || !adapters.every((a, i) => siteSorts(a, sort, entries[i]))) ? sort : null;
     const plans = adapters.map((a, i): MediaFilters => {
-      const site = forSite(spec.filters, a, entries[i]);
+      // The biggest page the site offers: more posts per request.
+      const sizes = Array.isArray(a.pageSizes) ? a.pageSizes.filter((x): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0 && x <= MAX_PAGE_ITEMS) : [];
+      const site: MediaFilters = { ...forSite(spec.filters, a, entries[i]), ...(sizes.length ? { perPage: Math.max(...sizes) } : {}) };
       if (appSort) {
         const { sort: _s, ...rest } = site;
         return rest;
@@ -2119,130 +2271,322 @@ export class MediaService {
       const pick: MediaSort | undefined = sorts.includes('views') ? 'views' : sorts.includes('rating') ? 'rating' : undefined;
       return pick ? { ...site, sort: pick } : site;
     });
+    const n = spec.parts.length;
     const g: Gather = {
       key: spec.key,
       spec,
       appSort,
       plans,
+      rates: adapters.map((a) => this.rates.get(a)),
       buf: [],
       seen: new Set(),
-      sorted: null,
-      next: spec.parts.map(() => 1),
-      open: spec.parts.map(() => true),
+      seenRaw: new Set(),
+      dry: 0,
+      order: null,
+      frozen: 0,
+      round: 1,
+      nextRound: Array.from({ length: n }, () => 1),
+      endRound: Array.from({ length: n }, () => Number.POSITIVE_INFINITY),
+      shift: Array.from({ length: n }, () => 0),
+      epoch: Array.from({ length: n }, () => 0),
+      failPage: Array.from({ length: n }, () => 1),
+      landed: Array.from({ length: n }, () => new Map<number, Landed>()),
+      cont: Array.from({ length: n }, () => new Map<number, { p: Promise<boolean>; set: (v: boolean) => void }>()),
+      checked: Array.from({ length: n }, () => new Map<number, { p: Promise<boolean>; set: (v: boolean) => void }>()),
+      inFlight: Array.from({ length: n }, () => 0),
+      reissue: Array.from({ length: n }, (): number[] => []),
+      attempts: new Map(),
       failed: new Set(),
       pages: 0,
       posts: 0,
-      running: false,
-      stop: null,
-      exhaustive: false,
+      startedAt: this.d.now(),
+      firstReady: appSort === null,
+      minPages: appSort ? this.limit('listMaxPages') : 0,
       demand: 0,
-      waiters: new Set(),
+      coveredFor: -1,
+      coveredAt: 0,
+      paused: false,
+      dead: false,
+      ended: null,
       error: null,
-      gen: 0,
+      waiters: new Set(),
     };
     this.gathers.set(spec.key, g);
     while (this.gathers.size > LIST_BUFFERS) this.dropGather(this.gathers.keys().next().value as string);
+    // App sort: the first answer comes at the latest after limits.listMs, with what has been read by then.
+    if (appSort && this.d.timer)
+      g.readyTimer = this.d.timer.set(this.limit('listMs'), () => {
+        g.readyTimer = undefined;
+        this.checkFirst(g, true);
+        this.wake(g);
+      });
     return g;
   }
 
-  /**
-   * One gather run in the background: sequential pages (polite pacing; adapters keep their own rate logic), at most
-   * limits.listPages / listPosts / listMs per run. Site order also stops once it is a screen ahead of what the UI
-   * asked for. `retry`: lists whose last page failed are asked again.
-   */
-  private runGather(g: Gather, retry = false): void {
-    if (g.running) return;
-    if (retry) {
-      for (const i of g.failed) g.open[i] = true;
-      g.failed.clear();
-    }
-    g.running = true;
-    g.stop = null;
-    g.error = null;
-    const gen = ++g.gen;
-    const start = this.d.now();
-    const pages0 = g.pages;
-    const posts0 = g.posts;
-    void (async () => {
-      let stop: Gather['stop'] = 'exhausted';
-      try {
-        while (g.open.some(Boolean)) {
-          if (g.gen !== gen) {
-            stop = 'cancelled';
-            break;
-          }
-          if (g.appSort === null && g.buf.length >= g.demand + LIST_SCREEN) {
-            stop = 'demand';
-            break;
-          }
-          if (g.pages - pages0 >= this.limit('listPages') || g.posts - posts0 >= this.limit('listPosts') || this.d.now() - start >= this.limit('listMs')) {
-            stop = 'budget';
-            break;
-          }
-          // One page of every open list, then their posts interleaved (first of each, second of each...).
-          const step: ListItem[][] = [];
-          let checkLater = false;
-          for (let i = 0; i < g.spec.parts.length; i++) {
-            if (!g.open[i] || g.gen !== gen) continue;
-            const part = g.spec.parts[i] as MixPart;
-            const pg = g.next[i] ?? 1;
-            try {
-              // Post-page lookups may use what is left of the run's time (at least 3 s).
-              // A page that lands after a cancel is still kept (not read again on resume); the loop stops next turn.
-              const { res, raw } = await this.listPageOf(g, i, pg, Math.max(3000, start + this.limit('listMs') - this.d.now()));
-              g.pages++;
-              g.posts += raw;
-              step.push(res.items.map((x) => ({ ...x, sourceId: part.sourceId })));
-              if (res.pending?.length) {
-                // Some posts weren't checked in time: this page is read again next run (their lengths/photos are
-                // remembered by then, and posts already kept are skipped), so no match is lost.
-                checkLater = true;
-                continue;
-              }
-              g.next[i] = pg + 1;
-              if (!res.hasNext || pg >= 500) g.open[i] = false;
-            } catch (err) {
-              this.d.log('warn', `media: list ${part.sourceId} page ${pg} failed: ${String(err)}`);
-              g.open[i] = false;
-              g.failed.add(i);
-              g.error = err;
-            }
-          }
-          for (let k = 0; step.some((l) => k < l.length); k++)
-            for (const l of step) {
-              const x = l[k];
-              if (!x) continue;
-              const key = postKey(x.sourceId, x.id);
-              if (g.seen.has(key)) continue;
-              g.seen.add(key);
-              g.buf.push(x);
-            }
-          this.wake(g);
-          if (checkLater) {
-            stop = 'budget';
-            break;
-          }
-        }
-        if (stop === 'exhausted' && g.failed.size) stop = g.buf.length ? 'exhausted' : 'error';
-      } catch (err) {
-        g.error = err;
-        stop = 'error';
-      }
-      if (g.gen !== gen && stop !== 'cancelled') stop = 'cancelled';
-      g.exhaustive = !g.open.some(Boolean) && g.failed.size === 0;
-      if (g.appSort) g.sorted = sortPosts(g.buf, g.appSort);
-      g.stop = stop;
-      g.running = false;
-      this.wake(g);
-    })();
+  /** Pages still being read for this list (pages still landing after its end don't count). */
+  private reading(g: Gather): boolean {
+    return !g.dead && !g.ended && g.inFlight.some((x) => x > 0);
   }
 
-  /** One page of one list in a gather: the site's own filters/sort, then the app's (lookups within their budget). */
-  private async listPageOf(g: Gather, i: number, pg: number, lookupMs: number): Promise<{ res: MediaListPage; raw: number }> {
+  private listReady(g: Gather, offset: number, limit: number): boolean {
+    if (g.dead || g.ended || !this.reading(g)) return true;
+    if (!g.firstReady) return false;
+    return g.buf.length - offset >= Math.min(limit, LIST_SCREEN);
+  }
+
+  /** App sort: the first answer is due (initial budget spent, list ended, or time up). */
+  private checkFirst(g: Gather, timeUp = false): void {
+    if (g.firstReady) return;
+    const spent = g.pages >= this.limit('listPages') || g.posts >= this.limit('listPosts') || this.d.now() - g.startedAt >= this.limit('listMs');
+    if (timeUp || g.ended || (spent && !this.reading(g))) g.firstReady = true;
+  }
+
+  /** Should more pages be fetched now? */
+  private wantMore(g: Gather): boolean {
+    if (g.dead || g.paused || g.ended) return false;
+    const issued = g.pages + g.inFlight.reduce((s, x) => s + x, 0);
+    if (issued < g.minPages && (g.firstReady || !g.appSort)) return true;
+    if (!g.firstReady) return issued < this.limit('listPages') && g.posts < this.limit('listPosts') && this.d.now() - g.startedAt < this.limit('listMs');
+    // Site order: keep about 3 screens of matches ahead of the furthest the reader has asked for, and while idle a
+    // deeper lookahead of LIST_LOOKAHEAD pages past the page that covered it. App sort (past its background cap):
+    // read on once the reader is within a screen of the end.
+    if (g.appSort) return g.buf.length < g.demand + LIST_SCREEN;
+    if (g.buf.length < g.demand + 3 * LIST_SCREEN) return true;
+    if (g.coveredFor !== g.demand) {
+      g.coveredFor = g.demand;
+      g.coveredAt = g.pages;
+    }
+    return issued < g.coveredAt + LIST_LOOKAHEAD;
+  }
+
+  /** Starts page fetches up to each list's allowance (the source's current request window). */
+  private pump(g: Gather): void {
+    for (let i = 0; i < g.spec.parts.length; i++) {
+      const w = Math.max(1, g.rates[i]?.window() ?? 1);
+      while (g.inFlight[i] !== undefined && (g.inFlight[i] ?? 0) < w && this.wantMore(g)) {
+        let r = g.reissue[i]?.shift();
+        if (r === undefined) {
+          const next = g.nextRound[i] ?? 1;
+          if (next > (g.endRound[i] ?? 0) || next - (g.shift[i] ?? 0) > MAX_LIST_PAGE) break;
+          g.nextRound[i] = next + 1;
+          r = next;
+        }
+        this.issue(g, i, r);
+      }
+    }
+  }
+
+  private issue(g: Gather, i: number, r: number): void {
+    g.inFlight[i] = (g.inFlight[i] ?? 0) + 1;
+    const epoch = g.epoch[i];
+    void this.pageTask(g, i, r, r - (g.shift[i] ?? 0)).then((res) => {
+      g.inFlight[i] = (g.inFlight[i] ?? 1) - 1;
+      if (!g.dead && epoch === g.epoch[i] && r <= (g.endRound[i] ?? 0)) {
+        g.landed[i]?.set(r, res);
+        this.commit(g);
+      }
+      this.checkFirst(g);
+      this.pump(g);
+      this.wake(g);
+    });
+  }
+
+  /** One page of one list, with retries (network errors, timeouts; 429/503 are retried by the pacing itself). */
+  private async pageTask(g: Gather, i: number, r: number, pg: number): Promise<Landed> {
+    const stop = (): boolean => g.dead || g.paused;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const page0 = await this.fetchListPage(g, i, pg);
+        this.contSet(g, i, r, page0.hasNext);
+        // Checks wait until the page before is known to go on: no lookups spent on pages past the list's end.
+        if (!(await this.contOf(g, i, r - 1))) return { kind: 'ok', items: [], rawKeys: [], hasNext: false, raw: 0 };
+        // Checks go page by page (each page gets the source's whole allowance), so the first pages fill first.
+        await this.checkedOf(g, i, r - 1);
+        let out: Awaited<ReturnType<MediaService['filterListPage']>>;
+        try {
+          out = await this.filterListPage(g, i, page0, stop);
+        } finally {
+          this.checkedEntry(g, i, r).set(true);
+        }
+        let items = out.res.items;
+        let pending = out.res.pending ?? [];
+        if (pending.length && !stop()) {
+          // Posts whose length/photo check didn't finish: one more pass (what was learned is remembered).
+          const a = await this.adapter((g.spec.parts[i] as MixPart).sourceId);
+          const again = await this.filtered((g.spec.parts[i] as MixPart).sourceId, a, { items: pending, hasNext: out.res.hasNext }, out.appF, undefined, this.limit('callMs'), stop, MAX_PAGE_ITEMS);
+          const pos = new Map(out.order.map((x, k) => [x, k]));
+          items = [...items, ...again.items].sort((x, y) => (pos.get(x) ?? 0) - (pos.get(y) ?? 0));
+          pending = again.pending ?? [];
+        }
+        const key = `${i}:${r}`;
+        const tries = (g.attempts.get(key) ?? 0) + 1;
+        // Still unchecked (paused, or the site is slow): read the page again later rather than lose a match.
+        if (pending.length && tries < 3) {
+          g.attempts.set(key, tries);
+          return { kind: 'retry' };
+        }
+        g.attempts.delete(key);
+        const sourceId = (g.spec.parts[i] as MixPart).sourceId;
+        return { kind: 'ok', items: items.map((x) => ({ ...x, sourceId })), rawKeys: out.order.map((x) => postKey(sourceId, x.id)), hasNext: out.res.hasNext, raw: out.order.length };
+      } catch (err) {
+        if (attempt >= 2 || g.dead) {
+          this.contSet(g, i, r, false);
+          this.checkedEntry(g, i, r).set(true);
+          return { kind: 'error', err };
+        }
+        this.d.log('warn', `media: list ${(g.spec.parts[i] as MixPart).sourceId} page ${pg} failed (retrying): ${String(err)}`);
+        await this.sleepMs(Math.max(800 * (attempt + 1), (g.rates[i]?.stats().backoffUntil ?? 0) - this.d.now()));
+      }
+    }
+  }
+
+  /** Does round r of list i go on (its page said hasNext)? Settled once the page arrives (false on failure). */
+  private contEntry(g: Gather, i: number, r: number): { p: Promise<boolean>; set: (v: boolean) => void } {
+    const m = g.cont[i] as Map<number, { p: Promise<boolean>; set: (v: boolean) => void }>;
+    let e = m.get(r);
+    if (!e) {
+      let set: (v: boolean) => void = () => undefined;
+      const p = new Promise<boolean>((resolve) => (set = resolve));
+      e = { p, set };
+      m.set(r, e);
+    }
+    return e;
+  }
+
+  private contSet(g: Gather, i: number, r: number, v: boolean): void {
+    this.contEntry(g, i, r).set(v);
+  }
+
+  private contOf(g: Gather, i: number, q: number): Promise<boolean> {
+    // Before the list's first page, or a round everyone has already committed: it went on.
+    if (q < g.round || q - (g.shift[i] ?? 0) < 1) return Promise.resolve(true);
+    return this.contEntry(g, i, q).p;
+  }
+
+  /** Releases everything waiting on list i's pages (it failed, was retried or the buffer was dropped). */
+  private contReset(g: Gather, i: number): void {
+    for (const e of g.cont[i]?.values() ?? []) e.set(false);
+    g.cont[i]?.clear();
+    for (const e of g.checked[i]?.values() ?? []) e.set(true);
+    g.checked[i]?.clear();
+  }
+
+  /** Round r of list i has had its checks (lookups) done; the next page's checks start then. */
+  private checkedEntry(g: Gather, i: number, r: number): { p: Promise<boolean>; set: (v: boolean) => void } {
+    const m = g.checked[i] as Map<number, { p: Promise<boolean>; set: (v: boolean) => void }>;
+    let e = m.get(r);
+    if (!e) {
+      let set: (v: boolean) => void = () => undefined;
+      const p = new Promise<boolean>((resolve) => (set = resolve));
+      e = { p, set };
+      m.set(r, e);
+    }
+    return e;
+  }
+
+  private async checkedOf(g: Gather, i: number, q: number): Promise<void> {
+    if (q < g.round || q - (g.shift[i] ?? 0) < 1) return;
+    await this.checkedEntry(g, i, q).p;
+  }
+
+  private sleepMs(ms: number): Promise<void> {
+    const t = this.d.timer;
+    if (!t || ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => t.set(ms, resolve));
+  }
+
+  /** Commits landed pages in round order: each round = the next page of every list still going, interleaved. */
+  private commit(g: Gather): void {
+    const repeat = this.limit('listRepeat');
+    for (;;) {
+      if (g.ended) break;
+      const r = g.round;
+      const active = g.spec.parts.map((_, i) => i).filter((i) => !g.failed.has(i) && r <= (g.endRound[i] ?? 0));
+      if (!active.length || active.some((i) => !g.landed[i]?.has(r))) break;
+      let blocked = false;
+      for (const i of active) {
+        const l = g.landed[i]?.get(r) as Landed;
+        if (l.kind === 'retry') {
+          g.landed[i]?.delete(r);
+          g.reissue[i]?.push(r);
+          blocked = true;
+        } else if (l.kind === 'error') {
+          this.d.log('warn', `media: list ${(g.spec.parts[i] as MixPart).sourceId} stopped: ${String(l.err)}`);
+          g.failed.add(i);
+          g.failPage[i] = r - (g.shift[i] ?? 0);
+          g.endRound[i] = r - 1;
+          g.epoch[i] = (g.epoch[i] ?? 0) + 1;
+          g.landed[i]?.clear();
+          this.contReset(g, i);
+          g.error = l.err;
+        }
+      }
+      if (blocked) break;
+      const step: ListItem[][] = [];
+      for (const i of active) {
+        if (g.failed.has(i)) continue;
+        const l = g.landed[i]?.get(r);
+        g.landed[i]?.delete(r);
+        if (!l || l.kind !== 'ok') continue;
+        g.pages++;
+        g.posts += l.raw;
+        g.cont[i]?.delete(r - 1);
+        g.checked[i]?.delete(r - 1);
+        for (const k of l.rawKeys) {
+          if (g.seenRaw.has(k)) g.dry++;
+          else {
+            g.seenRaw.add(k);
+            g.dry = 0;
+          }
+        }
+        if (!l.hasNext || r - (g.shift[i] ?? 0) >= MAX_LIST_PAGE) {
+          g.endRound[i] = r;
+          for (const k of [...(g.landed[i]?.keys() ?? [])]) if (k > r) g.landed[i]?.delete(k);
+        }
+        step.push(l.items);
+      }
+      for (let k = 0; step.some((l) => k < l.length); k++)
+        for (const l of step) {
+          const x = l[k];
+          if (!x) continue;
+          const key = postKey(x.sourceId, x.id);
+          if (g.seen.has(key)) continue;
+          g.seen.add(key);
+          g.buf.push(x);
+        }
+      g.round++;
+      if (g.dry >= repeat) {
+        g.ended = { reason: 'repeat' };
+        break;
+      }
+    }
+    if (!g.ended && g.spec.parts.every((_, i) => (g.endRound[i] ?? 0) < g.round)) g.ended = { reason: g.failed.size === g.spec.parts.length ? 'error' : 'end' };
+    if (g.ended && g.readyTimer !== undefined) {
+      this.d.timer?.clear(g.readyTimer);
+      g.readyTimer = undefined;
+    }
+  }
+
+  /** Failed lists are asked again from the page that failed (their later rounds start at the current one). */
+  private retryFailed(g: Gather): void {
+    for (const i of g.failed) {
+      g.shift[i] = g.round - (g.failPage[i] ?? 1);
+      g.nextRound[i] = g.round;
+      g.endRound[i] = Number.POSITIVE_INFINITY;
+      g.epoch[i] = (g.epoch[i] ?? 0) + 1;
+      g.landed[i]?.clear();
+      this.contReset(g, i);
+    }
+    g.failed.clear();
+    g.ended = null;
+    g.error = null;
+  }
+
+  /** One page of one list in a gather as the site gives it (its own filters/sort). */
+  private async fetchListPage(g: Gather, i: number, pg: number): Promise<MediaPage<MediaPost>> {
     const part = g.spec.parts[i] as MixPart;
     const a = await this.adapter(part.sourceId);
-    const f = g.spec.filters;
-    const kind = f.type ?? part.filter ?? 'all';
+    const kind = g.spec.filters.type ?? part.filter ?? 'all';
     const site = g.plans[i] ?? {};
     let page0: MediaPage<MediaPost>;
     if (part.list === 'search') page0 = await this.rawSearch(a, part.query ?? '', pg, site);
@@ -2251,44 +2595,90 @@ export class MediaService {
       if (typeof a.feed !== 'function' || !feedsOf(a.feeds)?.some((x) => x.id === part.feedId)) throw invalid(`${a.name} has no list called ${part.feedId ?? ''}`);
       page0 = cleanPage(await a.feed(part.feedId ?? '', pg, siteKind(kind), site), cleanPost);
     } else page0 = cleanPage(await a.latest(pg, siteKind(kind), site), cleanPost);
-    const raw = page0.items.length;
+    return page0;
+  }
+
+  /** The app's filters over a fetched page (lookups under the pacing). */
+  private async filterListPage(g: Gather, i: number, page0: MediaPage<MediaPost>, stop: () => boolean): Promise<{ res: MediaListPage; order: MediaPost[]; appF: MediaFilters }> {
+    const part = g.spec.parts[i] as MixPart;
+    const a = await this.adapter(part.sourceId);
+    const f = g.spec.filters;
+    const kind = f.type ?? part.filter ?? 'all';
+    const order = [...page0.items];
     // The app's filters; an app sort is kept (its lookups fill lengths) but each page's own order no longer matters.
     const appF: MediaFilters = { ...f, ...(kind !== 'all' ? { type: kind } : {}) };
     if (!g.appSort) delete appF.sort;
-    const res = await this.filtered(part.sourceId, a, page0, appF, g.spec.lane ? `${g.spec.lane}#list${i}` : undefined, lookupMs);
-    return { res, raw };
+    // Every post of the page may be checked (the adapter's own lookupBudget still caps it): a match is never dropped
+    // for lack of a check, and the pacing keeps the reads polite.
+    const budget = typeof a.lookupBudget === 'number' ? lookupBudgetOf(a, MAX_PAGE_ITEMS) : MAX_PAGE_ITEMS;
+    const res = await this.filtered(part.sourceId, a, page0, appF, undefined, this.limit('callMs'), stop, budget);
+    return { res, order, appF };
   }
 
   private wake(g: Gather): void {
     for (const w of [...g.waiters]) w();
   }
 
-  private waitGather(g: Gather, ready: () => boolean, ms: number): Promise<void> {
+  /** Waits until ready() (checked on every page commit, and once more after `recheckMs`), at most `ms`. */
+  private waitGather(g: Gather, ready: () => boolean, ms: number, recheckMs?: number): Promise<void> {
     if (ready() || ms <= 0) return Promise.resolve();
     return new Promise<void>((resolve) => {
       let id: number | undefined;
+      let again: number | undefined;
       const done = (): void => {
         g.waiters.delete(check);
         if (id !== undefined) this.d.timer?.clear(id);
+        if (again !== undefined) this.d.timer?.clear(again);
         resolve();
       };
       const check = (): void => {
         if (ready()) done();
       };
       g.waiters.add(check);
-      if (this.d.timer) id = this.d.timer.set(ms, done);
+      if (this.d.timer) {
+        id = this.d.timer.set(ms, done);
+        if (recheckMs !== undefined && recheckMs < ms) again = this.d.timer.set(recheckMs, check);
+      }
     });
+  }
+
+  /** App sort: the positions already handed out, then everything else sorted (re-sorted as the buffer grows). */
+  private visibleOrder(g: Gather): ListItem[] {
+    if (!g.appSort) return g.buf;
+    if (g.order && g.order.length === g.buf.length) return g.order;
+    const prefix = (g.order ?? []).slice(0, g.frozen);
+    const kept = new Set(prefix);
+    g.order = [...prefix, ...sortPosts(g.buf.filter((x) => !kept.has(x)), g.appSort)];
+    return g.order;
   }
 
   private listAnswer(g: Gather, offset: number, limit: number): ListPage {
     const scanned = { pages: g.pages, posts: g.posts };
     const failed = [...new Set([...g.failed].map((i) => (g.spec.parts[i] as MixPart).sourceId))];
-    const base = { exhaustive: g.exhaustive, scanned, order: g.appSort ? ('app' as const) : ('site' as const), failed };
-    if (g.appSort && (g.running || !g.sorted || g.stop === 'cancelled')) return { items: [], total: g.buf.length, done: false, more: false, ...base };
-    const all = g.appSort ? (g.sorted ?? []) : g.buf;
+    const reading = this.reading(g);
+    let inFlight = 0;
+    let backoffUntil = 0;
+    for (const r of new Set(g.rates)) {
+      const s = r?.stats();
+      inFlight += s?.inFlight ?? 0;
+      backoffUntil = Math.max(backoffUntil, s?.backoffUntil ?? 0);
+    }
+    const ended = g.ended ?? (g.paused ? { reason: 'cancel' as const } : null);
+    const base = {
+      exhaustive: !!g.ended && g.ended.reason !== 'error' && g.failed.size === 0,
+      scanned,
+      order: g.appSort ? ('app' as const) : ('site' as const),
+      failed,
+      reading,
+      rate: { inFlight, ...(backoffUntil > 0 ? { backoffUntil } : {}) },
+      ...(ended ? { ended } : {}),
+    };
+    if (!g.firstReady) return { items: [], total: g.buf.length, done: false, more: false, ...base };
+    const all = this.visibleOrder(g);
     const items = all.slice(offset, offset + limit);
-    const done = !g.running || items.length >= limit;
-    return { items, total: all.length, done, more: !g.running && !g.exhaustive && g.stop !== 'demand', ...base };
+    if (g.appSort) g.frozen = Math.max(g.frozen, offset + items.length);
+    // `more`: only an app sort idles (past its background cap, reader not near the end); reading resumes on its own.
+    return { items, total: all.length, done: items.length >= limit || !!g.ended, more: !g.ended && !reading && g.appSort !== null, ...base };
   }
 
   /** The source's sign-in page and cookie (null when it needs no account). */
@@ -2681,7 +3071,9 @@ export class MediaService {
     if (!this.durationsDirty && !this.photoCountsDirty && !this.coversDirty) return Promise.resolve();
     const t = this.d.timer;
     if (!t) return this.writeBatch();
-    this.batchTimer ??= t.set(this.limit('batchMs'), () => {
+    // Big learned maps (tens of thousands of posts) are rewritten at most every 15 s; flush() writes at once.
+    const big = (this.durations?.size ?? 0) + (this.photoCounts?.size ?? 0) > 10_000;
+    this.batchTimer ??= t.set(big ? Math.max(15_000, this.limit('batchMs')) : this.limit('batchMs'), () => {
       this.batchTimer = undefined;
       void this.writeBatch().catch((err: unknown) => this.d.log('warn', `media: lengths/covers not saved: ${String(err)}`));
     });

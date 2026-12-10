@@ -63,6 +63,10 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "enhanceVideo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cancelEnhance", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "videoInfo", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadStatus", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "activeDownloads", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "powerState", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "enhanceCleanup", returnType: CAPPluginReturnPromise),
     ]
 
     /// Navigation guard for the app's web view (defense in depth: chapter HTML is sanitized and the CSP
@@ -175,12 +179,13 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         return .success(url)
     }
 
-    /// Browse › Galleries: saves photos/videos inside the app only (GalleryDownloads.swift), one after another, into
-    /// Library/Application Support/GalleryDownloads/<id>/ (emptied first). Emits "galleryDownloadProgress"
-    /// { id, done, total, fraction } at most ~4 times a second; resolves { dir, files: [{ name, path, bytes }],
-    /// skipped: [{ name, code, message }] }. `hls: true`: an .m3u8 stream saved as one MP4 (GalleryHLS.swift); a
-    /// protected, live or unreadable stream is skipped (listed in `skipped`) and the other files still download.
-    /// Any other failure deletes the folder and rejects; a second call for a running id rejects BUSY.
+    /// Browse › Galleries: saves photos/videos inside the app only (GalleryDownloader.swift), one after another, into
+    /// Library/Application Support/GalleryDownloads/<id>/. Files already saved whole there are kept and skipped, so
+    /// calling it again resumes. Emits "galleryDownloadProgress" { id, done, total, fraction } at most ~4 times a
+    /// second; resolves { dir, files: [{ name, path, bytes, convert?, problem? }], skipped: [{ name, code, message }] }.
+    /// `hls: true`: an .m3u8 stream saved as one MP4 (GalleryHLS.swift, else GalleryHLSFallback.swift); a protected,
+    /// live or unreadable stream is skipped (listed in `skipped`) and the other files still download. Any other
+    /// failure keeps what was saved and rejects; a second call for a running id rejects BUSY.
     @objc func downloadFiles(_ call: CAPPluginCall) {
         guard let id = GalleryDownloadStore.cleanId(call.getString("id")) else {
             call.reject("A download id is required", "INVALID_ARGS")
@@ -217,7 +222,10 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
             switch result {
             case .success(let saved):
                 let files = saved.files.map { file -> [String: Any] in
-                    ["name": file.name, "path": file.path, "bytes": Int(file.bytes)]
+                    var out: [String: Any] = ["name": file.name, "path": file.path, "bytes": Int(file.bytes)]
+                    if file.convert { out["convert"] = true }
+                    if let problem = file.problem { out["problem"] = problem }
+                    return out
                 }
                 let skipped = saved.skipped.map { skip -> [String: Any] in
                     ["name": skip.name, "code": skip.code, "message": skip.message]
@@ -229,13 +237,20 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         })
     }
 
-    /// Stops a running download (its downloadFiles call rejects CANCELLED) and deletes its folder.
+    /// Stops a running download (its downloadFiles call rejects CANCELLED). Its folder is deleted, unless `keep`
+    /// (files saved so far stay, for a later resume) or the enhancer is working on that post. Emits
+    /// "galleryDownloadCancelled" { id, keep, deleted } (the page's queue drops a waiting post on it).
     @objc func cancelDownload(_ call: CAPPluginCall) {
         guard let id = GalleryDownloadStore.cleanId(call.getString("id")) else {
             call.reject("A download id is required", "INVALID_ARGS")
             return
         }
-        GalleryDownloader.shared.cancel(id: id) { call.resolve() }
+        let keep = call.getBool("keep", false)
+        let events = PluginEvents(self)
+        GalleryDownloader.shared.cancel(id: id, keep: keep, force: false) { deleted in
+            events.send("galleryDownloadCancelled", ["id": id, "keep": keep, "deleted": deleted])
+            call.resolve()
+        }
     }
 
     /// Deletes a saved download's folder (a running download or enhance for that id is cancelled first).
@@ -245,7 +260,7 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         GalleryEnhancer.shared.cancel(id: id)
-        GalleryDownloader.shared.cancel(id: id) { call.resolve() }
+        GalleryDownloader.shared.cancel(id: id, keep: false, force: true) { _ in call.resolve() }
     }
 
     /// ERO › Downloads › Enhance (GalleryEnhance.swift): upscales a saved video to `target` ("4k" | "1440p") and makes
@@ -258,13 +273,14 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("A download id and a plain file name are required", "INVALID_ARGS")
             return
         }
-        guard let target = EnhanceTarget(rawValue: call.getString("target") ?? "4k") else {
+        guard let target = EnhanceTarget(rawValue: call.getString("target") ?? "1440p") else {
             call.reject("target must be 4k or 1440p", "INVALID_ARGS")
             return
         }
         let fps = call.getInt("fps") == 120 ? 120 : 60
         let events = PluginEvents(self)
-        GalleryEnhancer.shared.start(EnhanceRequest(id: id, name: name, target: target, fps: fps), progress: { fraction in
+        let request = EnhanceRequest(id: id, name: name, target: target, fps: fps, convert: call.getBool("convert", false))
+        GalleryEnhancer.shared.start(request, progress: { fraction in
             events.send("galleryEnhanceProgress", ["id": id, "name": name, "fraction": fraction])
         }, completion: { result in
             switch result {

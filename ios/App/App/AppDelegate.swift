@@ -65,6 +65,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         DeveloperOptions.applyShortcuts()
     }
 
+    /// iOS woke the app for finished gallery downloads (background URLSessions, GalleryDownloader.swift): the session
+    /// is made again, delivers its events, then the handler is called.
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        if !GalleryBackgroundEvents.take(identifier, completionHandler) { completionHandler() }
+    }
+
     private func endBackgroundTask() {
         guard backgroundTask != .invalid else { return }
         UIApplication.shared.endBackgroundTask(backgroundTask)

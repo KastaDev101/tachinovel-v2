@@ -1,8 +1,10 @@
 //
-//  GalleryTSDemux.swift — reads the MPEG-TS segments of an HLS stream (fed one after another) and hands the H.264
-//  access units and audio frames to MP4Muxer (GalleryMP4Mux.swift): PAT → PMT → the first H.264 stream and the first
-//  AAC (ADTS) or MPEG audio (MP3) stream, PES packets with their 90 kHz times. Other codecs (HEVC in TS, AC-3,
-//  LATM) are refused with UNSUPPORTED rather than saved without picture or sound. GalleryHLS.swift drives it.
+//  GalleryTSDemux.swift — reads the MPEG-TS segments of an HLS stream (fed one after another) and hands the video
+//  access units and audio frames to MP4Muxer (GalleryMP4Mux.swift): PAT → PMT → the first H.264 or HEVC stream and the
+//  first AAC (ADTS), MPEG audio (MP3), AC-3 or E-AC-3 stream (stream types 0x81 / 0x87, or 0x06 with a DVB AC-3 /
+//  E-AC-3 descriptor), PES packets with their 90 kHz times. Codec details: GalleryTSCodecs.swift. Only LATM AAC
+//  without another audio track is refused with UNSUPPORTED (GalleryHLS then tries AVFoundation, GalleryHLSFallback).
+//  GalleryHLS.swift drives it.
 //
 
 import Foundation
@@ -47,10 +49,12 @@ final class TSDemuxer {
     private var videoPid = -1
     private var audioPid = -1
     private var audioType: UInt8 = 0
+    private var hevc = false
     private var videoPES: [UInt8]?
     private var audioPES: [UInt8]?
-    private var sps: [UInt8]?
-    private var pps: [UInt8]?
+    /// VPS (HEVC only), SPS, PPS: the first of each.
+    private var sets: [[UInt8]?] = [nil, nil, nil]
+    private var eac3 = EAC3Joiner()
     private var started = false
     private var audioBuffer: [UInt8] = []
     private var sawAudioTime = false
@@ -80,6 +84,7 @@ final class TSDemuxer {
     func finish() throws {
         try flushVideo()
         try flushAudio()
+        if audioType == 0x87, let last = eac3.flush() { try addEAC3(last.bytes, samples: last.samples) }
     }
 
     private static func pid(_ b: [UInt8], _ o: Int) -> Int {
@@ -136,25 +141,37 @@ final class TSDemuxer {
         guard s + 12 <= end, b[s] == 2 else { return }
         let sectionEnd = min(end, s + 3 + ((Int(b[s + 1] & 0x0F) << 8) | Int(b[s + 2])) - 4)
         var q = s + 12 + ((Int(b[s + 10] & 0x0F) << 8) | Int(b[s + 11]))
-        var videoType: UInt8 = 0
-        var otherAudio = false
+        var latm = false
         while q + 5 <= sectionEnd {
-            let type = b[q]
+            var type = b[q]
             let pid = Self.pid(b, q + 1)
+            let infoLength = (Int(b[q + 3] & 0x0F) << 8) | Int(b[q + 4])
+            if type == 0x06 { type = Self.dolbyDescriptor(b, from: q + 5, to: min(sectionEnd, q + 5 + infoLength)) ?? type }
             if videoPid < 0 && (type == 0x1B || type == 0x24) {
                 videoPid = pid
-                videoType = type
-            } else if audioPid < 0 && (type == 0x0F || type == 0x03 || type == 0x04) {
+                hevc = type == 0x24
+            } else if audioPid < 0 && [0x0F, 0x03, 0x04, 0x81, 0x87].contains(type) {
                 audioPid = pid
                 audioType = type
-            } else if type == 0x11 || type == 0x81 || type == 0x87 {
-                otherAudio = true
+            } else if type == 0x11 {
+                latm = true
             }
-            q += 5 + ((Int(b[q + 3] & 0x0F) << 8) | Int(b[q + 4]))
+            q += 5 + infoLength
         }
-        if videoType == 0x24 || (audioPid < 0 && otherAudio) {
-            throw GalleryDownloadFailure(message: "This video's format can't be saved yet.", code: "UNSUPPORTED")
+        if audioPid < 0 && latm {
+            throw GalleryDownloadFailure(message: "This video's format can't be saved yet (LATM AAC sound).", code: "UNSUPPORTED")
         }
+    }
+
+    /// 0x81 / 0x87 for a private-data stream carrying a DVB AC-3 (tag 0x6A) or E-AC-3 (0x7A) descriptor.
+    private static func dolbyDescriptor(_ b: [UInt8], from start: Int, to end: Int) -> UInt8? {
+        var d = start
+        while d + 2 <= end {
+            if b[d] == 0x6A { return 0x81 }
+            if b[d] == 0x7A { return 0x87 }
+            d += 2 + Int(b[d + 1])
+        }
+        return nil
     }
 
     private static func timestamp(_ b: [UInt8], _ o: Int) -> Int64 {
@@ -216,28 +233,22 @@ final class TSDemuxer {
         var key = false
         var slice = false
         for range in Self.nalUnits(b, from: start) {
-            let type = b[range.lowerBound] & 0x1F
-            switch type {
-            case 7:
-                if sps == nil { sps = Array(b[range]) }
-            case 8:
-                if pps == nil { pps = Array(b[range]) }
-            case 9, 12: // access unit delimiter, filler
-                break
-            default:
-                if type == 5 { key = true }
-                if type >= 1 && type <= 5 { slice = true }
-                let length = UInt32(range.count)
-                sample.append(contentsOf: [UInt8(length >> 24), UInt8((length >> 16) & 0xFF), UInt8((length >> 8) & 0xFF), UInt8(length & 0xFF)])
-                sample.append(contentsOf: b[range])
-            }
+            let nal = TSVideoCodec.classify(b[range.lowerBound], hevc: hevc)
+            if let set = nal.parameterSet, sets[set] == nil { sets[set] = Array(b[range]) }
+            guard !nal.skip else { continue }
+            if nal.key { key = true }
+            if nal.slice { slice = true }
+            let length = UInt32(range.count)
+            sample.append(contentsOf: [UInt8(length >> 24), UInt8((length >> 16) & 0xFF), UInt8((length >> 8) & 0xFF), UInt8(length & 0xFF)])
+            sample.append(contentsOf: b[range])
         }
         guard slice else { return }
         if !started {
             // The file starts at the first keyframe that has its parameter sets.
-            guard key, let sps, let pps else { return }
-            guard let info = H264SPS.parse(sps: sps, pps: pps) else {
-                throw GalleryDownloadFailure(message: "This video's format can't be saved yet.", code: "UNSUPPORTED")
+            guard key, let sps = sets[1], let pps = sets[2], !hevc || sets[0] != nil else { return }
+            guard let info = TSVideoCodec.info(vps: sets[0], sps: sps, pps: pps, hevc: hevc) else {
+                let what = hevc ? "HEVC" : "H.264"
+                throw GalleryDownloadFailure(message: "This video's format can't be saved yet (unreadable \(what) settings).", code: "UNSUPPORTED")
             }
             muxer.setVideo(info)
             started = true
@@ -253,8 +264,17 @@ final class TSDemuxer {
         audioBuffer.append(contentsOf: b[start...])
         let buf = audioBuffer
         var i = 0
+        if audioType == 0x87 {
+            audioBuffer = try eac3Frames(buf)
+            return
+        }
         scan: while true {
-            let found = audioType == 0x0F ? AudioFrames.adts(buf, at: i) : AudioFrames.mpeg(buf, at: i)
+            let found: AudioScan
+            switch audioType {
+            case 0x0F: found = AudioFrames.adts(buf, at: i)
+            case 0x81: found = DolbyFrames.ac3(buf, at: i)
+            default: found = AudioFrames.mpeg(buf, at: i)
+            }
             switch found {
             case .needMore:
                 break scan
@@ -267,6 +287,30 @@ final class TSDemuxer {
             }
         }
         audioBuffer = Array(buf[i...])
+    }
+
+    /// E-AC-3: whole syncframes go to the joiner; returns the unread tail.
+    private func eac3Frames(_ buf: [UInt8]) throws -> [UInt8] {
+        var i = 0
+        while i + 6 <= buf.count {
+            guard let header = DolbyFrames.eac3Header(buf, at: i) else {
+                i += 1
+                continue
+            }
+            guard i + header.length <= buf.count else { break }
+            if let sample = eac3.add(buf[i ..< (i + header.length)], header) { try addEAC3(sample, samples: 1536) }
+            i += header.length
+        }
+        return Array(buf[i...])
+    }
+
+    private func addEAC3(_ sample: [UInt8], samples: Int) throws {
+        if let h = eac3.first {
+            let info = MP4AudioInfo(rate: h.rate, channels: DolbyFrames.channelsOf[h.acmod] + h.lfeon, oti: 0, asc: nil,
+                                    codec: .eac3, record: DolbyFrames.dec3(h, bytesPerSample: sample.count))
+            muxer.setAudio(info)
+        }
+        try muxer.addAudio(sample[...], samples: samples)
     }
 }
 

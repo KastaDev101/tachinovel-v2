@@ -61,7 +61,7 @@ const BUDGETS_KB: Record<string, number> = {
   // download screens next.
   // 825 → 850 (2026-12-09): Browse › Galleries (media/media-ui.ts: grids, preview, player, photo viewer, ~25 KB).
   // 850 → 880 (2026-12-09): Galleries filters sheet, universal search, genre merge/split, Sign In (~11 KB).
-  'index.html': 1000, // 2026-12-10: + Enhance downloads, account bookmarks/sync, tile downloads, rotation hold (963 KB); 2026-12-09: + ERO tab, genre categories, own video controls, no-share guard; + history, downloads, hide, reels (910 KB)
+  'index.html': 1100, // 2026-12-10 (b): + auto-continue lists, back to top, fit/fill, video rescue, download queue (1017 KB); 2026-12-10: + Enhance downloads, account bookmarks/sync, tile downloads, rotation hold (963 KB); 2026-12-09: + ERO tab, genre categories, own video controls, no-share guard; + history, downloads, hide, reels (910 KB)
   'core/core.js': 900,
   'core/lib/declarative-host.js': 700,
   'core/lib/plugin-host.js': 1200,
@@ -160,8 +160,9 @@ export async function buildUi(info: BuildInfo, opts: BuildOptions, packages?: Se
     "img-src 'self' data: blob: https: http: capacitor:",
     'font-src data:',
     "connect-src 'none'",
-    // Browse › Galleries plays https video (HLS/MP4) in <video> (personal flavor only); the store flavor plays none.
-    opts.flavor === 'personal' ? 'media-src https: blob: tnvid:' : "media-src 'none'",
+    // Browse › Galleries plays https video (HLS/MP4) in <video> (personal flavor only), downloads via tnfile:
+    // (GalleryLocalFiles.swift); the store flavor plays none.
+    opts.flavor === 'personal' ? 'media-src https: blob: tnvid: tnfile:' : "media-src 'none'",
     "frame-src 'none'",
     "object-src 'none'",
     "base-uri 'none'",

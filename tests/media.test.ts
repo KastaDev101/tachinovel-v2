@@ -493,11 +493,11 @@ describe('Galleries inside the personal core', () => {
     expect(best.items[0]?.id).toBe('3');
   });
 
-  it('enhances downloads to 4K at 60 fps by default; file sizes, frame rates and the enhance queue are kept', async () => {
+  it('enhances downloads to 1440p at 60 fps by default; file sizes, frame rates and the enhance queue are kept', async () => {
     type Prefs = { enhanceTarget: string; enhanceFps: number };
     const prefs = await core.call<Prefs>('media.prefs');
-    expect(prefs.enhanceTarget).toBe('4k');
-    expect(prefs.enhanceFps).toBe(120);
+    expect(prefs.enhanceTarget).toBe('1440p');
+    expect(prefs.enhanceFps).toBe(60);
     expect((await core.call<Prefs>('media.setPrefs', { enhanceTarget: '1440p' })).enhanceTarget).toBe('1440p');
     expect((await core.call<Prefs>('media.setPrefs', { enhanceTarget: 'off' })).enhanceTarget).toBe('off');
     expect((await core.call<Prefs>('media.setPrefs', { enhanceTarget: '8k' })).enhanceTarget).toBe('off');

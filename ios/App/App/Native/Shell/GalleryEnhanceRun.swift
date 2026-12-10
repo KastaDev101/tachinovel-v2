@@ -122,12 +122,15 @@ final class EnhanceRun: @unchecked Sendable {
     private var held: EnhanceFrame?
     private var clock: EnhanceClock?
     private var lastEmit: TimeInterval = 0
+    /// The AI scaler in use (videoQueue): the offline one until the phone warms up, then the low-latency one.
+    private var scaler: EnhanceScalerPick?
     // audioQueue only:
     private var audioEnded = false
 
     init(job: EnhanceJob, setup: EnhanceSetup) {
         self.job = job
         self.setup = setup
+        scaler = setup.scaler
     }
 
     /// Frames a second of the result.
@@ -141,7 +144,7 @@ final class EnhanceRun: @unchecked Sendable {
         var parts: [String] = []
         let plan = setup.plan
         if plan.factor > 0 {
-            if let pick = setup.scaler {
+            if let pick = scaler {
                 parts.append(pick.scaler.method)
                 if min(plan.width, plan.height) * pick.scaler.factor != min(plan.outWidth, plan.outHeight) { parts.append("lanczos") }
             } else {
@@ -251,17 +254,32 @@ final class EnhanceRun: @unchecked Sendable {
                 case .end: return endVideo()
                 case .failed:
                     endVideo()
-                    return abort(EnhanceFailures.failed("A frame couldn't be made (\(setup.scaler?.scaler.method ?? "resize"))"))
+                    return abort(EnhanceFailures.failed("A frame couldn't be made (\(scaler?.scaler.method ?? "resize"))"))
                 }
             }
             let next = outbox.removeFirst()
+            let began = ProcessInfo.processInfo.systemUptime
             let ok = autoreleasepool { render(next) }
+            if ok { pace(ProcessInfo.processInfo.systemUptime - began) }
             if !ok {
                 endVideo()
-                let why = writer?.error?.localizedDescription ?? setup.scaler?.scaler.method ?? "resize"
+                let why = writer?.error?.localizedDescription ?? scaler?.scaler.method ?? "resize"
                 return abort(EnhanceFailures.failed("A frame couldn't be enhanced (\(why))"))
             }
         }
+    }
+
+    /// A warm phone (thermal state fair): about 60% duty (a pause after each frame of about two thirds of its work
+    /// time) and the low-latency 2x scaler instead of the much heavier offline one. Serious or worse stops the run
+    /// (blocker), and the page's queue carries on once the phone has cooled down.
+    private func pace(_ worked: TimeInterval) {
+        guard ProcessInfo.processInfo.thermalState == .fair else { return }
+        if let pick = scaler, pick.scaler.method.hasPrefix("ai"),
+           let fast = EnhanceScalers.fastPick(width: setup.plan.width, height: setup.plan.height) {
+            pick.scaler.end()
+            scaler = fast
+        }
+        Thread.sleep(forTimeInterval: min(0.5, max(0, worked) * 0.67))
     }
 
     private func endVideo() {
@@ -346,7 +364,7 @@ final class EnhanceRun: @unchecked Sendable {
     private func render(_ frame: EnhanceFrame) -> Bool {
         var picture = frame.buffer
         var turnBack = false
-        if let pick = setup.scaler {
+        if let pick = scaler {
             guard let up = upscale(frame, pick) else { return false }
             picture = up
             turnBack = pick.turned
@@ -463,7 +481,7 @@ final class EnhanceRun: @unchecked Sendable {
         guard first else { return }
         outbox = []
         held = nil
-        setup.scaler?.scaler.end()
+        scaler?.scaler.end()
         setup.inbetween?.end()
         job.completion(result)
     }

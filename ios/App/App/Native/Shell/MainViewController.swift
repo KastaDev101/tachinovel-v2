@@ -81,10 +81,13 @@ class MainViewController: CAPBridgeViewController {
 
     /// Kept for the web view's lifetime: the page's <video> streams header-needing MP4s through it (GalleryVideoProxy.swift).
     private static let videoProxy = GalleryVideoProxy()
+    /// Downloaded gallery files, read from disk in ranges (GalleryLocalFiles.swift).
+    private static let localFiles = GalleryLocalFiles()
 
     override open func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
         let config = super.webViewConfiguration(for: instanceConfiguration)
         config.setURLSchemeHandler(Self.videoProxy, forURLScheme: GalleryVideoProxy.scheme)
+        config.setURLSchemeHandler(Self.localFiles, forURLScheme: GalleryLocalFiles.scheme)
         // ProMotion: WebKit holds page animations near 60 fps unless told otherwise (Info.plist's
         // CADisableMinimumFrameDurationOnPhone lets the app itself run at 120 Hz). Only when this WebKit has it.
         let near60 = NSSelectorFromString("_setPreferPageRenderingUpdatesNear60FPSEnabled:")

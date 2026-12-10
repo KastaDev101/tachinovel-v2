@@ -59,7 +59,8 @@ final class GalleryVideoProxy: NSObject, WKURLSchemeHandler {
 /// 16 KB while the user scrolls. All mutable state is behind `lock`.
 final class GalleryVideoRelay: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private static let startBytes = 512 * 1024
-    private static let joinBytes = 256 * 1024
+    /// 64 KB, not more: on slow Wi-Fi a bigger join holds bytes WebKit could already play (256 KB ≈ 1 s at 2 Mbit/s).
+    private static let joinBytes = 64 * 1024
 
     private let lock = NSLock()
     /// Live page requests, by the upstream task that feeds each one.

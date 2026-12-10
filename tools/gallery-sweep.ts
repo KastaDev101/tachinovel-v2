@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildAll } from './build.ts';
 import { CrawlEnv } from '../tests/crawler/env.ts';
-import { galleryAdapter } from '../tests/crawler/fake-gallery.ts';
+import { GALLERY_SITE, galleryAdapter } from '../tests/crawler/fake-gallery.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const out = process.argv.slice(2).find((a) => !a.startsWith('--')) ?? path.join(root, '.cache', 'gallery-sweep');
@@ -241,6 +241,57 @@ await step('infinite-scroll', async () => {
   await scrollTop(0);
 });
 
+// 6a. Back to top: the button shows after ~1.5 screens, a tap goes to the top (paging keeps working), it hides again.
+/** At 375 pt wide with a long CJK title + alias: the title truncates and touches none of the bar's buttons. */
+const titleLayout = async (where: string): Promise<void> => {
+  const vp = page.viewportSize() ?? { width: 402, height: 874 };
+  await page.setViewportSize({ width: 375, height: 812 });
+  await wait(500);
+  const r = await top().evaluate((root) => {
+    const h1 = root.querySelector<HTMLElement>('.hd h1');
+    if (!h1) return { ok: false, detail: 'no title' };
+    const was = h1.textContent;
+    h1.textContent = '秋月りん・月見里ほのか (Rin Akizuki / Honoka Yamanashi) 公式 Fan Gallery';
+    const t = h1.getBoundingClientRect();
+    const hits = [...root.querySelectorAll<HTMLElement>('.hd .back, .hd .hd-r button, .hd .tn-m-top')].filter((b) => {
+      const r2 = b.getBoundingClientRect();
+      return r2.width > 0 && r2.left < t.right - 0.5 && r2.right > t.left + 0.5;
+    });
+    const cut = h1.scrollWidth > h1.clientWidth && getComputedStyle(h1).textOverflow === 'ellipsis';
+    const out = { ok: hits.length === 0 && cut, detail: `title ${t.left.toFixed(0)}–${t.right.toFixed(0)}, overlaps ${hits.map((b) => b.getAttribute('aria-label') ?? b.className).join(',') || 'none'}, truncates ${cut}` };
+    h1.textContent = was;
+    return out;
+  });
+  check(`a long title truncates and overlaps no bar button at 375 pt (${where})`, r.ok, r.detail);
+  await page.setViewportSize(vp);
+  await wait(500);
+};
+await step('back-to-top', async () => {
+  const btn = top().locator('.hd .tn-m-top');
+  const on = async (): Promise<boolean> => btn.evaluate((b) => b.classList.contains('is-on') && Number(getComputedStyle(b).opacity) > 0.5).catch(() => false);
+  check('back-to-top is hidden at the top', !(await on()));
+  const h = await top().locator('.body').evaluate((b) => (b as HTMLElement).clientHeight);
+  await scrollTop(h * 2.2);
+  await wait(600);
+  check('back-to-top fades in after ~1.5 screens', await on());
+  const n0 = (await tileIds()).length;
+  await btn.click();
+  await wait(2500);
+  const st = await top().locator('.body').evaluate((b) => (b as HTMLElement).scrollTop);
+  check('tapping it scrolls to the top and it hides', st === 0 && !(await on()), `scrollTop ${st}`);
+  check('the list stays as it was (no reload of page 1)', (await tileIds()).length === n0 && (await top().locator('.tn-m-grid .tn-m-tile.skel').count()) === 0, `${n0} -> ${(await tileIds()).length} tiles`);
+  await scrollTop(1e6);
+  await wait(1500);
+  check('paging still works after the jump', (await tileIds()).length >= n0, `${n0} -> ${(await tileIds()).length}`);
+  await scrollTop(h * 3);
+  await wait(500);
+  await top().locator('.hd h1').click();
+  await wait(2500);
+  const st2 = await top().locator('.body').evaluate((b) => (b as HTMLElement).scrollTop);
+  check('a tap on the bar title also scrolls to the top', st2 === 0, `scrollTop ${st2}`);
+  await titleLayout('source page');
+});
+
 // 6b. Bookmark in a tile's corner
 await step('tile-save', async () => {
   const id0 = await topId();
@@ -311,45 +362,148 @@ await step('source-search', async () => {
   await top().locator('[data-search]').press('Enter');
   await wait(1200);
 });
-// 7b. A list longer than one reading budget (search "endless": a list that never ends, 150 ms a page): the app sorts
-// it, shows how far it read while sorting, and ends with "Sort More", which reads on.
-await step('deep-sort-progress', async () => {
-  await top().locator('[data-search]').fill('endless');
+// 7b. Lists that go on and on (search "endless": a list that never ends, 250 ms a page): scrolling never needs a tap.
+// The core reads ahead as further offsets are asked for; the end of the list shows a quiet line while it reads.
+const searchFor = async (q: string): Promise<void> => {
+  await top().locator('[data-search]').fill(q);
   await top().locator('[data-search]').press('Enter');
+};
+/** Any "Look Further" / "Sort More" style button under the list. */
+const tapButtons = async (): Promise<number> =>
+  top().locator('.tn-m-more button, [data-extend], [data-again]').evaluateAll((els) => els.filter((e) => /look further|sort more|load more|try again|retry/i.test(e.textContent ?? '') || e.matches('[data-extend],[data-again]')).length);
+/** Same relative order for every tile still on screen (rows far above may be taken out of the page). */
+const sameOrder = (before: string[], after: string[]): boolean => {
+  const kept = before.filter((id) => after.includes(id));
+  const at = after.indexOf(kept[0] ?? '');
+  return kept.length > 0 && kept.every((id, i) => after[at + i] === id);
+};
+/** Scrolls to the end `screens` times; returns the tile counts, the lines seen under the list and buttons seen. */
+const scrollOn = async (screens: number): Promise<{ counts: number[]; lines: string[]; buttons: number }> => {
+  const counts: number[] = [];
+  const lines: string[] = [];
+  let buttons = 0;
+  for (let k = 0; k < screens; k++) {
+    await scrollTop(1e6);
+    for (let t = 0; t < 8; t++) {
+      const line = (await moreText()).trim();
+      if (line && !lines.includes(line)) lines.push(line);
+      buttons += await tapButtons();
+      await wait(150);
+    }
+    counts.push((await tileIds()).length);
+  }
+  return { counts, lines, buttons };
+};
+await step('deep-scroll-filter', async () => {
+  await searchFor('endless');
+  await wait(1200);
+  await pickFilters(['20–40 min']);
+  // The list starts over with the filter: wait for its own first tiles.
   await wait(1500);
+  await waitFor(async () => (await tileIds()).length > 0, 15000);
+  await wait(800);
+  const before = await tileIds();
+  // A fast fling first (to the bottom every frame for 4 s, read in the page: outruns the reading ahead), so the
+  // line under the list shows.
+  const burst: string[] = [];
+  const flung = await top().evaluate(
+    (root) =>
+      new Promise<string>((res) => {
+        const body = root.querySelector('.body') as HTMLElement;
+        const t0 = performance.now();
+        const tick = (): void => {
+          body.scrollTop = body.scrollHeight;
+          const l = (root.querySelector('.tn-m-grid + .tn-m-more')?.textContent ?? '').trim();
+          if (/^Finding more/.test(l)) res(l);
+          else if (performance.now() - t0 > 4000) res('');
+          else requestAnimationFrame(tick);
+        };
+        tick();
+      }),
+  );
+  if (flung) burst.push(flung);
+  const run = await scrollOn(12);
+  run.lines.unshift(...burst);
+  const after = await tileIds();
+  const secs = await tileSecs();
+  const grew = run.counts.filter((c, i) => c > (i ? (run.counts[i - 1] as number) : before.length)).length;
+  check('a length filter: 12 screens of scrolling, no Look Further / Sort More button', run.buttons === 0, `${run.buttons} buttons seen`);
+  check('the matches keep coming as you scroll', grew >= 10 && after.length > before.length + 200, `${before.length} -> ${run.counts.join(',')}`);
+  check('every tile matches the filter (20–40 min)', secs.length > 0 && secs.every((x) => x !== null && x >= 1200 && x <= 2459), `${secs.filter((x) => x === null || x < 1200 || x > 2459).length} outside of ${secs.length}`);
+  check('no post shows twice while reading on', new Set(after).size === after.length, `${after.length} tiles`);
+  // Rows far above are taken out of the page while scrolling on: back at the top they return, in the same order.
+  let atTop = after;
+  for (let k = 0; k < 40 && !atTop.includes(before[0] ?? ''); k++) {
+    await scrollTop(0);
+    await wait(150);
+    atTop = await tileIds();
+  }
+  check('the order stays put while reading on', sameOrder(before, atTop), `${before.slice(0, 4).join(',')} vs ${atTop.slice(0, 4).join(',')}`);
+  check('reaching the end shows a quiet "Finding more…" line', run.lines.some((l) => /^Finding more 20–40 min posts… [\d,]+ checked$/.test(l)), run.lines.slice(0, 3).join(' | ') || '(no line seen)');
+});
+await step('deep-feed-reads-on', async () => {
+  // Fresh list, so the feed starts near the loaded end.
+  await clearFilters();
+  await searchFor('endless');
+  await wait(1200);
+  await pickFilters(['20–40 min']);
+  await wait(1500);
+  await waitFor(async () => (await tileIds()).length > 0, 15000);
+  await top().locator('.tn-m-grid .tn-m-tile[data-post]').first().click();
+  await waitFor(async () => (await topId()) === 'media-feed', 5000);
+  await wait(1200);
+  const loaded = async (): Promise<number> => top().locator('[data-feed]').evaluate((f) => Math.round((f.querySelector<HTMLElement>('.tn-m-fsize')?.offsetHeight ?? 0) / Math.max(1, (f as HTMLElement).clientHeight)));
+  const n0 = await loaded();
+  let tail = '';
+  const sizes: number[] = [];
+  for (let k = 0; k < 6; k++) {
+    await top().locator('[data-feed]').evaluate((f) => { (f as HTMLElement).scrollTop = (f as HTMLElement).scrollHeight; });
+    await wait(400);
+    tail = tail || ((await top().locator('[data-ftail]').first().textContent().catch(() => '')) ?? '');
+    await wait(1100);
+    sizes.push(await loaded());
+  }
+  check('the feed keeps pulling more past the loaded end', (sizes.at(-1) ?? 0) > n0 + 48, `${n0} -> ${sizes.join(',')}; end card: ${tail || '-'}`);
+  await top().locator('[data-fclose]').click().catch(() => undefined);
+  await wait(800);
+  await clearFilters();
+});
+await step('deep-sort-reads-on', async () => {
+  await searchFor('endless');
+  await wait(1200);
   await pickFilters(['Longest']);
   let seen = '';
   const progressed = await waitFor(async () => {
     seen = await moreText();
-    return /Sorting across \d+ pages…/.test(seen);
-  }, 5000);
+    return /^Sorting posts… [\d,]+ checked$/.test(seen.trim());
+  }, 6000);
   check('a sort still reading shows a progress line', progressed, seen || '(nothing shown)');
   await waitFor(async () => (await tileIds()).length > 0, 25000);
+  await wait(500);
   const first = (await tileSecs()).filter((x): x is number => x !== null);
-  check('the sorted list comes longest first', first.length >= 24 && descending(first), `${first.length} tiles: ${first.slice(0, 6).join(',')}`);
-  await toEnd();
-  const ext = top().locator('[data-extend]');
-  const label = (await ext.first().textContent().catch(() => '')) ?? '';
-  const n0 = (await tileIds()).length;
-  check('a list not read to the end ends with "Sort More"', (await ext.count()) === 1 && /^Sorted the first \d+ posts · Sort More$/.test(label.trim()), `${label.trim() || '(no footer)'} after ${n0} tiles`);
-  if (await ext.count()) {
-    await ext.first().click();
-    let again = '';
-    const reading = await waitFor(async () => {
-      again = await moreText();
-      return /Sorting across \d+ pages…/.test(again) || (await tileIds()).length > n0;
-    }, 5000);
-    const grew = await waitFor(async () => {
-      await scrollTop(1e6);
-      return (await tileIds()).length > n0;
-    }, 25000);
-    check('Sort More reads on and the list grows', reading && grew, `${again || 'no progress line'}, ${n0} -> ${(await tileIds()).length} tiles`);
-  }
-  const ids = await tileIds();
-  check('no post shows twice after Sort More', new Set(ids).size === ids.length, `${ids.length} tiles`);
+  check('the sorted list comes longest first', first.length >= 24 && descending(first.slice(0, 24)), `${first.length} tiles: ${first.slice(0, 6).join(',')}`);
+  const before = await tileIds();
+  const run = await scrollOn(10);
+  const after = await tileIds();
+  check('a sort: 10 screens of scrolling, no Sort More button, the list keeps growing', run.buttons === 0 && after.length > before.length + 150, `${run.buttons} buttons, ${before.length} -> ${run.counts.join(',')}`);
+  check('positions already shown never move', sameOrder(before, after), `${before.slice(0, 3).join(',')} vs ${after.slice(0, 3).join(',')}`);
+  check('no post shows twice in a growing sort', new Set(after).size === after.length, `${after.length} tiles`);
   await clearFilters();
-  await top().locator('[data-search]').fill('');
-  await top().locator('[data-search]').press('Enter');
+});
+await step('rate-limit', async () => {
+  // A site answering 429 (Retry-After 3 s) to its first page: the list says so, then carries on by itself.
+  await top().locator('[data-filter="video"]').click().catch(() => undefined);
+  await searchFor('throttled');
+  let seen = '';
+  const said = await waitFor(async () => {
+    seen = (await moreText()).trim();
+    return /^Site is rate limiting, continuing in \d+s$/.test(seen);
+  }, 8000);
+  check('a rate-limited site shows "Site is rate limiting, continuing in Ns"', said, seen || '(nothing shown)');
+  const recovered = await waitFor(async () => (await tileIds()).length >= 24, 20000);
+  check('…and recovers on its own (no tap)', recovered && (await tapButtons()) === 0, `${(await tileIds()).length} tiles`);
+  await top().locator('[data-filter="all"]').click().catch(() => undefined);
+  await searchFor('');
   await wait(1200);
 });
 await noShare('source');
@@ -377,6 +531,8 @@ await step('person-page', async () => {
   await top().locator('[data-act="follow"]').click();
   await wait(700);
   check('follow toggles off', (await top().locator('[data-act="follow"]').getAttribute('aria-pressed')) === 'false');
+  // Two buttons on the right here (hide + follow): the worst case for the title.
+  await titleLayout('person page');
 });
 await noShare('person page');
 await step('hide-person', async () => {
@@ -507,6 +663,89 @@ await step('feed', async () => {
     check(`poster and video line up (${label})`, r.ok, r.detail);
   };
   await fitCheck('portrait');
+  // Fit: the whole frame by default (contain), unless filling crops 8 % or less; a pinch toggles Fill; a poster of
+  // another shape never crops the video; a stream whose size comes late (0×0 at loadedmetadata, then `resize`)
+  // still ends up in its own vertical box. Sizes are simulated on the slides' elements (no decoder needed).
+  type Fit = { ok: boolean; detail: string };
+  const fitSlide = async (k: number, video: [number, number], opts: { poster?: [number, number]; late?: boolean; want?: 'fill' | 'fit' } = {}): Promise<Fit> => {
+    await top().locator('[data-feed]').evaluate((f, kk) => { (f as HTMLElement).scrollTop = kk * (f as HTMLElement).clientHeight; }, k);
+    await wait(1300);
+    return top().locator('[data-feed]').evaluate(async (f, a) => {
+      const sl = f.querySelector<HTMLElement>(`[data-slide="${a.k}"]`);
+      const im = sl?.querySelector<HTMLImageElement>(':scope > img');
+      const v = sl?.querySelector<HTMLVideoElement>(':scope > video');
+      if (!sl || !v) return { ok: false, detail: `slide ${a.k}: video ${!!v}` };
+      const size = (w: number, h: number): void => {
+        Object.defineProperty(v, 'videoWidth', { configurable: true, get: () => w });
+        Object.defineProperty(v, 'videoHeight', { configurable: true, get: () => h });
+      };
+      const frame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+      let mid = '';
+      if (a.poster && im) {
+        Object.defineProperty(im, 'naturalWidth', { configurable: true, get: () => a.poster?.[0] ?? 0 });
+        Object.defineProperty(im, 'naturalHeight', { configurable: true, get: () => a.poster?.[1] ?? 0 });
+        delete sl.dataset.arv;
+        im.dispatchEvent(new Event('load'));
+      }
+      if (a.late) {
+        size(0, 0);
+        v.dispatchEvent(new Event('loadedmetadata'));
+        await frame();
+        const vr = v.getBoundingClientRect();
+        const pr = im?.getBoundingClientRect();
+        mid = `before size: video fit ${getComputedStyle(v).objectFit} ${vr.width.toFixed(0)}x${vr.height.toFixed(0)} poster ${pr?.width.toFixed(0)}x${pr?.height.toFixed(0)}; `;
+        if (getComputedStyle(v).objectFit !== 'contain') return { ok: false, detail: `${mid}the video is cropped to the poster's shape` };
+        size(a.video[0], a.video[1]);
+        v.dispatchEvent(new Event('resize'));
+      } else {
+        size(a.video[0], a.video[1]);
+        v.dispatchEvent(new Event('loadedmetadata'));
+      }
+      await frame();
+      const S = sl.getBoundingClientRect();
+      const r = v.getBoundingClientRect();
+      const ar = a.video[0] / a.video[1];
+      const sr = S.width / S.height;
+      const crop = 1 - Math.min(ar, sr) / Math.max(ar, sr);
+      const fill = a.want ? a.want === 'fill' : crop <= 0.08;
+      const W = fill ? S.width : ar < sr ? S.height * ar : S.width;
+      const H = fill ? S.height : ar < sr ? S.height : S.width / ar;
+      const fit = getComputedStyle(v).objectFit;
+      const ok = Math.abs(r.width - W) <= 2 && Math.abs(r.height - H) <= 2 && fit === (fill ? 'cover' : 'contain');
+      return { ok, detail: `${mid}${a.video.join('x')} on ${S.width.toFixed(0)}x${S.height.toFixed(0)}: crop ${(crop * 100).toFixed(0)}%, video ${r.width.toFixed(0)}x${r.height.toFixed(0)} ${fit}, want ${W.toFixed(0)}x${H.toFixed(0)} ${fill ? 'cover' : 'contain'}` };
+    }, { k, video, poster: opts.poster, late: opts.late, want: opts.want });
+  };
+  const nSlides = await top().locator('[data-feed]').evaluate((f) => Math.round((f.querySelector<HTMLElement>('.tn-m-fsize')?.offsetHeight ?? 0) / Math.max(1, (f as HTMLElement).clientHeight)));
+  if (nSlides >= 6) {
+    const r916 = await fitSlide(1, [1080, 1920]);
+    check('a 9:16 video shows its whole frame (filling would crop 18 %)', r916.ok, r916.detail);
+    const r23 = await fitSlide(2, [1080, 1620]);
+    check('a 2:3 video shows its whole frame', r23.ok, r23.detail);
+    const r34 = await fitSlide(3, [1080, 1440]);
+    check('a 3:4 video shows its whole frame', r34.ok, r34.detail);
+    const rnear = await fitSlide(4, [900, 1956]);
+    check('a video almost the screen\'s shape fills it (crop under 8 %)', rnear.ok, rnear.detail);
+    const late = await fitSlide(5, [1080, 1920], { poster: [1600, 900], late: true });
+    check('a late-sized stream with a 16:9 poster ends in its own vertical box, whole frame', late.ok, late.detail);
+    // Pinch out = Fill, pinch in = Fit (iOS gesture events carry the scale).
+    const pinch = async (scale: number): Promise<string> => {
+      await top().locator('[data-feed]').evaluate((f, sc) => {
+        const e = new Event('gestureend', { bubbles: true, cancelable: true });
+        Object.defineProperty(e, 'scale', { value: sc });
+        f.dispatchEvent(e);
+      }, scale);
+      await wait(400);
+      return ((await page.locator('.toast-host').last().textContent().catch(() => '')) ?? '').trim();
+    };
+    const t1 = await pinch(1.6);
+    const filled = await fitSlide(1, [1080, 1920], { want: 'fill' });
+    check('a pinch out fills the screen (and says "Fill")', filled.ok && /Fill/.test(t1), `${t1 || 'no toast'}; ${filled.detail}`);
+    const t2 = await pinch(0.6);
+    const fitted = await fitSlide(1, [1080, 1920], { want: 'fit' });
+    check('a pinch in shows the whole video again (and says "Fit")', fitted.ok && /Fit/.test(t2), `${t2 || 'no toast'}; ${fitted.detail}`);
+    await top().locator('[data-feed]').evaluate((f) => { (f as HTMLElement).scrollTop = 0; });
+    await wait(1000);
+  } else check('fit checks need 6 reels', false, `${nSlides} loaded`);
   await top().locator('[data-feed]').evaluate((f) => { (f as HTMLElement).scrollTop = (f as HTMLElement).clientHeight; });
   await wait(1200);
   // Turning the phone (and back) keeps the same slide on screen.
@@ -630,7 +869,7 @@ await step('downloads', async () => {
   const n = await top().locator('[data-didx], .tn-m-tile').count();
   check('Downloads lists the download', n === 1, `${n}`);
   const opts = await top().locator('[data-enh-target] option').evaluateAll((els) => els.map((e) => (e as HTMLOptionElement).value).join(','));
-  check('Downloads has the Enhance To select (4K / 1440p / Off)', opts === '4k,1440p,off', opts);
+  check('Downloads has the Enhance To select (1440p first, then 4K / Off)', opts === '1440p,4k,off', opts);
   check('Downloads has Enhance All', (await top().locator('[data-enh-all]').count()) === 1);
   // This build has no native enhancer (like the PC): Enhance All must answer with a toast, queue nothing, and leave
   // no status card or page error behind.
@@ -649,6 +888,44 @@ await step('downloads', async () => {
 });
 await noShare('Downloads');
 await back();
+await step('downloads-feed-offline', async () => {
+  // Downloaded reels play from the phone: opening and swiping them makes no site request and no lookup.
+  const ids = ['dl-a', 'dl-b', 'dl-c'];
+  for (const [k, id] of ids.entries()) {
+    await env.core.call('media.downloadAdd', { sourceId: 'qa-gallery-one', id, post: { id: `lr${k}`, title: `Local reel ${k + 1}`, hasVideo: true, durationSec: 30 }, files: [{ name: 'v01.mp4', kind: 'video', bytes: 1000 }] });
+  }
+  const NET = new Set(['media.post', 'media.video', 'media.image', 'media.lengths', 'media.photoCounts', 'media.latest', 'media.search', 'media.groupPosts', 'media.list', 'media.more', 'media.feed', 'media.groupCover', 'media.groups']);
+  const reqs: string[] = [];
+  const onReq = (r: { url: () => string }): void => {
+    const u = r.url();
+    if (u.startsWith(GALLERY_SITE) || (/^https?:/.test(u) && !/^https?:\/\/(localhost|127\.0\.0\.1)/.test(u))) reqs.push(u);
+  };
+  await page.locator('[data-media-downloads]').click();
+  await wait(1500);
+  const calls0 = env.coreCalls.length;
+  page.on('request', onReq);
+  const opened = await top().evaluate((root) => {
+    const t = [...root.querySelectorAll<HTMLElement>('[data-didx]')].find((e) => /Local reel/.test(`${e.getAttribute('aria-label') ?? ''} ${e.textContent ?? ''}`));
+    t?.click();
+    return !!t;
+  });
+  await wait(1500);
+  const inFeed = (await topId()) === 'media-feed';
+  for (let k = 1; k <= 2; k++) {
+    await top().locator('[data-feed]').evaluate((f, kk) => { (f as HTMLElement).scrollTop = kk * (f as HTMLElement).clientHeight; }, k).catch(() => undefined);
+    await wait(1200);
+  }
+  const net = env.coreCalls.slice(calls0).filter((m) => NET.has(m));
+  page.off('request', onReq);
+  check('downloaded reels open in the feed', opened && inFeed, `tile ${opened}, screen ${await topId()}`);
+  check('downloaded reels make no network calls (no lookups, no site requests)', net.length === 0 && reqs.length === 0, `core: ${net.join(',') || 'none'}; requests: ${reqs.slice(0, 3).join(' ') || 'none'}`);
+  const tryAgain = await top().locator('[data-sretry]').count();
+  check('a downloaded reel never offers Try Again', tryAgain === 0, `${tryAgain}`);
+  if (inFeed) await top().locator('[data-fclose]').click();
+  await wait(800);
+  for (const id of ids) await env.core.call('media.downloadRemove', { id });
+  await back();
+});
 
 // 15. Settings: Show First = Site Order, Hide AI off
 await step('setting-site-order', async () => {
@@ -690,6 +967,278 @@ await step('setting-enhance', async () => {
   await page.locator('[data-enhance]').selectOption('4k');
   await wait(400);
   check('Smoothness is hidden on a 60 Hz screen', (await page.locator('[data-smooth-row]').isHidden()));
+});
+
+// 15b. Video recovery, the slow-network feed and landing back on the grid. This WebKit build decodes no video at
+// all, so a stand-in decoder plays the fake sources' /vx/ok/ and relay addresses, fails /vx/403/ (like a 403) and
+// never starts /vx/stall/; the native relay is stood in by window.__tnVideoRelay. Everything else is the app's.
+await page.evaluate((site) => {
+  type Sim = { url: string; rs: number; err: { code: number; message: string } | null; playing: boolean; want: boolean };
+  const sims = new WeakMap<HTMLMediaElement, Sim>();
+  const P = HTMLMediaElement.prototype;
+  const d = (k: string): PropertyDescriptor => Object.getOwnPropertyDescriptor(P, k) as PropertyDescriptor;
+  const src = d('src');
+  const rs = d('readyState');
+  const er = d('error');
+  const paused = d('paused');
+  const cur = d('currentSrc');
+  const vw = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoWidth') as PropertyDescriptor;
+  const vh = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoHeight') as PropertyDescriptor;
+  const ours = (u: string): boolean => u.startsWith(site + '/vx/') || u.startsWith(site + '/relay?');
+  const fire = (el: HTMLMediaElement, t: string): boolean => el.dispatchEvent(new Event(t));
+  const run = (el: HTMLMediaElement, st: Sim): void => {
+    st.rs = 0;
+    st.err = null;
+    const u = st.url;
+    window.setTimeout(() => {
+      if (sims.get(el) !== st || st.url !== u) return;
+      if (u.includes('/vx/403/')) {
+        st.err = { code: 4, message: 'HTTP 403' };
+        fire(el, 'error');
+        return;
+      }
+      if (u.includes('/vx/stall/')) return;
+      st.rs = 4;
+      for (const t of ['loadedmetadata', 'loadeddata', 'canplay']) fire(el, t);
+      if (st.want) {
+        st.playing = true;
+        fire(el, 'play');
+        fire(el, 'playing');
+      }
+    }, 60);
+  };
+  Object.defineProperty(P, 'src', {
+    configurable: true,
+    get(this: HTMLMediaElement) {
+      return sims.get(this)?.url ?? (src.get as () => string).call(this);
+    },
+    set(this: HTMLMediaElement, u: string) {
+      if (!ours(String(u))) {
+        sims.delete(this);
+        (src.set as (v: string) => void).call(this, u);
+        return;
+      }
+      const st: Sim = { url: String(u), rs: 0, err: null, playing: false, want: this.autoplay };
+      sims.set(this, st);
+      run(this, st);
+    },
+  });
+  const getter = (k: string, base: PropertyDescriptor, f: (st: Sim) => unknown, proto: object = P): void => {
+    Object.defineProperty(proto, k, {
+      configurable: true,
+      get(this: HTMLMediaElement) {
+        const st = sims.get(this);
+        return st ? f(st) : (base.get as () => unknown).call(this);
+      },
+    });
+  };
+  getter('readyState', rs, (st) => st.rs);
+  getter('error', er, (st) => st.err);
+  getter('paused', paused, (st) => !st.playing);
+  getter('currentSrc', cur, (st) => st.url);
+  getter('videoWidth', vw, (st) => (st.rs ? 1080 : 0), HTMLVideoElement.prototype);
+  getter('videoHeight', vh, (st) => (st.rs ? 1920 : 0), HTMLVideoElement.prototype);
+  const { load, play, pause } = Object.getOwnPropertyDescriptors(P) as unknown as Record<'load' | 'play' | 'pause', { value: (this: HTMLMediaElement) => unknown }>;
+  P.load = function (this: HTMLMediaElement) {
+    const st = sims.get(this);
+    if (st) run(this, st);
+    else load.value.call(this);
+  };
+  P.play = function (this: HTMLMediaElement) {
+    const st = sims.get(this);
+    if (!st) return play.value.call(this) as Promise<void>;
+    st.want = true;
+    if (st.rs >= 2 && !st.playing) {
+      st.playing = true;
+      window.setTimeout(() => {
+        fire(this, 'play');
+        fire(this, 'playing');
+      }, 0);
+    }
+    return Promise.resolve();
+  };
+  P.pause = function (this: HTMLMediaElement) {
+    const st = sims.get(this);
+    if (!st) return void pause.value.call(this);
+    st.want = false;
+    if (st.playing) {
+      st.playing = false;
+      fire(this, 'pause');
+    }
+  };
+  const rm = (Object.getOwnPropertyDescriptor(Element.prototype, 'removeAttribute') as { value: (this: Element, n: string) => void }).value;
+  Element.prototype.removeAttribute = function (this: Element, name: string) {
+    if (name === 'src' && this instanceof HTMLMediaElement) sims.delete(this);
+    rm.call(this, name);
+  };
+  (window as unknown as { __tnVideoRelay: (u: string, retag: boolean) => string }).__tnVideoRelay = (u, retag) => `${site}/relay?u=${encodeURIComponent(u)}${retag ? '&r=1' : ''}`;
+  localStorage.removeItem('tachinovel.v2.videoDiag');
+}, GALLERY_SITE);
+type Diag = { post: string; won: string | null; tried: { route: string; reason: string }[] };
+const diags = (): Promise<Diag[]> => page.evaluate(() => JSON.parse(localStorage.getItem('tachinovel.v2.videoDiag') ?? '[]') as Diag[]);
+/** Opens the feed from grid tile `k` of the current list. */
+const openFrom = async (k: number): Promise<string> => {
+  const tile = top().locator('.tn-m-grid [data-post]').nth(k);
+  const id = (await tile.getAttribute('data-post')) ?? '';
+  await tile.click();
+  await top().locator('[data-feed]').waitFor({ timeout: 8000 });
+  await wait(600);
+  return id;
+};
+/** Slide `k` shows its first frame (the poster hid) and no error. */
+const slideState = (k: number): Promise<{ played: boolean; err: string }> =>
+  top()
+    .locator('[data-feed]')
+    .evaluate((f, kk) => {
+      const sl = f.querySelector(`[data-slide="${kk}"]`);
+      return { played: !!sl?.querySelector('img.is-hidden'), err: /didn.t load/i.test(sl?.querySelector('.tn-m-sstate')?.textContent ?? '') ? (sl?.querySelector('.tn-m-sstate')?.textContent ?? '') : '' };
+    }, k);
+const closeFeed = async (): Promise<void> => {
+  await top().locator('[data-fclose]').click();
+  await wait(900);
+};
+await step('video-rescue', async () => {
+  await page.locator('[data-media-src="qa-gallery-one"]').click();
+  await wait(1500);
+  for (const [q, want, label] of [
+    ['flaky403', 'fresh', 'a first address that answers 403 plays from a fresh one'],
+    ['relayonly', 'relay', 'a video that only plays through the relay plays'],
+    ['stall', 'fresh', 'a video that stalls without an error plays (watch 8 s, then a fresh address)'],
+  ] as const) {
+    await searchFor(q);
+    await waitFor(async () => (await tileIds()).length > 0, 10000);
+    await wait(500);
+    const id = await openFrom(0);
+    let st = { played: false, err: '' };
+    const t0 = Date.now();
+    await waitFor(async () => {
+      st = await slideState(0);
+      return st.played || !!st.err;
+    }, 30000);
+    const d = (await diags()).find((x) => x.post === id);
+    check(`${label}, no error shown`, st.played && !st.err && d?.won === want, `${st.played ? 'played' : 'not playing'} after ${((Date.now() - t0) / 1000).toFixed(1)} s${st.err ? `, error: ${st.err}` : ''}; log: ${d ? `${d.tried.map((t) => `${t.route}: ${t.reason}`).join(' → ')} → won ${d.won}` : 'none'}`);
+    await closeFeed();
+  }
+  const rows = (await diags()).length;
+  await back();
+  await page.locator('[data-ero-vdiag]').scrollIntoViewIfNeeded();
+  await page.locator('[data-ero-vdiag]').click();
+  await wait(800);
+  const shown = await top().locator('[data-vdiag]').count();
+  check('Video Problems lists each recovery (on the phone only)', shown === rows && rows >= 3, `${shown} rows, ${rows} logged`);
+  await back();
+});
+await step('slow-resolve', async () => {
+  // Every address takes 800 ms to look up: the next reels' are looked up ahead, so a swipe starts at once.
+  await page.locator('[data-media-src="qa-gallery-one"]').click();
+  await wait(1500);
+  await searchFor('slowres');
+  await waitFor(async () => (await tileIds()).length > 0, 10000);
+  await wait(500);
+  await openFrom(0);
+  await waitFor(async () => (await slideState(0)).played, 10000);
+  const times: number[] = [];
+  for (let k = 1; k <= 4; k++) {
+    await wait(1500);
+    const ms = await top()
+      .locator('[data-feed]')
+      .evaluate(
+        (f, kk) =>
+          new Promise<number>((res) => {
+            const el = f as HTMLElement;
+            const t0 = performance.now();
+            el.scrollTop = kk * el.clientHeight;
+            const tick = (): void => {
+              if (el.querySelector(`[data-slide="${kk}"] img.is-hidden`)) res(performance.now() - t0);
+              else if (performance.now() - t0 > 5000) res(5000);
+              else requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+          }),
+        k,
+      );
+    times.push(Math.round(ms));
+  }
+  check('with 800 ms lookups, each swipe after the first starts in under 1 s', times.every((t) => t < 1000), `${times.join(', ')} ms`);
+  const spin = await page.evaluate(() => {
+    for (const sh of document.styleSheets) {
+      for (const r of sh.cssRules) if (r instanceof CSSStyleRule && r.selectorText.replace(/\s/g, '') === '.tn-m-sstate>.spin') return r.style.animation || r.style.animationDelay;
+    }
+    return '';
+  });
+  check('a waiting reel shows its poster, the spinner only after 0.3 s', /0\.3s[^,]*tn-m-show|tn-m-show[^,]*0\.3s/.test(spin), spin || 'rule not found');
+  await closeFeed();
+  await back();
+});
+await step('feed-lands-on-grid', async () => {
+  await page.locator('[data-media-src="qa-gallery-one"]').click();
+  await wait(1500);
+  await searchFor('endless');
+  await waitFor(async () => (await tileIds()).length >= 12, 10000);
+  await wait(1500);
+  const before = await tileIds();
+  await top().locator('.tn-m-grid [data-post]').evaluateAll((els) => els.forEach((e) => ((e as HTMLElement).dataset.mark = '1')));
+  await openFrom(3);
+  let last = '';
+  for (let k = 1; k <= 40; k++) {
+    last = await top()
+      .locator('[data-feed]')
+      .evaluate((f, kk) => {
+        const el = f as HTMLElement;
+        el.scrollTop = (3 + kk) * el.clientHeight;
+        return el.querySelector(`[data-slide="${3 + kk}"]`)?.getAttribute('aria-label') ?? '';
+      }, k);
+    await wait(k % 10 ? 160 : 900);
+  }
+  await wait(800);
+  const lastId = await top()
+    .locator('[data-feed]')
+    .evaluate((f) => {
+      const el = f as HTMLElement;
+      const i = Math.round(el.scrollTop / el.clientHeight);
+      return (el.querySelector(`[data-slide="${i}"]`)?.getAttribute('aria-label') ?? '').replace(/^Endless reel /, 'e');
+    });
+  await top().locator('[data-fclose]').click();
+  // The ring lasts ~0.6 s: caught as it shows.
+  let ringed = '';
+  for (let k = 0; k < 30 && !ringed; k++) {
+    ringed = await page.evaluate(() => document.querySelector<HTMLElement>('.tn-m-pulse')?.dataset.post ?? '');
+    if (!ringed) await wait(50);
+  }
+  await wait(900);
+  const r = await top().evaluate((root, want) => {
+    const body = root.querySelector('.body') as HTMLElement;
+    const b = body.getBoundingClientRect();
+    const cy = b.top + b.height / 2;
+    const tiles = [...root.querySelectorAll<HTMLElement>('.tn-m-grid [data-post]')];
+    // The tile nearest the middle of the screen (the middle itself may fall in the gap between columns).
+    let hit: HTMLElement | undefined;
+    let best = Infinity;
+    for (const t of tiles) {
+      const tr = t.getBoundingClientRect();
+      const dist = Math.abs(tr.top + tr.height / 2 - cy);
+      // Two tiles share a row: the one asked about wins a tie.
+      if (dist < best || (dist === best && t.dataset.post === want)) {
+        best = dist;
+        hit = t;
+      }
+    }
+    const ids = tiles.map((t) => t.dataset.post ?? '');
+    return {
+      mid: hit?.dataset.post ?? '',
+      count: ids.length,
+      dupes: ids.length - new Set(ids).size,
+      marked: tiles.filter((t) => t.dataset.mark === '1').length,
+      off: Math.round(best),
+      top: root.querySelector<HTMLElement>('.hd .tn-m-top')?.classList.contains('is-on') ?? false,
+      scrolled: body.scrollTop > body.clientHeight * 1.5,
+    };
+  }, lastId);
+  check('closing the feed lands the grid on the last reel (centred, ringed)', r.mid === lastId && lastId !== '' && ringed === lastId, `feed ended on ${lastId} (last swipe ${last}); tile nearest the middle ${r.mid} (${r.off}px off), ring on ${ringed || 'nothing'}`);
+  check('the grid gained the reels the feed loaded past it, no duplicates', r.count > before.length && r.dupes === 0, `${before.length} -> ${r.count} tiles, ${r.dupes} dupes`);
+  check('the grid was not reloaded from page 1', r.marked === before.length, `${r.marked} of ${before.length} first tiles kept`);
+  check('back-to-top shows after landing far down', r.top === r.scrolled, `button ${r.top}, scrolled ${r.scrolled}`);
+  await back();
 });
 
 // 16. Broken source: error state with Retry

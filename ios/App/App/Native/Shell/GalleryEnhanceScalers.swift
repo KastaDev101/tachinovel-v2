@@ -1,7 +1,10 @@
 //
 //  GalleryEnhanceScalers.swift — the frame stages of GalleryEnhance.swift:
 //    - EnhancePlan: the size and frame rate a saved video is brought to (4K: short side 2160, 1440p: 1440; long side
-//      capped at 3840 / 2560; 60 or 120 frames a second for videos below about 50 / 110);
+//      capped at 3840 / 2560). Upscaled only when it visibly helps: a short side below 1000 (1080p and up stay as they
+//      are on an iPhone). The AI pass is 4x only when the scale needed is 3.5 or more (360p → 1440p), else 2x AI plus
+//      Lanczos for the rest. In-between frames: at the 60 setting only for sources of 31 fps or less; at 120 for
+//      anything below about 110. Same rules as needsEnhance / enhancePlan in src/ui/media/enhance-queue.ts;
 //    - the AI super-resolution scalers (iOS 26 VideoToolbox VTFrameProcessor): the offline, higher-quality
 //      VTSuperResolutionScaler (video model, 4x or 2x, ML model fetched by the system the first time), else the
 //      low-latency 2x scaler. Their frame size limits (offline on iOS: 1440 x 1080 at most) mean a portrait video is
@@ -43,22 +46,37 @@ struct EnhancePlan: Sendable {
     /// Frames a second of the result when in-between frames are made; 0 = the source's own frame rate.
     let fps: Int
 
+    /// Below this short side an upscale is worth its cost on an iPhone screen (1080p and up are left as they are).
+    static let upscaleBelow = 1000
+    /// The 4x AI pass only from this scale up; below it 2x AI plus Lanczos (4x is far heavier).
+    static let fourXFrom = 3.5
+
     init?(width: Int, height: Int, sourceFps: Double, target: EnhanceTarget, fps: Int) {
         let short = min(width, height)
         let long = max(width, height)
         guard short > 0 else { return nil }
         var scale = Double(target.shortSide) / Double(short)
         if Double(long) * scale > Double(target.longSide) { scale = Double(target.longSide) / Double(long) }
-        let upscale = scale > 1.01
-        // 24/25/30 → 60; with 120 picked, anything below about 110 → 120. 50-60 stays as it is at the 60 setting.
-        let smooth = sourceFps > 1 && sourceFps < Double(fps) - 10
+        let upscale = short < Self.upscaleBelow && scale > 1.01
+        // 24/25/30 → 60 at the 60 setting (50-60 stay); with 120 picked, anything below about 110 → 120.
+        let smooth = sourceFps > 1 && (fps >= 120 ? sourceFps < 110 : sourceFps <= 31)
         guard upscale || smooth else { return nil }
         self.width = width
         self.height = height
         outWidth = Self.even(Double(width) * (upscale ? scale : 1))
         outHeight = Self.even(Double(height) * (upscale ? scale : 1))
-        factor = upscale ? (short <= 540 ? 4 : 2) : 0
+        factor = upscale ? (scale >= Self.fourXFrom ? 4 : 2) : 0
         self.fps = smooth ? fps : 0
+    }
+
+    /// Same size, same frame rate: only re-encoded to HEVC (a convert job for a format the iPhone plays badly).
+    init(reencode width: Int, height: Int) {
+        self.width = width
+        self.height = height
+        outWidth = Self.even(Double(width))
+        outHeight = Self.even(Double(height))
+        factor = 0
+        fps = 0
     }
 
     static func even(_ value: Double) -> Int {
@@ -159,18 +177,31 @@ enum EnhanceScalers {
 
     /// The best scaler for frames of this size: the offline AI scaler (as is, else turned), then the low-latency one.
     /// nil: Lanczos only (an older phone, the simulator, or a size neither scaler takes).
-    static func pick(width: Int, height: Int, factor: Int) async -> EnhanceScalerPick? {
+    /// `preferFast`: a warm phone; the low-latency scaler only (much lighter).
+    static func pick(width: Int, height: Int, factor: Int, preferFast: Bool = false) async -> EnhanceScalerPick? {
         #if targetEnvironment(simulator)
         return nil
         #else
         guard #available(iOS 26.0, *) else { return nil }
         let turns = height > width ? [false, true] : [false]
+        if preferFast { return fastPick(width: width, height: height) }
         for turned in turns {
             let w = turned ? height : width
             let h = turned ? width : height
             if let ai = await OfflineEnhanceScaler.make(width: w, height: h, factor: factor) { return EnhanceScalerPick(scaler: ai, turned: turned) }
         }
-        for turned in turns {
+        return fastPick(width: width, height: height)
+        #endif
+    }
+
+    /// The low-latency 2x scaler for frames of this size (as is, else turned); nil where it can't take them. Also the
+    /// run's switch when the phone warms up mid-video (GalleryEnhanceRun.swift).
+    static func fastPick(width: Int, height: Int) -> EnhanceScalerPick? {
+        #if targetEnvironment(simulator)
+        return nil
+        #else
+        guard #available(iOS 26.0, *) else { return nil }
+        for turned in height > width ? [false, true] : [false] {
             let w = turned ? height : width
             let h = turned ? width : height
             if let fast = FastEnhanceScaler.make(width: w, height: h) { return EnhanceScalerPick(scaler: fast, turned: turned) }

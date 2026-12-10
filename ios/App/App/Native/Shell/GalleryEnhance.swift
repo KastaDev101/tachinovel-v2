@@ -11,7 +11,9 @@
 //      (same name). Any failure deletes the new file and leaves the original as it was.
 //  It stops (and says why, so the page's queue can try again later) when the phone is hot (thermal state serious or
 //  worse), in Low Power Mode, or when the app goes to the background (no GPU work there); a background task gives it
-//  time to stop cleanly. JS side: TachiNative.enhanceVideo / cancelEnhance / videoInfo and "galleryEnhanceProgress".
+//  time to stop cleanly. At thermal state fair it slows down (about 60% duty) and uses the cheaper low-latency 2x
+//  scaler instead of the offline one (GalleryEnhanceRun.swift). JS side: TachiNative.enhanceVideo / cancelEnhance /
+//  videoInfo, "galleryEnhanceProgress", and enhanceCleanup (CorePluginGallery.swift) for half-written leftovers.
 //
 
 import AVFoundation
@@ -25,6 +27,8 @@ struct EnhanceRequest: Sendable {
     let target: EnhanceTarget
     /// 60 or 120.
     let fps: Int
+    /// Re-encode to HEVC at the same size even when nothing needs enhancing (a format the iPhone plays badly).
+    var convert = false
 }
 
 struct EnhanceDone: Sendable {
@@ -141,6 +145,32 @@ final class GalleryEnhancer: @unchecked Sendable {
 
     /// The app is in the background (no GPU work allowed): a running job stops.
     var inBackground: Bool { lock.withLock { background } }
+
+    /// The file of download `id` being enhanced right now, if any (the downloader never touches it).
+    func busyName(for id: String) -> String? {
+        lock.withLock {
+            guard let key = busyKey, key.hasPrefix("\(id)/") else { return nil }
+            return String(key.dropFirst(id.count + 1))
+        }
+    }
+
+    /// Deletes hidden half-written files (".<name>.enhancing.*", ".<name>.remux.*") of runs cut off by a crash or a
+    /// closed app, in every download folder; the file a run is writing right now is kept. Returns how many went.
+    func removeLeftovers() -> Int {
+        let busy = lock.withLock { busyKey }
+        guard let root = try? GalleryDownloadStore.root() else { return 0 }
+        let fm = FileManager.default
+        var removed = 0
+        for folder in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] {
+            let dir = root.appendingPathComponent(folder, isDirectory: true)
+            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where name.hasPrefix(".") {
+                guard name.contains(".enhancing.") || name.contains(".remux.") else { continue }
+                if let busy, busy.hasPrefix("\(folder)/"), name.hasPrefix(".\(busy.dropFirst(folder.count + 1)).") { continue }
+                if (try? fm.removeItem(at: dir.appendingPathComponent(name, isDirectory: false))) != nil { removed += 1 }
+            }
+        }
+        return removed
+    }
 
     /// A saved file inside GalleryDownloads/<id>/ (same rules as the player's file addresses).
     static func file(id: String, name: String) -> Result<URL, GalleryDownloadFailure> {
@@ -261,13 +291,16 @@ final class GalleryEnhancer: @unchecked Sendable {
         }
         let request = job.request
         let fps = Double(source.frameRate)
-        guard let plan = EnhancePlan(width: source.width, height: source.height, sourceFps: fps, target: request.target, fps: request.fps) else {
+        let made = EnhancePlan(width: source.width, height: source.height, sourceFps: fps, target: request.target, fps: request.fps)
+        guard let plan = made ?? (request.convert ? EnhancePlan(reencode: source.width, height: source.height) : nil) else {
             // Already at the target size and frame rate: nothing to do.
             let bytes = ((try? FileManager.default.attributesOfItem(atPath: job.original.path))?[.size] as? NSNumber)?.int64Value ?? 0
             return job.completion(.success(EnhanceDone(bytes: bytes, width: source.width, height: source.height, fps: fps, method: "none")))
         }
         var scaler: EnhanceScalerPick?
-        if plan.factor > 0 { scaler = await EnhanceScalers.pick(width: plan.width, height: plan.height, factor: plan.factor) }
+        // A warm phone (thermal state fair) starts on the cheaper low-latency 2x scaler.
+        let warm = ProcessInfo.processInfo.thermalState != .nominal
+        if plan.factor > 0 { scaler = await EnhanceScalers.pick(width: plan.width, height: plan.height, factor: plan.factor, preferFast: warm) }
         let inbetween = plan.fps > 0 ? EnhanceScalers.inbetweener(width: plan.width, height: plan.height) : nil
         guard let imaging = EnhanceImaging() else {
             scaler?.scaler.end()

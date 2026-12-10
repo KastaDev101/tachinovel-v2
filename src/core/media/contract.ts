@@ -44,6 +44,8 @@ export const MEDIA_WITHIN: readonly MediaWithin[] = ['day', 'week', 'month', 'ye
  */
 export interface MediaFilters {
   sort?: MediaSort;
+  /** Posts per page the app asks for (only set when the adapter declares pageSizes; adapters may ignore it). */
+  perPage?: number;
   /** Length bounds in minutes (min inclusive, max inclusive). */
   minMinutes?: number;
   maxMinutes?: number;
@@ -180,6 +182,17 @@ export interface MediaAdapter {
    * (e.g. a rate-limited site where every post page is a counted call): the app never opens posts for that.
    */
   lookupBudget?: number;
+  /**
+   * Pacing hint for the app's request limiter (per host): at most `maxConcurrent` requests at once (1-8, default 6)
+   * and starts at least `minGapMs` apart (default 50). The app starts at 4, halves on 429/503 (honouring
+   * Retry-After) and climbs back after successes. A site that throttles itself (ctx.sleep) should say 1 here.
+   */
+  rate?: { maxConcurrent?: number; minGapMs?: number };
+  /**
+   * Page sizes the site offers (posts per list page). media.list asks for the largest through filters.perPage, so a
+   * filtered list reads more posts per request.
+   */
+  pageSizes?: number[];
   /** The app is going to the background: write any state the adapter batches (ctx.storage) now. */
   flush?(): Promise<void>;
   /** Bookmarks (on) or un-bookmarks a post on the user's own site account. */

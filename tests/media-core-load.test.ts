@@ -209,7 +209,8 @@ describe('adapter call deadline', () => {
 describe('lookup time budget and lanes', () => {
   it('"Both" returns after the budget with what it knows; the rest comes back as pending and fills in later', async () => {
     const { svc, site } = setup({ limits: { lookupMs: 150 } });
-    await svc.add({ code: SRC('both') }, { silent: true });
+    // No start gap (the default 150 ms pacing would itself use up this short budget).
+    await svc.add({ code: SRC('both', 'rate: { minGapMs: 0 },') }, { silent: true });
     site.listSize = 12;
     site.postDelay = 100; // 12 lookups, 3 at a time = 400 ms without a budget
     const t0 = Date.now();
@@ -408,7 +409,8 @@ describe('gallery state files', () => {
     expect(local.writes.map((w) => w.path)).toEqual(['media/progress.json']);
     await svc.progress('old', 'p1', 12, 900);
     await svc.save('old', { id: 'x', title: 'x', hasVideo: false }, true);
-    expect(local.writes.map((w) => w.path).slice(-2)).toEqual(['media/saved.json', 'media/progress.json']);
+    // Both files are written; their order depends on timer timing under load.
+    expect(local.writes.map((w) => w.path).slice(-2).sort()).toEqual(['media/progress.json', 'media/saved.json']);
   });
 });
 

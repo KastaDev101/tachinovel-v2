@@ -1,0 +1,208 @@
+//
+//  GalleryNormalize.swift — after a post's files are saved, each video is checked so it plays well on the iPhone:
+//    - plays in AVFoundation with H.264 / HEVC picture and AAC / AC-3 / E-AC-3 / MP3 / ALAC sound in MP4/MOV:
+//      kept; an HEVC file tagged 'hev1' is renamed to 'hvc1' in place (GalleryRetag.swift); a fragmented MP4 or one
+//      with its index (moov) after the data is rewritten with the index first (a passthrough copy, nothing re-encoded),
+//      kept only when the copy plays with the same length;
+//    - plays but with another codec (MPEG-4 Part 2, Motion JPEG...): marked `convert`, the page's enhance queue
+//      re-encodes it to HEVC later (heavy work: charging and heat rules apply);
+//    - what iOS can't decode at all (VP9 / VP8 in WebM, AV1 without a hardware decoder): kept as it is (the web
+//      view may still play it) with the exact reason in `problem` (Diagnostics), never a silent failure.
+//  GalleryExport is the passthrough copy, also used by GalleryHLSFallback.swift.
+//
+
+import AVFoundation
+import CoreMedia
+import Foundation
+import VideoToolbox
+
+enum GalleryExport {
+    /// Copies `asset` into `out` without re-encoding (index first). False when the copy can't be made.
+    static func passthrough(_ asset: AVAsset, to out: URL, type: AVFileType) async -> Bool {
+        try? FileManager.default.removeItem(at: out)
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else { return false }
+        session.shouldOptimizeForNetworkUse = true
+        return await run(session, to: out, type: type)
+    }
+
+    /// Re-encodes `asset` to HEVC (the system's highest-quality HEVC preset) when a passthrough copy isn't possible.
+    static func hevc(_ asset: AVAsset, to out: URL) async -> Bool {
+        try? FileManager.default.removeItem(at: out)
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHEVCHighestQuality) else { return false }
+        session.shouldOptimizeForNetworkUse = true
+        return await run(session, to: out, type: .mp4)
+    }
+
+    private static func run(_ session: AVAssetExportSession, to out: URL, type: AVFileType) async -> Bool {
+        if #available(iOS 18.0, *) {
+            do {
+                try await session.export(to: out, as: type)
+                return true
+            } catch {
+                try? FileManager.default.removeItem(at: out)
+                return false
+            }
+        } else {
+            session.outputURL = out
+            session.outputFileType = type
+            let box = ExportBox(session)
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                box.session.exportAsynchronously { done.resume() }
+            }
+            if box.session.status == .completed { return true }
+            try? FileManager.default.removeItem(at: out)
+            return false
+        }
+    }
+}
+
+/// Lets the export session cross into its completion handler (it is only read after the export ended).
+private final class ExportBox: @unchecked Sendable {
+    let session: AVAssetExportSession
+
+    init(_ session: AVAssetExportSession) {
+        self.session = session
+    }
+}
+
+/// The top-level layout of an MP4/MOV file (read from the box headers only).
+struct MP4Layout: Sendable {
+    let fragmented: Bool
+    let moovFirst: Bool
+
+    static func read(_ url: URL) -> MP4Layout? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        var offset: UInt64 = 0
+        var sawMoov = false
+        var sawMdat = false
+        var moovFirst = false
+        var fragmented = false
+        for _ in 0 ..< 10_000 {
+            guard offset + 8 <= size else { break }
+            guard (try? handle.seek(toOffset: offset)) != nil, let head = try? handle.read(upToCount: 16), head.count >= 8 else { return nil }
+            let bytes = [UInt8](head)
+            var length = UInt64(bytes[0]) << 24 | UInt64(bytes[1]) << 16 | UInt64(bytes[2]) << 8 | UInt64(bytes[3])
+            let type = String(bytes: bytes[4 ..< 8], encoding: .isoLatin1) ?? ""
+            if length == 1, bytes.count >= 16 {
+                length = bytes[8 ..< 16].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+            } else if length == 0 {
+                length = size - offset
+            }
+            guard length >= 8 else { return nil }
+            switch type {
+            case "moov":
+                if !sawMdat { moovFirst = true }
+                sawMoov = true
+            case "mdat": sawMdat = true
+            case "moof": fragmented = true
+            default: break
+            }
+            offset += length
+        }
+        return sawMoov ? MP4Layout(fragmented: fragmented, moovFirst: moovFirst) : nil
+    }
+}
+
+enum GalleryNormalize {
+    private static let videoExtensions: Set<String> = ["mp4", "m4v", "mov", "webm", "mkv"]
+    private static let goodVideo: Set<FourCharCode> = [kCMVideoCodecType_H264, kCMVideoCodecType_HEVC]
+    /// 'av01'.
+    private static let av1 = FourCharCode(0x6176_3031)
+    private static let goodAudio: Set<FourCharCode> = [
+        kAudioFormatMPEG4AAC, kAudioFormatMPEG4AAC_HE, kAudioFormatMPEG4AAC_HE_V2, kAudioFormatAC3, kAudioFormatEnhancedAC3,
+        kAudioFormatMPEGLayer3, kAudioFormatAppleLossless, kAudioFormatLinearPCM,
+    ]
+
+    /// Checks each saved video (never `busyName`, the file the enhancer works on); returns the files updated.
+    static func run(_ files: [GalleryDownloadedFile], busyName: String?) async -> [GalleryDownloadedFile] {
+        var out = files
+        for index in out.indices {
+            let file = out[index]
+            guard file.name != busyName, videoExtensions.contains((file.name as NSString).pathExtension.lowercased()) else { continue }
+            out[index] = await check(file)
+        }
+        return out
+    }
+
+    private static func fourCC(_ code: FourCharCode) -> String {
+        let bytes = [UInt8((code >> 24) & 0xFF), UInt8((code >> 16) & 0xFF), UInt8((code >> 8) & 0xFF), UInt8(code & 0xFF)]
+        return String(bytes: bytes, encoding: .isoLatin1)?.trimmingCharacters(in: .whitespaces) ?? "?"
+    }
+
+    private static func check(_ file: GalleryDownloadedFile) async -> GalleryDownloadedFile {
+        var result = file
+        let url = URL(fileURLWithPath: file.path)
+        // An HEVC file tagged 'hev1' is renamed to 'hvc1' first (the iPhone's players refuse 'hev1'; moov only).
+        if ["mp4", "m4v", "mov"].contains(url.pathExtension.lowercased()) { _ = try? RetagPatch.patchMP4File(at: url) }
+        let asset = AVURLAsset(url: url)
+        let playable = (try? await asset.load(.isPlayable)) ?? false
+        let video = try? await asset.loadTracks(withMediaType: .video).first
+        let audio = try? await asset.loadTracks(withMediaType: .audio).first
+        guard playable, let video else {
+            result.problem = undecodable(url) ?? "This video's format can't be read on this iPhone"
+            return result
+        }
+        let videoCodec = await subtype(video)
+        var audioCodec: FourCharCode?
+        if let audio { audioCodec = await subtype(audio) }
+        if videoCodec == av1 && !VTIsHardwareDecodeSupported(av1) {
+            result.problem = "AV1 video: this iPhone has no AV1 decoder (needs an A17 Pro or newer)"
+            return result
+        }
+        let videoOK = videoCodec.map { goodVideo.contains($0) || $0 == av1 } ?? false
+        let audioOK = audioCodec.map { goodAudio.contains($0) } ?? true
+        if !videoOK || !audioOK {
+            result.convert = true
+            let picture = videoCodec.map(fourCC) ?? "unknown"
+            let sound = audioCodec.map(fourCC) ?? "none"
+            result.problem = "Converting to HEVC for the iPhone (picture \(picture), sound \(sound))"
+            return result
+        }
+        guard let layout = MP4Layout.read(url), layout.fragmented || !layout.moovFirst else { return result }
+        return await indexFirst(result, asset: asset)
+    }
+
+    private static func subtype(_ track: AVAssetTrack) async -> FourCharCode? {
+        guard let format = try? await track.load(.formatDescriptions).first else { return nil }
+        return CMFormatDescriptionGetMediaSubType(format)
+    }
+
+    /// Rewrites a fragmented or index-last file with its index first; the original stays unless the copy verifies.
+    private static func indexFirst(_ file: GalleryDownloadedFile, asset: AVURLAsset) async -> GalleryDownloadedFile {
+        var result = file
+        let url = URL(fileURLWithPath: file.path)
+        let type: AVFileType = (file.name as NSString).pathExtension.lowercased() == "mov" ? .mov : .mp4
+        let temp = url.deletingLastPathComponent().appendingPathComponent(".\(file.name).remux.\(type == .mov ? "mov" : "mp4")", isDirectory: false)
+        let length = (try? await asset.load(.duration))?.seconds ?? 0
+        guard await GalleryExport.passthrough(asset, to: temp, type: type), await EnhanceSource.playable(temp, duration: length) else {
+            try? FileManager.default.removeItem(at: temp)
+            return result
+        }
+        let fm = FileManager.default
+        do {
+            _ = try fm.replaceItemAt(url, withItemAt: temp)
+        } catch {
+            try? fm.removeItem(at: temp)
+            return result
+        }
+        try? fm.setAttributes(GalleryDownloadStore.protection, ofItemAtPath: url.path)
+        result.bytes = ((try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? file.bytes
+        return result
+    }
+
+    /// The exact reason a file can't be decoded on iOS, from its first bytes (WebM/Matroska codec ids), else nil.
+    static func undecodable(_ url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 64 * 1024), head.count >= 4 else { return nil }
+        let bytes = [UInt8](head)
+        guard bytes.starts(with: [0x1A, 0x45, 0xDF, 0xA3]) else { return nil } // EBML: WebM / Matroska
+        let text = String(bytes: bytes, encoding: .isoLatin1) ?? ""
+        if text.contains("V_VP9") { return "VP9 video: needs a software decoder" }
+        if text.contains("V_VP8") { return "VP8 video: needs a software decoder" }
+        if text.contains("V_AV1") { return "AV1 video in WebM: needs a software decoder" }
+        return "WebM/Matroska video: iOS has no decoder for it"
+    }
+}
