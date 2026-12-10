@@ -21,10 +21,15 @@ const CSS = `
   font:var(--fs-body)/1.3 var(--font);-webkit-user-select:none;user-select:none;transform:translateX(100%);transition:transform .35s var(--ease-ios);box-shadow:var(--shadow-push)}
 .tn-v.is-open{transform:none}
 .tn-v button{font:inherit;color:inherit;background:transparent;border:0;padding:0;text-align:inherit;-webkit-tap-highlight-color:transparent}
-.tn-v .hd{position:relative;display:flex;align-items:center;justify-content:space-between;flex:none;min-height:var(--nav-h);
+.tn-v .hd{position:relative;z-index:2;transition:box-shadow .2s;display:flex;align-items:center;justify-content:space-between;flex:none;min-height:var(--nav-h);
   padding:var(--safe-top) max(6px,var(--safe-right)) 0 max(6px,var(--safe-left));box-sizing:content-box}
 .tn-v .hd h1{position:absolute;left:96px;right:96px;bottom:0;margin:0;line-height:var(--nav-h);font-size:${fs(20)};font-weight:400;text-align:center;
-  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;transition:opacity .2s}
+/* iOS: the bar's hairline shows once content scrolls under it; a screen with its own big title (data-big-title)
+   keeps the bar's title hidden until that big title has scrolled away. */
+.tn-v.is-scrolled .hd{box-shadow:0 var(--hairline) 0 var(--separator)}
+.tn-v.has-big .hd h1{opacity:0}
+.tn-v.has-big.big-gone .hd h1{opacity:1}
 .tn-v .back,.tn-v .hd-r button{display:flex;align-items:center;gap:2px;min-height:44px;padding:0 8px;color:var(--tint);z-index:1}
 .tn-v .back{padding-left:2px}
 .tn-v .back>span{display:none}
@@ -239,6 +244,15 @@ export function panel(title: string, testId: string): Panel {
   const h1 = root.querySelector('h1') as HTMLElement;
   h1.textContent = title;
   document.body.append(root);
+  const scroller = root.querySelector('.body') as HTMLElement;
+  const syncBar = (): void => {
+    root.classList.toggle('is-scrolled', scroller.scrollTop > 2);
+    const big = scroller.querySelector<HTMLElement>('[data-big-title]');
+    root.classList.toggle('has-big', !!big);
+    if (big) root.classList.toggle('big-gone', big.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top + 4);
+  };
+  scroller.addEventListener('scroll', syncBar, { passive: true });
+  new MutationObserver(syncBar).observe(scroller, { childList: true });
   requestAnimationFrame(() => {
     root.classList.add('is-open');
     root.querySelector<HTMLElement>('[data-act="close"]')?.focus({ preventScroll: true });

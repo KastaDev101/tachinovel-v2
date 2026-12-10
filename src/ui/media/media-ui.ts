@@ -1868,7 +1868,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
   const playerHtml = (cover?: string): string =>
     `<div class="tn-m-player" data-player>${cover ? (relayOf(source) ? img(cover, '', relayOf(source)) : `<img src="${esc(cover)}" alt="" referrerpolicy="no-referrer">`) : ''}<div class="msg"><span class="spin"></span></div></div>`;
 
-  p.body.innerHTML = `${post.hasVideo ? playerHtml(post.cover) : ''}<h2 class="tn-m-title">${esc(post.title)}</h2><div class="tn-m-pmeta">${esc(shortDate(post.date))}</div><div data-detail>${'<div class="tn-m-grid g3">' + '<span class="tn-m-ph skel"></span>'.repeat(9) + '</div>'}</div>`;
+  p.body.innerHTML = `${post.hasVideo ? playerHtml(post.cover) : ''}<h2 class="tn-m-title" data-big-title>${esc(post.title)}</h2><div class="tn-m-pmeta">${esc(shortDate(post.date))}</div><div data-detail>${'<div class="tn-m-grid g3">' + '<span class="tn-m-ph skel"></span>'.repeat(9) + '</div>'}</div>`;
   watchRelayed(p.body);
 
   async function playVideo(index: number, autoplay: boolean, startAt?: number): Promise<void> {
@@ -2818,7 +2818,7 @@ function openLocalPost(x: DownloadEntry): Panel {
     const ph = await Promise.all(photos.map((f) => localFile(x.id, f.name)));
     photoSrc = ph.map((f) => f.src);
     const size = x.files.reduce((a, f) => a + f.bytes, 0);
-    p.body.innerHTML = `<h2 class="tn-m-title">${esc(x.post.title)}</h2><div class="tn-m-pmeta">${bytesLabel(size)} · on this phone</div>${
+    p.body.innerHTML = `<h2 class="tn-m-title" data-big-title>${esc(x.post.title)}</h2><div class="tn-m-pmeta">${bytesLabel(size)} · on this phone</div>${
       vids.length
         ? `<div class="sec" style="padding-left:0">${vids.length} Video${vids.length === 1 ? '' : 's'}</div><div class="card">${vidSrc
             .map((f, i) => `<button type="button" class="row" data-lplay="${esc(f.path)}">${icon('play.fill', 18)}<span style="flex:1">Video ${i + 1}</span><span style="color:var(--label-2)">${bytesLabel(vids[i]?.bytes ?? 0)}</span></button>`)
