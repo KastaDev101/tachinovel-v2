@@ -13,6 +13,7 @@
 import { deflateSync, crc32 } from 'node:zlib';
 import type { NativeHttpRequest } from '../../src/core/native-api.ts';
 import type { Route } from '../helpers/native-mock.ts';
+import { galleryRoute } from './fake-gallery.ts';
 
 /** The crawl's "now": every clock (page, core, generated dates) starts here. */
 export const FIXED_NOW = Date.UTC(2026, 9, 6, 12, 0, 0);
@@ -453,11 +454,12 @@ export function createFakeWeb(seed = 1): FakeWeb {
         misses.push(req.url);
         return { status: 400, body: 'bad url' };
       }
-      let res: Route | null = null;
+      let res: Route | null;
       if (req.url === LNREADER_REPO) res = json(REPO_INDEX);
       else if (url.origin === new URL(DEMO_SITE).origin) res = demoRoute(url);
       else if (url.origin === STONESCAPE) res = stoneRoute(url);
       else if (url.origin === new URL(REPO_PLUGINS).origin) res = repoRoute(url);
+      else res = galleryRoute(url);
       if (res) return res;
       misses.push(`${req.method ?? 'GET'} ${req.url}`);
       return { status: 404, body: 'not found' };

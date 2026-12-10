@@ -29,9 +29,19 @@ function swiftPluginMethods(rel: string): string[] {
   return [...src.matchAll(/CAPPluginMethod\(name: "([A-Za-z]+)"/g)].map((m) => m[1] as string);
 }
 
+/** The methods of the plugin with this jsName inside a Swift file that holds several plugins. */
+function swiftJsPluginMethods(rel: string, jsName: string): string[] {
+  const src = readFileSync(path.join(import.meta.dirname, '..', '..', 'ios', 'App', 'App', 'Native', rel), 'utf8');
+  const at = src.indexOf(`jsName = "${jsName}"`);
+  // From the jsName to the end of its pluginMethods array (its own line "    ]").
+  const block = at < 0 ? '' : src.slice(at, src.indexOf('\n    ]', at));
+  return [...block.matchAll(/CAPPluginMethod\(name: "([A-Za-z]+)"/g)].map((m) => m[1] as string);
+}
+
 export const PLUGINS: Record<string, Record<string, Rtype>> = {
   Core: { call: 'promise' },
-  TachiNative: { setKeepAwake: 'promise', consumeRecovery: 'promise' },
+  // Exactly the methods CorePlugin.swift's TachiNative registers (keep-awake, recovery, gallery player + downloads).
+  TachiNative: Object.fromEntries(swiftJsPluginMethods('Shell/CorePlugin.swift', 'TachiNative').map((m) => [m, 'promise'])),
   // Exactly the methods DiagFolderPlugin.swift registers (status, menu, storage, cleanStorage).
   DiagFolder: Object.fromEntries(swiftPluginMethods('Shell/DiagFolderPlugin.swift').map((m) => [m, 'promise'])),
   // Exactly the methods NarrationPlugin.swift registers (read from the Swift source, so they can't drift).

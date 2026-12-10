@@ -1,0 +1,99 @@
+/**
+ * Synthetic photo/video gallery sources for the UI crawler and gallery QA (personal flavor only). Nothing
+ * here is a real site: two invented galleries on https://gallery.example.test/ with generated covers and a
+ * tiny generated test video, so the ERO tab can be crawled with no network.
+ *
+ * The data covers every gallery code path: video and photo posts, videos with and without a length on the
+ * list (so tiles fetch the missing ones; Gallery Two never states a length, so it is read from the video), several qualities, views and ratings (most-popular-first), people
+ * and genres, an AI-tagged post (hidden by default), long titles, multi-video posts and paging.
+ */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { MEDIA_FORMAT } from '../../src/core/media/contract.ts';
+import type { Route } from '../helpers/native-mock.ts';
+import { gradientPng } from './fake-web.ts';
+
+export const GALLERY_SITE = 'https://gallery.example.test';
+
+const TINY_MP4 = readFileSync(path.resolve(import.meta.dirname, '..', 'fixtures', 'media', 'tiny.mp4'));
+const COLORS: [number, number, number][] = [
+  [64, 92, 160],
+  [150, 70, 110],
+  [60, 130, 110],
+  [170, 120, 60],
+  [90, 70, 150],
+];
+const covers = new Map<string, Buffer>();
+
+/** Covers (/c/<n>.png, portrait), photos (/p/<n>.png) and the test video (/v/<n>.mp4). */
+export function galleryRoute(url: URL): Route | null {
+  if (url.origin !== GALLERY_SITE) return null;
+  const m = /^\/(c|p|i)\/(\d+)\.png$/.exec(url.pathname);
+  if (m) {
+    const key = url.pathname;
+    let png = covers.get(key);
+    if (!png) {
+      const n = Number(m[2]);
+      const a = COLORS[n % COLORS.length] as [number, number, number];
+      const b = COLORS[(n + 2) % COLORS.length] as [number, number, number];
+      png = m[1] === 'i' ? gradientPng(64, 64, a, b) : gradientPng(m[1] === 'c' ? 120 : 180, m[1] === 'c' ? 160 : 270, a, b);
+      covers.set(key, png);
+    }
+    return { status: 200, bytes: png, headers: { 'content-type': 'image/png' } };
+  }
+  if (/^\/v\/\d+\.mp4$/.test(url.pathname)) return { status: 200, bytes: TINY_MP4, headers: { 'content-type': 'video/mp4' } };
+  return null;
+}
+
+/** CommonJS gallery adapter source (what media.add installs). `variant` changes names and data a little. */
+export function galleryAdapter(id: string, name: string, variant: number): string {
+  return `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) {
+  const SITE = '${GALLERY_SITE}';
+  const V = ${variant};
+  const titles = ['Golden hour on the dunes', 'Studio set in deep red', 'Night city walk', 'Garden shoot with a very long title that wraps onto a second line and keeps going', 'Rooftop clips', 'Morning cafe', 'Lake house weekend', 'Neon arcade'];
+  const people = ['Ari Vale', 'Bea Lorne', 'Cy Marsh', 'Dee Hollow', 'Eli Strand', 'Fen Rowe', 'Gia Holt', 'Hal Quill'];
+  const genres = ['Beach', 'Studio', 'Outdoor', 'Night', 'Portrait', 'Cosplay'];
+  const TOTAL = 60;
+  const DAY = 86400000;
+  const NOW = Date.UTC(2026, 9, 6, 12);
+  const mk = (i) => {
+    const video = i % 3 !== 0;
+    const p = { id: 'p' + i, title: (i === 7 ? 'AI generated ' : '') + titles[(i + V) % titles.length] + ' ' + i, cover: SITE + '/c/' + ((i + V) % 9) + '.png', hasVideo: video,
+      date: new Date(NOW - i * DAY * 2).toISOString(), views: ((i * 7919 + V * 31) % 997) * 113, rating: 40 + ((i * 37 + V) % 60),
+      groups: [{ kind: 'person', id: 'a' + (i % 8), name: people[i % 8] }, { kind: 'genre', id: 'g' + (i % 6), name: genres[i % 6] }] };
+    if (video) { if (V === 0 && i % 4 !== 1) p.durationSec = 45 + ((i * 53) % 1500); p.height = [480, 720, 1080, 2160][i % 4]; }
+    else p.photoCount = 8 + (i % 20);
+    return p;
+  };
+  const all = Array.from({ length: TOTAL }, (_, k) => mk(k + 1));
+  const pageOf = (list, page) => ({ items: list.slice((page - 1) * 12, page * 12), hasNext: page * 12 < list.length });
+  const byFilter = (list, f) => list.filter((p) => f === 'video' ? p.hasVideo : f === 'photo' ? !p.hasVideo : true);
+  const sorted = (list, filters) => {
+    const s = filters && filters.sort;
+    if (s === 'views') return list.slice().sort((a, b) => b.views - a.views);
+    if (s === 'rating') return list.slice().sort((a, b) => b.rating - a.rating);
+    if (s === 'longest') return list.slice().sort((a, b) => (b.durationSec || 0) - (a.durationSec || 0));
+    return list;
+  };
+  return { id: '${id}', name: '${name}', site: SITE, version: '1.0.0', icon: SITE + '/i/' + V + '.png',
+    kinds: ['person', 'genre'], groupLabels: { person: 'People', genre: 'Genres' },
+    filters: { sorts: ['newest', 'views', 'rating', 'longest'], duration: true, quality: true, type: true },
+    async latest(page, filter, filters) { return pageOf(sorted(byFilter(all, filter), filters), page); },
+    async search(q, page, filters) { const t = String(q).toLowerCase(); return pageOf(sorted(all.filter((p) => p.title.toLowerCase().includes(t) || p.groups.some((g) => g.name.toLowerCase().includes(t))), filters), page); },
+    async groups(kind, page, query) {
+      const list = kind === 'genre' ? genres.map((n, i) => ({ kind: 'genre', id: 'g' + i, name: n, count: 10 })) : people.map((n, i) => ({ kind: 'person', id: 'a' + i, name: n, count: 7 + (i % 2), cover: SITE + '/c/' + i + '.png' }));
+      const t = query ? String(query).toLowerCase() : '';
+      return { items: list.filter((g) => !t || g.name.toLowerCase().includes(t)), hasNext: false };
+    },
+    async groupPosts(g, page, filter, filters) { return pageOf(sorted(byFilter(all.filter((p) => p.groups.some((x) => x.kind === g.kind && x.id === g.id)), filter), filters), page); },
+    async post(pid) {
+      const p = all.find((x) => x.id === pid);
+      if (!p) throw new Error('No such post');
+      const n = Number(pid.slice(1));
+      const photos = p.hasVideo ? (n % 2 ? Array.from({ length: 5 }, (_, k) => ({ url: SITE + '/p/' + (n * 10 + k) + '.png', width: 180, height: 270 })) : []) : Array.from({ length: p.photoCount }, (_, k) => ({ url: SITE + '/p/' + (n * 10 + k) + '.png', width: 180, height: 270 }));
+      const videos = p.hasVideo ? Array.from({ length: n % 2 ? 3 : 1 }, (_, k) => ({ ref: 'v' + n + '-' + k, title: 'Clip ' + (k + 1), durationSec: 30 + k * 47 })) : [];
+      return { ...p, durationSec: p.hasVideo && V === 0 ? 45 + ((n * 53) % 1500) : undefined, photos, videos, url: SITE + '/post/' + pid };
+    },
+    async resolveVideo(ref) { return { url: SITE + '/v/' + (Number(String(ref).slice(1).split('-')[0]) % 3) + '.mp4', type: 'mp4' }; },
+  }; } };`;
+}

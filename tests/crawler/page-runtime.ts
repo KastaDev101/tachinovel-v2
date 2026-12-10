@@ -149,6 +149,11 @@ export function crawlerRuntime(cfg: RuntimeConfig): void {
     return d.closest('.rtips') ?? d;
   }
 
+  /** The tab's visible pane: the ERO tab (ero-tab.ts) lays its pane over the last active one. */
+  function activePane(layer: Element): Element | null {
+    return document.querySelector('.tn-ero-on .tn-ero-pane') ?? layer.querySelector('.tab-pane.is-active');
+  }
+
   function topLayer(): Element | null {
     const layers = document.querySelectorAll('.nav-root > .layer');
     return layers[layers.length - 1] ?? null;
@@ -157,7 +162,7 @@ export function crawlerRuntime(cfg: RuntimeConfig): void {
   function layerId(layer: Element): string {
     const name = layer.getAttribute('data-layer') ?? '?';
     if (name === 'tabs') {
-      const pane = layer.querySelector('.tab-pane.is-active');
+      const pane = activePane(layer);
       return `tabs:${pane?.getAttribute('data-tab') ?? '?'}`;
     }
     if (name === 'settings') {
@@ -182,7 +187,7 @@ export function crawlerRuntime(cfg: RuntimeConfig): void {
     const roots: Element[] = [];
     const layer = topLayer();
     if (layer) {
-      const pane = layer.getAttribute('data-layer') === 'tabs' ? layer.querySelector('.tab-pane.is-active') : null;
+      const pane = layer.getAttribute('data-layer') === 'tabs' ? activePane(layer) : null;
       roots.push(pane ?? layer);
       const tabbar = layer.querySelector('.tabbar:not(.is-hidden)');
       if (tabbar) roots.push(tabbar);
@@ -196,7 +201,8 @@ export function crawlerRuntime(cfg: RuntimeConfig): void {
     const stack = [...document.querySelectorAll('.nav-root > .layer')].map(layerId);
     const m = modalRoot();
     const modal = m ? modalId(m) : null;
-    const top = m ?? (topLayer()?.getAttribute('data-layer') === 'tabs' ? topLayer()?.querySelector('.tab-pane.is-active') : topLayer()) ?? null;
+    const tl = topLayer();
+    const top = m ?? (tl?.getAttribute('data-layer') === 'tabs' ? activePane(tl) : tl) ?? null;
     const sub: string[] = [];
     if (top) {
       for (const t of top.querySelectorAll('[role="tab"][aria-selected="true"]')) {

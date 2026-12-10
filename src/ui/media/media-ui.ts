@@ -69,7 +69,7 @@ interface GroupCard extends MediaGroupRef {
 
 interface HistoryEntry {
   sourceId: string;
-  post: Pick<MediaPost, 'id' | 'title' | 'cover' | 'hasVideo'>;
+  post: Pick<MediaPost, 'id' | 'title' | 'cover' | 'hasVideo' | 'durationSec' | 'height' | 'photoCount'>;
   at: number;
   position?: number;
   duration?: number;
@@ -203,7 +203,7 @@ const CSS = `
 .tn-m-search .tn-m-sfield{flex:1;min-width:0}
 .tn-m-meta{position:absolute;top:8px;right:8px;display:flex;align-items:center;gap:4px;padding:3px 7px;border-radius:9px;background:rgba(0,0,0,.62);color:#fff;
   font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}
-.tn-m-meta b{font-weight:700;color:rgba(255,255,255,.78)}
+.tn-m-shelf .tn-m-tile:has(.tn-m-badge) .tn-m-meta b,.tn-m-shelf .tn-m-tile:has(.tn-m-badge) .tn-m-meta b+span::before{display:none}.tn-m-meta b{font-weight:700;color:rgba(255,255,255,.78)}
 .tn-m-meta b+span::before{content:'';display:inline-block;width:3px;height:3px;border-radius:50%;background:rgba(255,255,255,.6);margin:0 5px 2px 0;vertical-align:middle}
 .tn-m-fbtn.tn-m-fbtn{position:relative;flex:none;display:flex;align-items:center;justify-content:center;width:40px;height:36px;border-radius:10px;background:var(--fill-3);color:var(--tint)}
 .tn-m-fbtn.tn-m-fbtn:active{opacity:.6}
@@ -305,7 +305,7 @@ const CSS = `
 .tn-m-srcicon{position:relative;display:inline-flex;width:42px;height:42px;border-radius:10px;overflow:hidden;background:var(--fill-3);align-items:center;justify-content:center;color:var(--tint);flex:none}
 .tn-m-srcicon img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}
 .tn-m-srcicon img.is-in{opacity:1}
-.tn-m-hrow{display:flex;align-items:center;gap:12px;width:100%;padding:8px 0;text-align:left}
+.tn-v .tn-m-hrow{display:flex;align-items:center;gap:12px;width:100%;padding:6px 0;text-align:left}
 .tn-m-hrow:active{opacity:.6}
 .tn-m-hcov{position:relative;flex:none;width:52px;height:70px;border-radius:8px;overflow:hidden;background:var(--fill-3)}
 .tn-m-hcov img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}
@@ -315,9 +315,8 @@ const CSS = `
 .tn-m-htitle{font-size:var(--fs-body,17px);line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tn-m-hsub{font-size:var(--fs-footnote,13px);color:var(--label-2)}
 .tn-m-hdel{flex:none;display:flex;width:40px;height:40px;align-items:center;justify-content:center;color:var(--label-2)}
-.tn-m-errbox{margin-top:12px}
-.tn-m-errbox .acts{display:flex;gap:8px;align-items:center}
-.tn-m-errbox .acts .btn{flex:1;margin:0}
+.tn-m-errbox .acts{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:20px}
+.tn-v .tn-m-errbox .acts .btn{flex:none;width:auto;margin:0;min-width:150px;padding:0 24px}
 `;
 
 let styled = false;
@@ -607,7 +606,16 @@ function fadeIn(root: HTMLElement): void {
     if (img.complete && img.naturalWidth > 0) img.classList.add('is-in');
     else {
       img.addEventListener('load', () => img.classList.add('is-in'), { once: true });
-      img.addEventListener('error', () => img.remove(), { once: true });
+      // data-fallback: a second address to try (a download's saved cover → the post's cover online).
+      const onError = (): void => {
+        const alt = img.dataset.fallback;
+        if (alt && img.src !== alt) {
+          img.removeAttribute('data-fallback');
+          img.addEventListener('error', onError, { once: true });
+          img.src = alt;
+        } else img.remove();
+      };
+      img.addEventListener('error', onError, { once: true });
     }
   }
 }
@@ -640,8 +648,8 @@ function isSiteCheck(err: unknown): boolean {
 
 /** "Verify Site" for a bot-check error (handled by installGalleries' listener, then the box's retry runs). */
 function verifyHtml(err: unknown, sourceId: string | undefined): string {
-  if (sourceId && needsAccount(err)) return `<button type="button" class="btn" style="width:auto;margin:0 8px 0 0" data-signin="${esc(sourceId)}">Sign In</button>`;
-  return sourceId && isSiteCheck(err) ? `<button type="button" class="btn" style="width:auto;margin:0 8px 0 0" data-verify="${esc(sourceId)}">Verify Site</button>` : '';
+  if (sourceId && needsAccount(err)) return `<button type="button" class="btn" style="width:auto;margin:0" data-signin="${esc(sourceId)}">Sign In</button>`;
+  return sourceId && isSiteCheck(err) ? `<button type="button" class="btn" style="width:auto;margin:0" data-verify="${esc(sourceId)}">Verify Site</button>` : '';
 }
 
 /** Which video facts a source's posts have shown so far (the filter sheet offers length/quality for them). */
@@ -701,7 +709,8 @@ function errBox(err: unknown, sourceId: string | undefined, compact = false): st
   if (compact) {
     return `<div data-err class="tn-m-errbox" style="display:flex;align-items:center;gap:8px;margin:0"><p class="note" style="padding-left:0;flex:1"><b>${esc(errTitle(err))}.</b> ${esc(msg)}</p>${verifyHtml(err, sourceId)}<button type="button" class="link" data-retry>Try Again</button></div>`;
   }
-  return `<div data-err class="tn-m-errbox"><div class="card"><div class="row">${icon(navigator.onLine ? 'exclamationmark.triangle' : 'wifi.slash', 20, 'warn')}<div class="main"><b>${esc(errTitle(err))}</b><br>${esc(msg)}</div></div></div><div class="acts">${verifyHtml(err, sourceId)}<button type="button" class="btn alt" data-retry>Try Again</button></div></div>`;
+  // The same centred layout as the empty states (icon, title, one line, then the action), like the novel screens.
+  return `<div data-err class="tn-m-errbox tn-m-empty"><span class="tn-m-eic" aria-hidden="true">${icon(navigator.onLine ? 'exclamationmark.triangle' : 'wifi.slash', 46)}</span><b>${esc(navigator.onLine ? errTitle(err) : "You're Offline")}</b>${esc(msg)}<div class="acts">${verifyHtml(err, sourceId)}<button type="button" class="btn alt" data-retry>Try Again</button></div></div>`;
 }
 
 /** One screen per tap: a fast double tap must not stack two copies of a screen (or two playing videos). */
@@ -730,6 +739,10 @@ void callCore<{ searchOrder: 'popular' | 'match' }>('media.prefs')
 function stateChanged(): void {
   window.dispatchEvent(new Event(MEDIA_STATE_CHANGED));
 }
+
+/** Something was hidden or shown again: open lists reload so they match at once. */
+const MEDIA_HIDDEN_CHANGED = 'tn-media-hidden-changed';
+const CSS_ESC = (v: string): string => window.CSS.escape(v);
 
 function haptic(): void {
   void Haptics.impact({ style: ImpactStyle.Light }).catch(() => undefined);
@@ -899,11 +912,12 @@ function postTile(p: MediaPost, resume?: number, source?: MediaSourceInfo): stri
   const q = qualityLabel(p.height);
   // Videos: the length (and quality) pill says "video" already; the play pill shows only when neither is known.
   const meta = q || p.durationSec !== undefined ? `<span class="tn-m-meta">${q ? `<b>${q}</b>` : ''}${p.durationSec !== undefined ? `<span>${formatDuration(p.durationSec)}</span>` : ''}</span>` : '';
-  const badge = p.hasVideo
-    ? meta && !p.photoCount
+  // Photos (or a post with videos and photos): the photo pill with the count; a count beside a play icon read as "5 videos".
+  const badge = p.photoCount || !p.hasVideo
+    ? `<span class="tn-m-badge">${icon('photo.on.rectangle', 12)}${p.photoCount ? ` ${p.photoCount}` : ''}</span>`
+    : meta
       ? ''
-      : `<span class="tn-m-badge">${icon('play.fill', 11)}${p.photoCount ? ` ${p.photoCount}` : ''}</span>`
-    : `<span class="tn-m-badge">${icon('photo.on.rectangle', 12)}${p.photoCount ? ` ${p.photoCount}` : ''}</span>`;
+      : `<span class="tn-m-badge">${icon('play.fill', 11)}</span>`;
   const spoken = `${p.durationSec !== undefined ? `, ${Math.max(1, Math.round(p.durationSec / 60))} minutes` : ''}${q ? `, ${q}` : ''}`;
   return `<button type="button" class="tn-m-tile" data-post="${esc(p.id)}"${needLen} aria-label="${esc(p.title)}${p.hasVideo ? ', video' : ''}${spoken}">${img(p.cover, '', relay)}${badge}${meta}<span class="tn-m-cap">${esc(p.title)}</span>${resume ? `<span class="tn-m-resume" style="width:${Math.round(Math.min(1, resume) * 100)}%"></span>` : ''}</button>`;
 }
@@ -1060,78 +1074,8 @@ function lazyGroupCovers(scroller: HTMLElement, root: HTMLElement, source: Media
 }
 
 /** Taps open posts/groups; a hold on a post shows its preview, and letting go opens it. */
-/**
- * Every video tile shows its length (owner's rule): tiles a list left without one ask the core for it once they
- * scroll near the screen (8 at a time; the core remembers lengths and stops asking a source that has none).
- */
-function fillLengths(root: HTMLElement, ctx: PostGridCtx): void {
-  const pending = new Set<string>();
-  let timer = 0;
-  let busy = false;
-  const show = (id: string, sec: number): void => {
-    const post = ctx.posts.get(id);
-    if (post) post.durationSec = sec;
-    for (const t of root.querySelectorAll<HTMLElement>(`.tn-m-tile[data-post="${window.CSS.escape(id)}"]`)) {
-      const meta = t.querySelector('.tn-m-meta');
-      if (meta) {
-        if (!/\d:\d\d/.test(meta.textContent ?? '')) meta.insertAdjacentText('beforeend', formatDuration(sec));
-      } else t.querySelector('.tn-m-badge')?.insertAdjacentHTML('afterend', `<span class="tn-m-meta">${formatDuration(sec)}</span>`);
-    }
-  };
-  const flush = async (): Promise<void> => {
-    if (busy) return;
-    if (!root.isConnected) {
-      io.disconnect();
-      mo.disconnect();
-      return;
-    }
-    const ids = [...pending].slice(0, 8);
-    if (!ids.length) return;
-    for (const id of ids) pending.delete(id);
-    busy = true;
-    try {
-      const got = await callCore<Record<string, number>>('media.durations', { sourceId: ctx.source.id, ids });
-      for (const [id, sec] of Object.entries(got)) show(id, sec);
-    } catch {
-      // lengths are extra: a failed lookup leaves the tile as it was
-    } finally {
-      busy = false;
-    }
-    if (pending.size) schedule();
-  };
-  const schedule = (): void => {
-    if (!timer)
-      timer = window.setTimeout(() => {
-        timer = 0;
-        void flush();
-      }, 200);
-  };
-  const io = new IntersectionObserver(
-    (entries) => {
-      for (const e of entries) {
-        if (!e.isIntersecting) continue;
-        io.unobserve(e.target);
-        const id = (e.target as HTMLElement).dataset.post;
-        if (id) pending.add(id);
-      }
-      if (pending.size) schedule();
-    },
-    { rootMargin: '300px 0px' },
-  );
-  const scan = (): void => {
-    for (const t of root.querySelectorAll<HTMLElement>('.tn-m-tile[data-post]:not([data-lenq])')) {
-      t.dataset.lenq = '1';
-      const post = ctx.posts.get(t.dataset.post ?? '');
-      if (post?.hasVideo && post.durationSec === undefined) io.observe(t);
-    }
-  };
-  const mo = new MutationObserver(scan);
-  mo.observe(root, { childList: true, subtree: true });
-  scan();
-}
 
 function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, GroupCard>): void {
-  fillLengths(root, ctx);
   let timer = 0;
   let startX = 0;
   let startY = 0;
@@ -1332,6 +1276,8 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
   let stopPager: (() => void) | null = null;
   let pagerState: (() => { page: number; done: boolean }) | null = null;
   const isPosts = (): boolean => tab === 'latest' || tab.startsWith('feed:');
+  /** The plain list (no search, type chip or filter): only then the shelves sit above it. */
+  const plainList = (): boolean => !query && filter === 'all' && activeCount(fitTo(filters, sections())) === 0;
   const feedId = (): string | null => (tab.startsWith('feed:') ? tab.slice(5) : null);
   const tabTitle = (): string => (tab === 'latest' ? (source.latestLabel ?? source.name) : (source.feeds?.find((x) => `feed:${x.id}` === tab)?.name ?? source.name));
   /** The posts list on screen (Latest/search or a feed), page by page: the grid and a tapped video's feed share it. */
@@ -1355,10 +1301,15 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
   // Shelves (Continue Watching / Following / Recently Viewed) refresh when a screen above changed them.
   const onState = (): void => {
     const host = p.body.querySelector<HTMLElement>('[data-shelves]');
-    if (host && tab === 'latest' && !query) void renderShelves(host);
+    if (host && tab === 'latest' && plainList()) void renderShelves(host);
   };
   window.addEventListener(MEDIA_STATE_CHANGED, onState);
+  const onHidden = (): void => {
+    if (p.body.isConnected) renderList(false);
+  };
+  window.addEventListener(MEDIA_HIDDEN_CHANGED, onHidden);
   p.onClose(() => {
+    window.removeEventListener(MEDIA_HIDDEN_CHANGED, onHidden);
     stopPager?.();
     stopCovers();
     window.removeEventListener(MEDIA_STATE_CHANGED, onState);
@@ -1442,8 +1393,11 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
             .map(([f, label]) => `<button type="button" class="tn-m-chip${f === filter ? ' on' : ''}" data-filter="${f}" role="tab" aria-selected="${f === filter}">${label}</button>`)
             .join('')}</div>`
         : '';
-    p.body.innerHTML = `${tabBar}${search}${chips}<div data-shelves>${tab === 'latest' && !query ? shelvesHtml : ''}</div><div data-list></div>`;
-    if (shelvesHtml) fadeIn(p.body.querySelector('[data-shelves]') as HTMLElement);
+    const shelfNow = tab === 'latest' && !query ? shelvesHtml : '';
+    p.body.innerHTML = `${tabBar}${search}${chips}<div data-shelves>${shelfNow}</div><div data-list></div>`;
+    const shelfHost = p.body.querySelector<HTMLElement>('[data-shelves]');
+    if (shelfHost) shelvesShown.set(shelfHost, shelfNow);
+    if (shelfNow && shelfHost) fadeIn(shelfHost);
     renderList(true);
   };
 
@@ -1458,8 +1412,11 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
       shelves.innerHTML = '';
       startLatest(list);
     } else if (tab === 'latest') {
-      if (query) shelves.innerHTML = '';
-      const first = !query && (fresh || !shelves.innerHTML) ? renderShelves(shelves) : Promise.resolve();
+      if (!plainList()) {
+        shelves.innerHTML = '';
+        shelvesShown.set(shelves, '');
+      }
+      const first = plainList() && (fresh || !shelvesShown.get(shelves)) ? renderShelves(shelves) : Promise.resolve();
       void first.finally(() => {
         if (!list.isConnected) return;
         startLatest(list);
@@ -1505,6 +1462,9 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
   };
 
   let shelvesHtml = '';
+  /** What each shelf host shows, as rendered: its live innerHTML drifts (lengths filled in, images faded in),
+   * so comparing against it redrew the shelf on every change and restarted its fade (a blank tile). */
+  const shelvesShown = new WeakMap<HTMLElement, string>();
   async function renderShelves(host: HTMLElement): Promise<void> {
     try {
       const [hist, follows] = await Promise.all([callCore<HistoryEntry[]>('media.history'), callCore<FollowEntry[]>('media.follows')]);
@@ -1542,9 +1502,10 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
           })
           .join('')}</div>`;
       }
-      shelvesHtml = html ? `${html}<div class="sec">Latest</div>` : '';
-      if (host.isConnected && host.innerHTML !== shelvesHtml) {
+      shelvesHtml = html ? `${html}<div class="sec">${esc(source.latestLabel ?? (listOrder === 'popular' ? 'Popular' : 'Latest'))}</div>` : '';
+      if (host.isConnected && shelvesShown.get(host) !== shelvesHtml) {
         host.innerHTML = shelvesHtml;
+        shelvesShown.set(host, shelvesHtml);
         fadeIn(host);
       }
       // Resume bars on tiles already in the grid.
@@ -1718,7 +1679,7 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
     )
       .map(([f, label]) => `<button type="button" class="tn-m-chip${f === filter ? ' on' : ''}" data-filter="${f}" role="tab" aria-selected="${f === filter}">${label}</button>`)
       .join('')}</div>`;
-    const count = group.count !== undefined ? `<p class="note" style="padding-left:0">${group.count} posts</p>` : '';
+    const count = `<p class="note" style="padding-left:0">${group.count !== undefined ? `${group.count} ${group.count === 1 ? 'post' : 'posts'} · ` : ''}${esc(source.name)}</p>`;
     const sec = sections();
     const canFilter = sec.sorts.length > 0 || sec.length || sec.quality || sec.within;
     const watch = `<button type="button" class="tn-m-wbtn" data-watch aria-label="Watch videos, swipe feed">${icon('play.fill', 14)}Watch</button>`;
@@ -1862,6 +1823,9 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         files.push({ url: s.url, headers: s.headers ?? {}, name: `v${String(i + 1).padStart(2, '0')}.${fileExt(s.url, 'mp4')}`, kind: 'video', ...(s.retag ? { retag: true } : {}) });
       }
       d.photos.forEach((ph, i) => files.push({ url: ph.url, headers, name: `p${String(i + 1).padStart(3, '0')}.${fileExt(ph.url, 'jpg')}`, kind: 'photo' }));
+      // The cover too (named cover.*), so the Downloads tile has a picture offline even for a video-only post.
+      const coverUrl = post.cover ?? d.cover;
+      if (files.length && coverUrl && /^https:/i.test(coverUrl)) files.push({ url: coverUrl, headers, name: `cover.${fileExt(coverUrl, 'jpg')}`, kind: 'photo' });
       if (!files.length) throw new Error(skipped ? 'This video streams in pieces and can’t be downloaded yet.' : 'Nothing to download in this post.');
       const sub = TachiNative.addListener('galleryDownloadProgress', (e) => {
         if (e.id === dlId && dlState === 'running') drawDl(e.fraction);
@@ -1873,7 +1837,9 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         void sub.then((h) => h?.remove());
       }
       const kinds = new Map(files.map((f) => [f.name, f.kind]));
-      const keep: MediaPost = { ...post, ...(d.durationSec !== undefined ? { durationSec: d.durationSec } : {}), ...(post.cover || !d.cover ? {} : { cover: d.cover }), ...(d.photos.length ? { photoCount: d.photos.length } : {}) };
+      // The length for the Downloads tile: the post page's, else the one read from the video (remembered by the core).
+      const len = d.durationSec ?? post.durationSec ?? (d.videos.length ? (await callCore<Record<string, number>>('media.lengths', { sourceId: source.id, ids: [post.id] }).catch((): Record<string, number> => ({})))[post.id] : undefined);
+      const keep: MediaPost = { ...post, ...(len !== undefined ? { durationSec: len } : {}), ...(post.cover || !d.cover ? {} : { cover: d.cover }), ...(d.photos.length ? { photoCount: d.photos.length } : {}) };
       await callCore('media.downloadAdd', { sourceId: source.id, post: keep, id: dlId, files: res.files.map((f) => ({ name: f.name, bytes: f.bytes, kind: kinds.get(f.name) ?? 'photo' })) });
       dlState = 'done';
       drawDl();
@@ -2182,7 +2148,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         ? `<div class="sec" style="padding-left:0">${d.videos.length} Videos</div><div class="tn-m-grid" data-vtiles>${d.videos
             .map(
               (v, i) =>
-                `<button type="button" class="tn-m-tile" data-vtile="${i}" aria-label="${esc(v.title || `Video ${i + 1}`)}">${img(v.poster ?? d.cover, '', relayOf(source))}<span class="tn-m-badge">${icon('play.fill', 11)} ${i + 1}</span><span class="tn-m-cap">${esc(v.title || `Video ${i + 1}`)}</span></button>`,
+                `<button type="button" class="tn-m-tile" data-vtile="${i}" aria-label="${esc(v.title || `Video ${i + 1}`)}">${img(v.poster ?? d.cover, '', relayOf(source))}${v.durationSec !== undefined ? `<span class="tn-m-meta"><span>${formatDuration(v.durationSec)}</span></span>` : `<span class="tn-m-badge">${icon('play.fill', 11)}</span>`}<span class="tn-m-cap">${esc(v.title || `Video ${i + 1}`)}</span></button>`,
             )
             .join('')}</div>`
         : '';
@@ -2191,7 +2157,8 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       : d.videos.length
         ? ''
         : emptyHtml('Nothing to Show', 'This post has no photos or videos the app can open.');
-    host.innerHTML = `${vids}${chips}${photos}`;
+    // Who and what (people, genres) right under the title, then the clips, then the photos.
+    host.innerHTML = `${chips}${vids}${photos}`;
     // Big sets: the grid grows as you scroll (a 400-photo post must not load every photo at once).
     const grid = host.querySelector<HTMLElement>('[data-photos]');
     const more = host.querySelector<HTMLElement>('[data-photos-more]');
@@ -2252,7 +2219,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       if (!tapOk()) return;
       video?.pause();
       const d = detail;
-      const one = d.videos.map((v, i): FeedPost => ({ ...post, title: v.title || `${d.title} · Video ${i + 1}`, cover: v.poster ?? d.cover ?? post.cover, hasVideo: true, videoIndex: i, durationSec: undefined }));
+      const one = d.videos.map((v, i): FeedPost => ({ ...post, title: v.title || `${d.title} · Video ${i + 1}`, cover: v.poster ?? d.cover ?? post.cover, hasVideo: true, videoIndex: i, durationSec: v.durationSec }));
       openFeed(source, d.title, () => Promise.resolve({ items: [], hasNext: false }), { posts: one, index: Number(vt.dataset.vtile), nextPage: 1, hasNext: false });
       return;
     }
@@ -2727,7 +2694,10 @@ async function hideGroup(sourceId: string, g: MediaGroupRef, skipMenu = false): 
   try {
     await callCore('media.hide', { sourceId, group: { kind: g.kind, id: g.id, name: g.name }, on: true });
     toast(`Hidden: ${g.name}`);
+    // Its card goes at once; open lists then reload without its posts.
+    for (const el of document.querySelectorAll(`.tn-m-gcard[data-group="${CSS_ESC(`${g.kind}|${g.id}`)}"]`)) el.remove();
     stateChanged();
+    window.dispatchEvent(new Event(MEDIA_HIDDEN_CHANGED));
     return true;
   } catch (err) {
     toast(errText(err), true);
@@ -2761,6 +2731,7 @@ export function openHidden(): Panel {
       .then(() => {
         toast(`Showing ${h.name} again`);
         stateChanged();
+        window.dispatchEvent(new Event(MEDIA_HIDDEN_CHANGED));
         if (h.kind === 'genre') window.dispatchEvent(new CustomEvent(GENRES_CHANGED, { detail: {} }));
         void draw();
       })
@@ -2871,13 +2842,22 @@ export function openDownloads(): Panel {
       }
       const tiles = await Promise.all(
         list.map(async (x, i) => {
-          const firstPhoto = x.files.find((f) => f.kind === 'photo');
+          const firstPhoto = x.files.find((f) => f.name.startsWith('cover.')) ?? x.files.find((f) => f.kind === 'photo');
           const cover = firstPhoto ? (await localFile(x.id, firstPhoto.name).catch(() => null))?.src : undefined;
           const post: MediaPost = { ...x.post, ...(cover ? { cover } : {}) };
           return postTile(post).replace('data-post=', `data-didx="${i}" data-x=`);
         }),
       );
       p.body.innerHTML = `<p class="note" style="padding-left:0">${list.length} post${list.length === 1 ? '' : 's'} · ${bytesLabel(usage.bytes)} on this phone</p><div class="tn-m-grid">${tiles.join('')}</div>`;
+      for (const t of p.body.querySelectorAll<HTMLElement>('[data-didx]')) {
+        // A saved cover that won't load (older downloads kept none) falls back to the post's own cover online.
+        const im = t.querySelector('img');
+        const remote = list[Number(t.dataset.didx)]?.post.cover;
+        if (!remote || !/^https:/i.test(remote)) continue;
+        if (im) {
+          if (im.getAttribute('src') !== remote) im.dataset.fallback = remote;
+        } else t.insertAdjacentHTML('afterbegin', img(remote));
+      }
       fadeIn(p.body);
     } catch (err) {
       p.body.innerHTML = errBox(err, '', true);
@@ -2906,7 +2886,7 @@ function openLocalPost(x: DownloadEntry): Panel {
   del.setAttribute('aria-label', 'Remove download');
   p.right.append(del);
   const vids = x.files.filter((f) => f.kind === 'video');
-  const photos = x.files.filter((f) => f.kind === 'photo');
+  const photos = x.files.filter((f) => f.kind === 'photo' && !f.name.startsWith('cover.'));
   let photoSrc: string[] = [];
   void (async () => {
     const vidSrc = await Promise.all(vids.map((f) => localFile(x.id, f.name)));

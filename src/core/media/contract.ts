@@ -107,6 +107,8 @@ export interface MediaVideo {
   ref: string;
   title?: string;
   poster?: string;
+  /** Seconds, when the post page states each clip's length (shown on its tile). */
+  durationSec?: number;
 }
 
 export interface MediaPostDetail extends MediaPost {

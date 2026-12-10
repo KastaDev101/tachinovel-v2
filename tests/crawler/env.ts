@@ -304,7 +304,7 @@ export class CrawlEnv {
     vm.runInContext(`__qaSetClock(${FIXED_NOW - 5 * 3_600_000})`, core.context);
     core.evaluate();
     // Seeding confirms the native prompts it triggers (the install confirmation).
-    this.answers.push(0, 0, 0, 0);
+    this.answers.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     await seedStore(core, this.web);
     this.answers.length = 0;
     this.nativeUi.length = 0;
@@ -585,8 +585,25 @@ export class CrawlEnv {
       };
     }
     if (plugin === 'StatusBar' && method === 'getInfo') return { visible: true, style: 'DARK', overlays: true };
+    // Galleries (GalleryDownloads.swift, SuperRes.swift): downloads finish at once into a fake app-only folder.
+    if (plugin === 'TachiNative') {
+      const dir = '/qa/Library/Application Support/GalleryDownloads';
+      if (method === 'videoCaps') return { upscale: false };
+      if (method === 'downloadsDir') return { dir };
+      if (method === 'downloadsUsage') return { bytes: this.galleryBytes };
+      if (method === 'downloadFiles') {
+        const id = String(o.id);
+        const files = (Array.isArray(o.files) ? (o.files as { name?: unknown }[]) : []).map((f) => ({ name: String(f.name), path: `${dir}/${id}/${String(f.name)}`, bytes: 250_000 }));
+        this.galleryBytes += files.length * 250_000;
+        this.emitPluginEvent('TachiNative', 'galleryDownloadProgress', { id, done: files.length, total: files.length, fraction: 1 });
+        return { dir: `${dir}/${id}`, files };
+      }
+      if (method === 'deleteDownload') this.galleryBytes = Math.max(0, this.galleryBytes - 250_000);
+    }
     return {};
   }
+
+  private galleryBytes = 0;
 
   /** Fresh core from the seeded snapshot + page reload: the start of every crawl episode. */
   async reset(): Promise<void> {

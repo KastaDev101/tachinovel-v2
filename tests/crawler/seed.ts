@@ -7,8 +7,11 @@
  *  - library: 7 novels from both sources, with covers cached locally;
  *  - reading: progress in 5 novels at different times (history, read marks, unread badges, a bookmark);
  *  - updates: new chapters released after the library was added, found by a real update check;
- *  - downloads: three chapters of one novel saved offline.
+ *  - downloads: three chapters of one novel saved offline;
+ *  - galleries (personal): two synthetic gallery sources (fake-gallery.ts), two opened posts, one saved post.
  */
+import type { MediaPost } from '../../src/core/media/contract.ts';
+import { galleryAdapter } from './fake-gallery.ts';
 import vm from 'node:vm';
 import type { CoreHarness } from '../helpers/native-mock.ts';
 import { FIXED_NOW, type FakeWeb } from './fake-web.ts';
@@ -121,6 +124,18 @@ export async function seedStore(core: CoreHarness, web: FakeWeb): Promise<void> 
       if (Date.now() > deadline) throw new Error('seed: downloads did not finish');
       await new Promise((r) => setTimeout(r, 20));
     }
+  }
+  // Galleries (personal flavor): two synthetic gallery sources, two opened posts and one saved post.
+  if (personal) {
+    at(FIXED_NOW - 50 * 60_000);
+    await call('media.add', { code: galleryAdapter('qa-gallery-one', 'Gallery One', 0) });
+    await call('media.add', { code: galleryAdapter('qa-gallery-two', 'Gallery Two', 1) });
+    for (const [i, id] of ['p3', 'p5'].entries()) {
+      at(FIXED_NOW - (40 - i * 10) * 60_000);
+      await call('media.post', { sourceId: 'qa-gallery-one', postId: id });
+    }
+    const saved = await call<MediaPost>('media.post', { sourceId: 'qa-gallery-one', postId: 'p6', peek: true });
+    await call('media.save', { sourceId: 'qa-gallery-one', post: saved, on: true });
   }
   at(FIXED_NOW - 60_000);
   await call('app.flush');

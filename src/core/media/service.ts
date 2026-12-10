@@ -11,6 +11,7 @@
  */
 import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
 import type { GroupKind, MediaAdapter, MediaFilterSupport, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaSort, MediaStream, MediaWithin, PostFilter } from './contract.ts';
+import { probeLength } from './probe.ts';
 import { mediaUrl } from './blocklist.ts';
 import { APP_SORTS, DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN } from './contract.ts';
 import type { MediaHttpResponse } from './contract.ts';
@@ -144,7 +145,7 @@ export interface FollowEntry {
 
 export interface HistoryEntry {
   sourceId: string;
-  post: Pick<MediaPost, 'id' | 'title' | 'cover' | 'hasVideo'>;
+  post: Pick<MediaPost, 'id' | 'title' | 'cover' | 'hasVideo' | 'durationSec' | 'height' | 'photoCount'>;
   at: number;
   /** Seconds into the post's first video (resume), and its length. */
   position?: number;
@@ -389,7 +390,8 @@ export function cleanDetail(p: unknown): MediaPostDetail {
   const videos = (Array.isArray(o.videos) ? o.videos : []).flatMap((v) => {
     if (!v || typeof v.ref !== 'string' || !v.ref) return [];
     const poster = safeUrl(v.poster);
-    return [{ ref: v.ref, ...(typeof v.title === 'string' ? { title: v.title } : {}), ...(poster ? { poster } : {}) }];
+    const sec = typeof v.durationSec === 'number' && Number.isFinite(v.durationSec) && v.durationSec > 0 && v.durationSec < 86400 ? Math.round(v.durationSec) : undefined;
+    return [{ ref: v.ref, ...(typeof v.title === 'string' ? { title: v.title } : {}), ...(poster ? { poster } : {}), ...(sec !== undefined ? { durationSec: sec } : {}) }];
   });
   const url = safeUrl(o.url);
   return { ...base, groups: base.groups ?? [], photos, videos, photoCount: photos.length, hasVideo: videos.length > 0, ...(url ? { url } : {}) };
@@ -895,7 +897,7 @@ export class MediaService {
         while (i < todo.length) {
           const x = todo[i++] as MediaPost;
           try {
-            const d = cleanDetail(await a.post(x.id)).durationSec;
+            const d = await this.lengthOf(a, x.id);
             if (d !== undefined) {
               x.durationSec = d;
               this.rememberDuration(sourceId, x.id, d);
@@ -926,7 +928,6 @@ export class MediaService {
    */
   async lengths(sourceId: string, ids: unknown): Promise<Record<string, number>> {
     const list = (Array.isArray(ids) ? ids : []).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length < 300).slice(0, LENGTHS_PER_CALL);
-    const a = await this.adapter(sourceId);
     const known = await this.knownDurations();
     const out: Record<string, number> = {};
     const todo: string[] = [];
@@ -935,16 +936,21 @@ export class MediaService {
       if (d !== undefined) out[id] = d;
       else todo.push(id);
     }
+    // A source whose posts keep giving no length (not even from the video) is left alone this session.
+    if (!todo.length || (this.noLengths.get(sourceId) ?? 0) >= 6) return out;
+    const a = await this.adapter(sourceId);
     let i = 0;
     const worker = async (): Promise<void> => {
       while (i < todo.length) {
         const id = todo[i++] as string;
+        if ((this.noLengths.get(sourceId) ?? 0) >= 6) return;
         try {
-          const d = cleanDetail(await a.post(id)).durationSec;
+          const d = await this.lengthOf(a, id);
           if (d !== undefined) {
             out[id] = d;
             this.rememberDuration(sourceId, id, d);
-          }
+            this.noLengths.set(sourceId, 0);
+          } else this.noLengths.set(sourceId, (this.noLengths.get(sourceId) ?? 0) + 1);
         } catch (err) {
           this.d.log('warn', `media: length of ${sourceId} post not found: ${String(err)}`);
         }
@@ -954,6 +960,17 @@ export class MediaService {
     if (this.durationsDirty) await this.saveDurations();
     return out;
   }
+
+  /** One post's video length: the post page's, else read from its first video (probe.ts). */
+  private async lengthOf(a: MediaAdapter, id: string): Promise<number | undefined> {
+    const detail = cleanDetail(await a.post(id));
+    if (detail.durationSec !== undefined) return detail.durationSec;
+    const v = detail.videos[0];
+    if (!v) return undefined;
+    const stream = cleanStream(await a.resolveVideo(v.ref));
+    return probeLength(stream, { get: (u, h) => this.d.get(u, h), getBytes: (u, h) => this.d.getBytes(u, h) });
+  }
+
 
   /** Hide or unhide a person/series (this source) or a genre (every source). */
   async hide(sourceId: string, group: unknown, on: unknown): Promise<HiddenEntry[]> {
@@ -1013,39 +1030,11 @@ export class MediaService {
    * to 8 post pages, 3 at a time. A source whose post pages carry no length stops being asked for this session
    * after 6 misses in a row.
    */
+  /** Kept for older UI builds: the same as lengths(). */
   async durationsOf(sourceId: string, ids: unknown): Promise<Record<string, number>> {
-    const list = (Array.isArray(ids) ? ids : []).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 300).slice(0, 8);
-    const known = await this.knownDurations();
-    const out: Record<string, number> = {};
-    const todo: string[] = [];
-    for (const id of list) {
-      const d = known.get(`${sourceId}|${id}`);
-      if (d !== undefined) out[id] = d;
-      else todo.push(id);
-    }
-    if (!todo.length || (this.noLengths.get(sourceId) ?? 0) >= 6) return out;
-    const a = await this.adapter(sourceId);
-    let i = 0;
-    const worker = async (): Promise<void> => {
-      while (i < todo.length) {
-        const id = todo[i++] as string;
-        if ((this.noLengths.get(sourceId) ?? 0) >= 6) return;
-        try {
-          const d = cleanDetail(await a.post(id)).durationSec;
-          if (d !== undefined) {
-            out[id] = d;
-            this.rememberDuration(sourceId, id, d);
-            this.noLengths.set(sourceId, 0);
-          } else this.noLengths.set(sourceId, (this.noLengths.get(sourceId) ?? 0) + 1);
-        } catch (err) {
-          this.d.log('warn', `media: length of ${sourceId} post not found: ${String(err)}`);
-        }
-      }
-    };
-    await Promise.all([worker(), worker(), worker()]);
-    await this.saveDurations();
-    return out;
+    return this.lengths(sourceId, ids);
   }
+
 
   private async knownDurations(): Promise<Map<string, number>> {
     if (!this.durations) {
@@ -1233,7 +1222,16 @@ export class MediaService {
     const entry: HistoryEntry = {
       ...(old ?? {}),
       sourceId,
-      post: { id: post.id, title: post.title, hasVideo: post.hasVideo, ...(cover ? { cover } : {}) },
+      post: {
+        id: post.id,
+        title: post.title,
+        hasVideo: post.hasVideo,
+        ...(cover ? { cover } : {}),
+        // Kept so the Recently Viewed tile shows the same pills as the list (length, quality, photo count).
+        ...((d) => (d !== undefined ? { durationSec: d } : {}))(post.durationSec ?? this.durations?.get(`${sourceId}|${post.id}`) ?? old?.post.durationSec),
+        ...(post.height !== undefined ? { height: post.height } : old?.post.height !== undefined ? { height: old.post.height } : {}),
+        ...((post as Partial<MediaPostDetail>).photos?.length ? { photoCount: (post as MediaPostDetail).photos.length } : post.photoCount ? { photoCount: post.photoCount } : old?.post.photoCount ? { photoCount: old.post.photoCount } : {}),
+      },
       at: this.d.now(),
     };
     s.history = [entry, ...s.history.filter((x) => x !== old)].slice(0, MAX_HISTORY);
