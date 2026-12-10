@@ -216,7 +216,9 @@ async function main(): Promise<void> {
 
     // 1. ERO home
     await scenario('ero-home', async (r) => {
-      const res = await run('[data-testid="tab-ero"]', { sel: '[data-media-src]', min: 9, doc: true });
+      // ERO is a main section: open the section switcher, then time the tap on ERO.
+      await page.locator('[data-testid="section-switcher"]').click();
+      const res = await run('[data-testid="section-ero"]', { sel: '[data-media-src]', min: 9, doc: true });
       r.ms = res.ms;
       await sleep(1500);
       r.extra = { sources: await page.locator('[data-media-src]').count() };

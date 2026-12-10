@@ -2,7 +2,7 @@
  * WebContent recovery (src/ui/native/recovery.ts + WebContentRecovery.swift): when iOS kills the web
  * view's content process, Capacitor reloads the page; the reloaded UI must land on the screen the user
  * was on (here: the reader, on the same chapter), not on a blank page or the library. A normal reload
- * (no termination reported) starts on the library as usual.
+ * (no termination reported) starts on the last tab (src/ui/shell/sections.ts), with no pushed screens.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -69,11 +69,12 @@ describe('recovery after the web content process was killed', () => {
     expect(shell.pageErrors).toEqual([]);
   });
 
-  it('a normal reload starts on the library', async () => {
+  it('a normal reload starts on the tab that was open (Browse here), without the pushed screens', async () => {
     shell.pluginReplies.set('TachiNative.consumeRecovery', () => ({ terminations: 0 }));
     await shell.page.reload();
-    await shell.page.getByTestId('screen-library').waitFor({ timeout: 20_000 });
+    await shell.page.getByTestId('screen-browse').waitFor({ timeout: 20_000 });
     await shell.page.waitForTimeout(800);
     expect(await layers().count()).toBe(1);
+    expect(await shell.page.getByTestId('tab-browse').getAttribute('aria-selected')).toBe('true');
   });
 });

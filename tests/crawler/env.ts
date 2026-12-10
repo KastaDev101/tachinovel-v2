@@ -317,6 +317,15 @@ export class CrawlEnv {
   async launch(): Promise<void> {
     this.server = createServer((req, res) => {
       const url = new URL(req.url ?? '/', 'http://x');
+      // Lazy UI scripts next to index.html (www/ui-manga.js), like Capacitor serves the web folder.
+      if (/^\/[a-z0-9-]+\.js$/.test(url.pathname)) {
+        try {
+          res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' }).end(readFileSync(path.join(this.opts.wwwDir, url.pathname.slice(1))));
+        } catch {
+          res.writeHead(404).end();
+        }
+        return;
+      }
       if (url.pathname.startsWith('/covers/') && !url.pathname.slice(8).includes('/')) {
         try {
           res.writeHead(200).end(readFileSync(path.join(this.core.localAppDir, 'covers', decodeURIComponent(url.pathname.slice(8)))));

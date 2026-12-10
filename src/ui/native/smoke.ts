@@ -14,6 +14,8 @@
  */
 import { runVoiceSelfTest } from './voice-selftest.ts';
 import { sharedClient } from '../capacitor-client.ts';
+import { activeSection, selectSection } from '../shell/sections.ts';
+import { whenLibraryVisible } from './boot-timing.ts';
 
 interface SmokeConfig {
   tab?: string;
@@ -179,7 +181,10 @@ export function runSmokeTour(): void {
   if (!cfg) return;
   void (async () => {
     // The voice self-test runs right after a fresh simulator boot, when the first WebView load is slow.
-    if (!(await waitFor('[data-testid="screen-library"]', cfg.voiceSelfTest === '1' ? 120_000 : 20_000))) return;
+    // The app reopens on the last section and tab (each launch of the smoke run keeps the previous one's), so
+    // wait for the library's content in the page, visible or not, then show Web Novels like a user would.
+    if ((await whenLibraryVisible(cfg.voiceSelfTest === '1' ? 120_000 : 20_000)) === null) return;
+    if (activeSection.peek() !== 'novels') selectSection('novels');
     // First run shows v1's onboarding over the library: skip it like a user would.
     (await waitFor('[data-testid="onboarding-skip"]', 2500))?.click();
     await sleep(400);

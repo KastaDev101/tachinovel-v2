@@ -51,9 +51,26 @@ await page.locator('[data-testid="screen-library"]').waitFor({ timeout: 20_000 }
 await wait(800);
 for (let k = 0; k < 3 && (await page.locator('#overlay-root .sheet-body').count()) > 0; k++) { await page.keyboard.press('Escape'); await wait(500); }
 
+/** ERO is a main section (section switcher › ERO) since 2026-12-10. */
+async function openEro(): Promise<void> {
+  if (await page.locator('.sb-sections.is-off').count()) await page.locator('[data-testid="section-switcher"]').click();
+  await page.locator('[data-testid="section-ero"]').click();
+}
+
+/** ERO › Gallery Settings (Settings › ERO, a pushed screen since the sections) and back to the ERO home. */
+async function openEroSettings(): Promise<void> {
+  await page.locator('[data-ero-settings]:visible').first().click();
+  await page.locator('[data-search-order]').waitFor({ state: 'attached', timeout: 5000 });
+  await wait(700);
+}
+async function closeEroSettings(): Promise<void> {
+  await page.locator('.nav-root > .layer:last-child [data-testid="nav-back"]').click({ timeout: 3000 }).catch(() => undefined);
+  await wait(700);
+}
+
 // 1. ERO home
 await step('ero-home', async () => {
-  await page.locator('[data-testid="tab-ero"]').click();
+  await openEro();
   await page.locator('[data-media-src="qa-gallery-one"]').waitFor({ timeout: 10_000 });
   check('ERO home lists both galleries', (await page.locator('[data-media-src]').count()) === 2);
   check('ERO home shortcuts (Search All, Watch, Genres)', (await page.locator('[data-media-search], [data-media-watch], [data-media-genres]').count()) === 3);
@@ -544,6 +561,7 @@ await step('hide-person', async () => {
 });
 await back(); await back();
 await step('hidden-list', async () => {
+  await openEroSettings();
   await page.locator('[data-ero-hidden]').scrollIntoViewIfNeeded();
   check('Settings shows 1 hidden', ((await page.locator('[data-hidden-count]').textContent()) ?? '').trim() === '1');
   await page.locator('[data-ero-hidden]').click();
@@ -555,6 +573,7 @@ await step('hidden-list', async () => {
   check('Unhide removes it', hidden.hidden.length === 0);
 });
 await back();
+await closeEroSettings();
 
 // 10. Search All
 await step('search-all', async () => {
@@ -929,26 +948,33 @@ await step('downloads-feed-offline', async () => {
 
 // 15. Settings: Show First = Site Order, Hide AI off
 await step('setting-site-order', async () => {
+  await openEroSettings();
   await page.locator('[data-search-order]').selectOption('match');
   await wait(800);
+  await closeEroSettings();
   await page.locator('[data-media-src="qa-gallery-one"]').click();
   await top().locator('.tn-m-tile[data-post]').first().waitFor({ timeout: 10_000 });
   const ids = await tileIds();
   check('Site Order keeps the site order', ids[0] === 'p1' && ids[1] === 'p2', ids.slice(0, 4).join(','));
   check('tab is named Latest under Site Order', ((await top().locator('[data-tab="latest"]').textContent()) ?? '').trim() === 'Latest');
   await back();
+  await openEroSettings();
   await page.locator('[data-search-order]').selectOption('popular');
   await wait(600);
+  await closeEroSettings();
 });
 await step('setting-hide-ai-off', async () => {
+  await openEroSettings();
   await page.locator('[data-hide-ai]').evaluate((e) => (e as HTMLInputElement).click());
   await wait(800);
   await page.locator('[data-search-order]').selectOption('match');
   await wait(500);
+  await closeEroSettings();
   await page.locator('[data-media-src="qa-gallery-one"]').click();
   await top().locator('.tn-m-tile[data-post]').first().waitFor({ timeout: 10_000 });
   check('with Hide AI off the AI post shows', (await tileIds()).includes('p7'));
   await back();
+  await openEroSettings();
   await page.locator('[data-hide-ai]').evaluate((e) => (e as HTMLInputElement).click());
   await page.locator('[data-search-order]').selectOption('popular');
   await wait(600);
@@ -968,6 +994,7 @@ await step('setting-enhance', async () => {
   await wait(400);
   check('Smoothness is hidden on a 60 Hz screen', (await page.locator('[data-smooth-row]').isHidden()));
 });
+await closeEroSettings();
 
 // 15b. Video recovery, the slow-network feed and landing back on the grid. This WebKit build decodes no video at
 // all, so a stand-in decoder plays the fake sources' /vx/ok/ and relay addresses, fails /vx/403/ (like a 403) and
@@ -1121,12 +1148,14 @@ await step('video-rescue', async () => {
   }
   const rows = (await diags()).length;
   await back();
+  await openEroSettings();
   await page.locator('[data-ero-vdiag]').scrollIntoViewIfNeeded();
   await page.locator('[data-ero-vdiag]').click();
   await wait(800);
   const shown = await top().locator('[data-vdiag]').count();
   check('Video Problems lists each recovery (on the phone only)', shown === rows && rows >= 3, `${shown} rows, ${rows} logged`);
   await back();
+  await closeEroSettings();
 });
 await step('slow-resolve', async () => {
   // Every address takes 800 ms to look up: the next reels' are looked up ahead, so a swipe starts at once.
@@ -1247,7 +1276,7 @@ await step('broken-source', async () => {
   env.answers.push(0, 0);
   await env.core.call('media.add', { code: bad });
   await page.reload();
-  await page.locator('[data-testid="tab-ero"]').click();
+  await openEro();
   await page.locator('[data-media-src="qa-broken"]').waitFor({ timeout: 10_000 });
   await page.locator('[data-media-src="qa-broken"]').click();
   await wait(2500);

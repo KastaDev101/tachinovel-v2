@@ -586,7 +586,9 @@ async function runEngine(engine: 'webkit' | 'chrome'): Promise<Json> {
     };
 
     const phases: Json[] = [];
-    await page.locator('[data-testid="tab-ero"]').click();
+    // ERO is a main section (section switcher › ERO) since 2026-12-10.
+    if (await page.locator('.sb-sections.is-off').count()) await page.locator('[data-testid="section-switcher"]').click();
+    await page.locator('[data-testid="section-ero"]').click();
     await page.locator(`[data-media-src="${PLAIN}"]`).waitFor({ timeout: 10_000 });
     await settle(1000);
 

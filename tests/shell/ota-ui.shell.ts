@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
-import { type PcShell, startPcShell } from '../helpers/pc-shell.ts';
+import { openAppSettings, type PcShell, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 let shell: PcShell;
@@ -30,7 +30,7 @@ describe('App Update row (personal flavor)', () => {
   });
 
   it('shows the running bundle and checks for updates', async () => {
-    await shell.page.getByTestId('tab-more').click();
+    await openAppSettings(shell.page);
     await shell.page.getByTestId('more-about').click();
     await waitStack(2);
     const row = top().getByTestId('about-ota');

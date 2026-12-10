@@ -20,6 +20,8 @@ const CSS = `
 .tn-v{position:fixed;inset:0;z-index:90;background:var(--bg-grouped);color:var(--label);display:flex;flex-direction:column;
   font:var(--fs-body)/1.3 var(--font);-webkit-user-select:none;user-select:none;transform:translateX(100%);transition:transform .35s var(--ease-ios);box-shadow:var(--shadow-push)}
 .tn-v.is-open{transform:none}
+.tn-v.is-embedded{position:absolute;z-index:0;transform:none;transition:none;box-shadow:none}
+.tn-v.is-embedded .body{padding-bottom:calc(var(--tab-space, 96px) + 16px)}
 .tn-v button{font:inherit;color:inherit;background:transparent;border:0;padding:0;text-align:inherit;-webkit-tap-highlight-color:transparent}
 .tn-v .hd{position:relative;z-index:2;transition:box-shadow .2s;display:flex;align-items:center;justify-content:space-between;flex:none;min-height:var(--nav-h);
   padding:var(--safe-top) max(6px,var(--safe-right)) 0 max(6px,var(--safe-left));box-sizing:content-box}
@@ -231,19 +233,26 @@ export function closeVoicePanels(): void {
   for (const close of [...openPanels]) close();
 }
 
-/** A full-screen panel (slides in from the right) with a centred title and "‹ Back" (data-act="close"). */
-export function panel(title: string, testId: string): Panel {
+/**
+ * A full-screen panel (slides in from the right) with a centred title and "‹ Back" (data-act="close").
+ * `host`: the panel is a section's tab instead (the ERO tabs Saved / Downloads / Recent): it fills that pane, shows
+ * at once, has no Back button and stays until the pane goes (class is-embedded, never is-open).
+ */
+export function panel(title: string, testId: string, opts: { host?: HTMLElement } = {}): Panel {
   ensureStyle();
   const root = document.createElement('div');
-  root.className = 'tn-v';
-  root.setAttribute('role', 'dialog');
-  root.setAttribute('aria-modal', 'true'); // full screen: VoiceOver must not reach the screen behind
+  const embedded = opts.host !== undefined;
+  root.className = embedded ? 'tn-v is-embedded' : 'tn-v';
+  if (!embedded) {
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-modal', 'true'); // full screen: VoiceOver must not reach the screen behind
+  }
   root.setAttribute('aria-label', title);
   root.dataset.testid = testId;
-  root.innerHTML = `<div class="hd"><button type="button" class="back" data-act="close" aria-label="Back">${icon('chevron.left', 22)}<span aria-hidden="true">Back</span></button><h1></h1><div class="hd-r"></div></div><div class="body"></div>`;
+  root.innerHTML = `<div class="hd">${embedded ? '<span class="back"></span>' : `<button type="button" class="back" data-act="close" aria-label="Back">${icon('chevron.left', 22)}<span aria-hidden="true">Back</span></button>`}<h1></h1><div class="hd-r"></div></div><div class="body"></div>`;
   const h1 = root.querySelector('h1') as HTMLElement;
   h1.textContent = title;
-  document.body.append(root);
+  (opts.host ?? document.body).append(root);
   const scroller = root.querySelector('.body') as HTMLElement;
   const syncBar = (): void => {
     root.classList.toggle('is-scrolled', scroller.scrollTop > 2);
@@ -253,10 +262,11 @@ export function panel(title: string, testId: string): Panel {
   };
   scroller.addEventListener('scroll', syncBar, { passive: true });
   new MutationObserver(syncBar).observe(scroller, { childList: true });
-  requestAnimationFrame(() => {
-    root.classList.add('is-open');
-    root.querySelector<HTMLElement>('[data-act="close"]')?.focus({ preventScroll: true });
-  });
+  if (!embedded)
+    requestAnimationFrame(() => {
+      root.classList.add('is-open');
+      root.querySelector<HTMLElement>('[data-act="close"]')?.focus({ preventScroll: true });
+    });
   const closers: (() => void)[] = [];
   let closed = false;
   const close = (): void => {
@@ -271,7 +281,7 @@ export function panel(title: string, testId: string): Panel {
     for (const fn of closers) fn();
     setTimeout(() => root.remove(), 360);
   };
-  openPanels.add(close);
+  if (!embedded) openPanels.add(close);
   root.addEventListener('click', (ev) => {
     if ((ev.target as Element).closest('[data-act="close"]')) close();
   });

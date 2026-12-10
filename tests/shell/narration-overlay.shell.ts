@@ -497,7 +497,8 @@ describe('narration overlay over v1 screens (PC shell)', () => {
 
   it('after a reload, More › Listen opens the player with the saved speed and volume', async () => {
     await shell.page.reload();
-    await shell.page.getByTestId('screen-library').waitFor({ timeout: 20_000 });
+    // The app reopens on the tab that was open (src/ui/shell/sections.ts), not always the library.
+    await shell.page.getByTestId('tab-more').waitFor({ timeout: 20_000 });
     await shell.page.getByTestId('tab-more').click();
     await shell.page.getByTestId('more-listen').click();
     await expect.poll(() => shell.page.locator('[data-testid="car-player"] [data-act="speed-slider"]').inputValue(), { timeout: 5000 }).toBe('1.5');

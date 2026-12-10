@@ -7,7 +7,7 @@
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
-import { type PcShell, startPcShell } from '../helpers/pc-shell.ts';
+import { openAppSettings, type PcShell, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 let shell: PcShell;
@@ -29,7 +29,7 @@ describe('Diagnostics folder (PC shell)', () => {
   });
 
   it('shows the row (Off) on Diagnostics and opens the native menu', async () => {
-    await shell.page.getByTestId('tab-more').click();
+    await openAppSettings(shell.page);
     await shell.page.getByTestId('more-about').click();
     await waitStack(2);
     await top().getByTestId('about-diagnostics').click();

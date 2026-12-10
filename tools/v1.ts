@@ -62,6 +62,25 @@ export function phoneClientPlugin(): esbuild.Plugin {
   };
 }
 
+/**
+ * v1's app shell (ui/app.tsx: the tab bar, the tab root and the route table) → v2's sectioned shell
+ * (src/ui/shell/app.tsx: Web Novels · Manhwa · ERO · Settings, each with its own bottom bar). Only the import
+ * from v1's ui/main.ts is redirected; v1's screens, navigator and nav state are used unchanged.
+ */
+export function appShellPlugin(): esbuild.Plugin {
+  const v1Ui = path.join(v1Src(), 'ui');
+  const replacement = path.join(root, 'src', 'ui', 'shell', 'app.tsx');
+  return {
+    name: 'v1-app-shell',
+    setup(b) {
+      b.onResolve({ filter: /^\.\/app\.tsx$/ }, (a) => {
+        if (path.resolve(a.resolveDir) !== path.resolve(v1Ui)) return undefined;
+        return { path: replacement };
+      });
+    },
+  };
+}
+
 export interface Patch {
   file: string;
   find: RegExp;

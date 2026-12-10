@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
-import { type PcShell, startPcShell } from '../helpers/pc-shell.ts';
+import { openAppSettings, type PcShell, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const shots = path.join(root, '.cache', 'qa-shots');
@@ -42,6 +42,13 @@ const settings = (o: Record<string, unknown>): unknown => {
     ...(novel ? { novelVoice: null, effectiveVoice: 'af_heart' } : {}),
   };
 };
+
+/** Web Novels from any section (through the main switcher). */
+async function openNovels(): Promise<void> {
+  if (await shell.page.locator('.sb-sections.is-off').count()) await shell.page.getByTestId('section-switcher').click();
+  await shell.page.getByTestId('section-novels').click();
+  await shell.page.locator('.section-pane.is-active[data-section="novels"]').waitFor({ timeout: 5000 });
+}
 
 describe('QA walk', () => {
   beforeAll(async () => {
@@ -97,6 +104,8 @@ describe('QA walk', () => {
   });
 
   it('walks Voices in depth', async () => {
+    // The More walk ended in Settings (its App Settings row): back to Web Novels › More.
+    await openNovels();
     await shell.page.getByTestId('tab-more').click();
     await shell.page.getByTestId('more-voices').click();
     const scr = shell.page.locator('[data-testid="screen-voices"]:not([inert])');
@@ -127,7 +136,7 @@ describe('QA walk', () => {
 
   it('walks More › Developer (on by default in the personal flavor)', async () => {
     await shell.page.locator('[data-testid="screen-voices"] [data-act="close"]').click().catch(() => undefined);
-    await shell.page.getByTestId('tab-more').click();
+    await openAppSettings(shell.page);
     await shell.page.getByTestId('more-developer-options').click();
     const dev = shell.page.locator('[data-testid="screen-developer"]:not([inert])');
     await dev.locator('[data-testid="dev-nephis"]').waitFor({ timeout: 5000 });
@@ -146,6 +155,8 @@ describe('QA walk', () => {
       position: 10, duration: 600,
       voice: { kokoroVoice: 'af_nephis', kokoroName: 'Nephis', source: 'kokoro', reader: 'Nephis' },
     }));
+    // Back to Web Novels (Developer was opened from Settings), then More › Listen.
+    await openNovels();
     await shell.page.getByTestId('tab-more').click();
     await shell.page.getByTestId('more-listen').click();
     await shot('listen-playing');

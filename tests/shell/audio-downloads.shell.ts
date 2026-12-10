@@ -17,7 +17,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
 import type { Route } from '../helpers/native-mock.ts';
-import { type PcShell, startPcShell } from '../helpers/pc-shell.ts';
+import { openAppSettings, type PcShell, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const shots = path.join(root, '.cache', 'shell-shots');
@@ -310,11 +310,12 @@ describe('Download with audio (PC shell)', () => {
     await shoot('library-empty');
     await live('audio-library').locator('[data-act="close"]').click();
 
-    // More › Storage: its row.
+    // Settings › Storage (app-wide): its row.
     const removed = calls('Narration', 'removeListener').length;
     await top().getByTestId('nav-back').click();
     await expect.poll(() => calls('Narration', 'removeListener').length, { timeout: 3000 }).toBe(removed + 1);
-    await shell.page.getByText('Storage', { exact: true }).first().click();
+    await openAppSettings(shell.page);
+    await shell.page.getByTestId('more-storage').click();
     await shell.page.getByTestId('screen-storage').waitFor({ timeout: 5000 });
     await expect.poll(() => shell.page.getByTestId('storage-audio').textContent(), { timeout: 5000 }).toContain('Narration Audio');
     expect(shell.pageErrors).toEqual([]);

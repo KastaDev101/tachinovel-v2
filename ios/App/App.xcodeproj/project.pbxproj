@@ -86,6 +86,14 @@
 		F5E6C5F73641A217454AD86E /* GalleryNormalize.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC62285B70043B0E6778D3A8 /* GalleryNormalize.swift */; };
 		B7C07A8244C794D0E6119610 /* GalleryPower.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7523378F4E6F99007BF7087D /* GalleryPower.swift */; };
 		B62F4FB78A618B85729D1A80 /* GalleryTSCodecs.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB1173E0E6E86B7F7E7D3FAD /* GalleryTSCodecs.swift */; };
+		721ED4047CFCD14B4D9A8309 /* PCVoiceSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65C1E5A580BA592C710589F9 /* PCVoiceSync.swift */; };
+		1882FFD6CF12D591FE6D85A3 /* WasmProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 898A0F7DFD7062BADD179029 /* WasmProbe.swift */; };
+		0AEC5ABFAE41AFD184564F83 /* AnimePlayerControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 287F1E37DA58D3A223A25EE7 /* AnimePlayerControls.swift */; };
+		4E18D3C9C861F7F1AF0E7451 /* AnimePlayerModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = C375299BE661D03CC487D4DA /* AnimePlayerModels.swift */; };
+		CA82E675FA18F40130276330 /* AnimePlayerPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = E12344F47CA49F80356BDB00 /* AnimePlayerPlugin.swift */; };
+		4CC7F934694D8CD5B64F49DD /* AnimePlayerViewController+Menus.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD5EB3088B264CDCB9C086B2 /* AnimePlayerViewController+Menus.swift */; };
+		CF746CE262652A8645ECE35E /* AnimePlayerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6121193CEDB0FCBD710828C /* AnimePlayerViewController.swift */; };
+		E30BB55093DF2180D5BCE80E /* AnimeSubtitleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6D31C414EB82471F27554E7 /* AnimeSubtitleView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -179,6 +187,14 @@
 		BC62285B70043B0E6778D3A8 /* GalleryNormalize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryNormalize.swift"; sourceTree = "<group>"; };
 		7523378F4E6F99007BF7087D /* GalleryPower.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryPower.swift"; sourceTree = "<group>"; };
 		BB1173E0E6E86B7F7E7D3FAD /* GalleryTSCodecs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryTSCodecs.swift"; sourceTree = "<group>"; };
+		65C1E5A580BA592C710589F9 /* PCVoiceSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Narration/PCVoiceSync.swift"; sourceTree = "<group>"; };
+		898A0F7DFD7062BADD179029 /* WasmProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Manga/WasmProbe.swift"; sourceTree = "<group>"; };
+		287F1E37DA58D3A223A25EE7 /* AnimePlayerControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimePlayerControls.swift"; sourceTree = "<group>"; };
+		C375299BE661D03CC487D4DA /* AnimePlayerModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimePlayerModels.swift"; sourceTree = "<group>"; };
+		E12344F47CA49F80356BDB00 /* AnimePlayerPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimePlayerPlugin.swift"; sourceTree = "<group>"; };
+		BD5EB3088B264CDCB9C086B2 /* AnimePlayerViewController+Menus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimePlayerViewController+Menus.swift"; sourceTree = "<group>"; };
+		D6121193CEDB0FCBD710828C /* AnimePlayerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimePlayerViewController.swift"; sourceTree = "<group>"; };
+		F6D31C414EB82471F27554E7 /* AnimeSubtitleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimeSubtitleView.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -309,6 +325,14 @@
 				BC62285B70043B0E6778D3A8 /* GalleryNormalize.swift */,
 				7523378F4E6F99007BF7087D /* GalleryPower.swift */,
 				BB1173E0E6E86B7F7E7D3FAD /* GalleryTSCodecs.swift */,
+				65C1E5A580BA592C710589F9 /* PCVoiceSync.swift */,
+				898A0F7DFD7062BADD179029 /* WasmProbe.swift */,
+				287F1E37DA58D3A223A25EE7 /* AnimePlayerControls.swift */,
+				C375299BE661D03CC487D4DA /* AnimePlayerModels.swift */,
+				E12344F47CA49F80356BDB00 /* AnimePlayerPlugin.swift */,
+				BD5EB3088B264CDCB9C086B2 /* AnimePlayerViewController+Menus.swift */,
+				D6121193CEDB0FCBD710828C /* AnimePlayerViewController.swift */,
+				F6D31C414EB82471F27554E7 /* AnimeSubtitleView.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -505,6 +529,14 @@
 				F5E6C5F73641A217454AD86E /* GalleryNormalize.swift in Sources */,
 				B7C07A8244C794D0E6119610 /* GalleryPower.swift in Sources */,
 				B62F4FB78A618B85729D1A80 /* GalleryTSCodecs.swift in Sources */,
+				721ED4047CFCD14B4D9A8309 /* PCVoiceSync.swift in Sources */,
+				1882FFD6CF12D591FE6D85A3 /* WasmProbe.swift in Sources */,
+				0AEC5ABFAE41AFD184564F83 /* AnimePlayerControls.swift in Sources */,
+				4E18D3C9C861F7F1AF0E7451 /* AnimePlayerModels.swift in Sources */,
+				CA82E675FA18F40130276330 /* AnimePlayerPlugin.swift in Sources */,
+				4CC7F934694D8CD5B64F49DD /* AnimePlayerViewController+Menus.swift in Sources */,
+				CF746CE262652A8645ECE35E /* AnimePlayerViewController.swift in Sources */,
+				E30BB55093DF2180D5BCE80E /* AnimeSubtitleView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

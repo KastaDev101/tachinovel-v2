@@ -15,7 +15,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
-import { openDeveloper, type PcShell, setDeveloperOptions, startPcShell } from '../helpers/pc-shell.ts';
+import { openDeveloper, openNovelsMore, type PcShell, setDeveloperOptions, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const shots = path.join(root, '.cache', 'shell-shots');
@@ -192,6 +192,7 @@ describe('More › Voices › Backup Voice and the voice mixer (PC shell)', () =
   });
 
   it('a mix can be the backup voice; Edit keeps its id; the same voice twice can’t be saved; Delete asks first', async () => {
+    await openNovelsMore(shell.page); // Developer is in Settings; Voices is Web Novels › More
     await shell.page.getByTestId('more-voices').click();
     await live('screen-voices').getByTestId('voices-backup-voice').click();
     await live('backup-voice').getByTestId('backup-all').click();

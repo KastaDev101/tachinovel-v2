@@ -9,7 +9,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
-import { type PcShell, startPcShell } from '../helpers/pc-shell.ts';
+import { openAppSettings, type PcShell, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const shots = path.join(root, '.cache', 'shell-shots');
@@ -97,6 +97,7 @@ describe('Dynamic Type on the v2 overlays (PC shell)', () => {
 
   it('More › Developer and Voice Models at the largest text size', async () => {
     const page = shell.page;
+    await openAppSettings(page);
     await page.getByTestId('more-about').click();
     const version = page.locator('[data-testid="screen-about"] .about-version');
     await version.waitFor({ timeout: 5000 });

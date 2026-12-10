@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
 import type { Route } from '../helpers/native-mock.ts';
-import { type PcShell, startPcShell } from '../helpers/pc-shell.ts';
+import { openAppSettings, type PcShell, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const shots = path.join(root, '.cache', 'shell-shots');
@@ -221,7 +221,8 @@ describe('v1 UI in the v2 shell (PC)', () => {
     expect(await shell.page.getByTestId('more-developer-options').count()).toBe(0);
   });
 
-  it('About: 7 taps on the version turn Developer options on (More › Developer); its switch turns them off', async () => {
+  it('About: 7 taps on the version turn Developer options on (Settings › Developer); its switch turns them off', async () => {
+    await openAppSettings(shell.page);
     await shell.page.getByTestId('more-about').click();
     const about = shell.page.getByTestId('screen-about');
     await about.waitFor({ timeout: 5000 });

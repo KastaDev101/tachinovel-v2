@@ -26,6 +26,7 @@ parse it: `## <Name>`, then a `- License: <SPDX expression>` line, then the noti
 | fb55 DOM and CSS libraries (entities, domhandler, domutils, domelementtype, css-select, css-what, nth-check, cheerio-select) | BSD-2-Clause | HTML entities, DOM handling and CSS selectors for sources (core). |
 | boolbase | ISC | Dependency of the CSS selector engine (core). |
 | Day.js (dayjs) | MIT | Date parsing for LNReader-format plugins (personal flavor). |
+| aidoku-rs | MIT | The Aidoku source ABI (imports, exports, result layout, data types) that the Manhwa section's Aidoku host implements; written from this MIT crate only (personal flavor). |
 | Kokoro-82M | Apache-2.0 | The on-device voice: model weights and the six bundled voice packs. |
 | Kokoro Core ML conversion | Apache-2.0 | Core ML build of Kokoro (FluidInference, derived from laishere/kokoro-coreml) and the English G2P model. |
 | misaki | Apache-2.0 | English pronunciation lexicon data for Kokoro. |
@@ -407,6 +408,36 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+## aidoku-rs
+
+- License: MIT
+- Source: https://github.com/Aidoku/aidoku-rs
+- Used for: The Aidoku source ABI the Manhwa section's Aidoku host implements (src/core/manga/aidoku): import and export names, the result layout, error codes and the postcard field order of its types. Written from this MIT crate only; no code from the Aidoku app (GPL-3.0) or AidokuRunner is used (personal flavor).
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2022-2025 Skittyblock
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ## Kokoro-82M

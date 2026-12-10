@@ -15,7 +15,7 @@ import WebKit
 final class GalleryLocalFiles: NSObject, WKURLSchemeHandler, @unchecked Sendable {
     static let scheme = "tnfile"
     /// Bytes per answer: a few seconds of a high bit-rate video, small enough to never press on memory.
-    private static let cap = 4 * 1024 * 1024
+    nonisolated private static let cap = 4 * 1024 * 1024
 
     private let queue = DispatchQueue(label: "tachi.gallery.localfiles", qos: .userInitiated)
     /// Page tasks WebKit has stopped; they must not be answered again. Only touched on the main thread.
@@ -74,7 +74,7 @@ final class GalleryLocalFiles: NSObject, WKURLSchemeHandler, @unchecked Sendable
         let data: Data
     }
 
-    private static func read(_ file: URL, range: String?) -> Result<Part, Error> {
+    nonisolated private static func read(_ file: URL, range: String?) -> Result<Part, Error> {
         do {
             let size = Int(try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
             var headers = ["Content-Type": mime(file), "Accept-Ranges": "bytes", "Cache-Control": "no-cache"]
@@ -118,7 +118,7 @@ final class GalleryLocalFiles: NSObject, WKURLSchemeHandler, @unchecked Sendable
         }
     }
 
-    private static func mime(_ file: URL) -> String {
+    nonisolated private static func mime(_ file: URL) -> String {
         UTType(filenameExtension: file.pathExtension.lowercased())?.preferredMIMEType ?? "application/octet-stream"
     }
 }

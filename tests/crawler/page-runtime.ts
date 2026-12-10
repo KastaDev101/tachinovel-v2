@@ -149,9 +149,9 @@ export function crawlerRuntime(cfg: RuntimeConfig): void {
     return d.closest('.rtips') ?? d;
   }
 
-  /** The tab's visible pane: the ERO tab (ero-tab.ts) lays its pane over the last active one. */
+  /** The visible tab pane: the active section's (src/ui/shell/app.tsx) active tab. */
   function activePane(layer: Element): Element | null {
-    return document.querySelector('.tn-ero-on .tn-ero-pane') ?? layer.querySelector('.tab-pane.is-active');
+    return layer.querySelector('.section-pane.is-active .tab-pane.is-active') ?? layer.querySelector('.tab-pane.is-active');
   }
 
   function topLayer(): Element | null {

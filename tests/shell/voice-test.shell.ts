@@ -18,7 +18,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
-import { openDeveloper, type PcShell, setDeveloperOptions, startPcShell } from '../helpers/pc-shell.ts';
+import { openDeveloper, openNovelsMore, type PcShell, setDeveloperOptions, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const shots = path.join(root, '.cache', 'shell-shots');
@@ -207,6 +207,7 @@ describe('More › Developer › Voice Test (PC shell)', () => {
     await expect.poll(() => page.getByTestId('voice-test').count()).toBe(0);
     await page.getByTestId('screen-developer').getByRole('button', { name: 'Back', exact: true }).click();
     await expect.poll(() => page.getByTestId('screen-developer').count()).toBe(0);
+    await openNovelsMore(page); // Developer is in Settings; Voices is Web Novels › More
     await page.getByTestId('more-voices').click();
     const voices = page.getByTestId('screen-voices');
     const offRow = voices.getByTestId('voices-nephis-on');
@@ -246,6 +247,7 @@ describe('More › Developer › Voice Test (PC shell)', () => {
       status: 'playing', engine: 'speech', pluginId: 'demo-library', novelPath: 'novel/alpha', novelName: 'Alpha Story',
       chapterPath: 'novel/alpha/1', chapterName: 'Chapter 1', position: 10, duration: 600,
     }));
+    await openNovelsMore(page);
     await page.getByTestId('more-listen').click();
     await page.getByTestId('car-player').locator('[data-act="voice"]').click();
     const picker = page.locator('[data-testid="voice-picker"]:not([inert])');

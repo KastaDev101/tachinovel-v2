@@ -1,7 +1,8 @@
 /**
- * ERO › Downloads › Enhance, on screen: the Enhance To, Smoothness and "Enhance downloads" pickers and Enhance All (top
- * of Downloads); the download queue card ("Downloading 3 of 15", the current post's bar, the posts in line with Move
- * to Front / Remove, Pause / Resume and Stop All; download-queue.ts) and, separately, the enhance status card
+ * ERO › Downloads › Enhance, on screen: the Enhance To, Smoothness, "Enhance downloads" and "Download on" (Wi-Fi only)
+ * pickers and Enhance All (top of Downloads); the download queue card ("Downloading 6 at once · 42 of 300 · 18 MB/s ·
+ * about 9 min left", a bar per running post, the posts in line with Move to Front / Remove, Pause / Resume and Stop
+ * All; download-queue.ts) and, separately, the enhance status card
  * ("Enhancing 2 of 5 · title · 43%" or a calm "Enhancing when cool & charging · 3 waiting"); each video tile's real
  * quality pill ("4K · 60", ✦ once enhanced) with Queued / a progress ring / "Couldn't enhance", and the long-press
  * sheet. The work itself is in the two queues; this file only draws them and turns taps into queue calls.
@@ -9,7 +10,7 @@
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { callCore } from '../capacitor-client.ts';
 import { confirmStep, esc, icon, toast } from '../native/panel.ts';
-import { downloadQueue } from './download-queue.ts';
+import { downloadQueue, setWifiOnly, wifiOnly } from './download-queue.ts';
 import {
   type EnhanceFileInfo,
   type EnhanceJob,
@@ -75,6 +76,9 @@ const CSS = `
 .tn-m-dlq li button{flex:none;min-width:34px;min-height:34px;border:0;border-radius:17px;background:transparent;color:var(--tint);display:flex;align-items:center;justify-content:center}
 .tn-m-dlq li button:active{opacity:.5}
 .tn-m-dlbtns{display:flex;gap:8px}
+.tn-m-dlq li{position:relative}
+.tn-m-dlpct{flex:none;font-style:normal;font-size:var(--fs-footnote,13px);color:var(--label-2);font-variant-numeric:tabular-nums}
+.tn-m-dlrow{position:absolute;left:0;bottom:0;height:2px;background:var(--tint);border-radius:1px}
 .tn-m-enhst i{width:14px;height:14px;border-radius:50%;background:conic-gradient(var(--tint) var(--p,0%),rgba(255,255,255,.3) 0);
   -webkit-mask:radial-gradient(circle,transparent 4px,#000 4.5px);mask:radial-gradient(circle,transparent 4px,#000 4.5px)}
 `;
@@ -165,16 +169,28 @@ const WAIT_TEXT: Record<Exclude<EnhancePause, null>, string> = {
 /** The download queue's card: hidden when nothing is in line. */
 function downloadCardHtml(list: EnhanceDownload[]): string {
   const st = downloadQueue.state();
-  if (!st.current && !st.waiting.length) {
+  if (!st.running.length && !st.waiting.length) {
     return st.lastSkip ? `<div class="tn-m-enhcard" data-dlq-card><p style="margin:0">Skipped “${esc(st.lastSkip.title)}”: ${esc(st.lastSkip.reason)}</p></div>` : '';
   }
-  const n = Math.min(st.total, st.done + 1);
-  const pct = Math.round(st.fraction * 100);
-  const cur = st.current;
+  const inLine = st.waiting.length + st.running.length;
+  // Overall progress: posts done plus the running ones' share.
+  const share = st.running.reduce((a, r) => a + r.fraction, 0);
+  const pct = st.total ? Math.round(((st.done + share) / st.total) * 100) : 0;
+  const bits = [`${st.done} of ${st.total}`];
+  if (st.rate > 0) bits.push(rateLabel(st.rate));
+  if (st.etaSec !== null && st.etaSec > 0) bits.push(`about ${etaLabel(st.etaSec)} left`);
   const head = st.paused
-    ? `<b>Downloads paused</b> <em>· ${st.waiting.length + (cur ? 1 : 0)} in line</em>`
-    : `<b>Downloading ${n} of ${st.total}</b>${cur ? ` <em>· ${esc(cur.post.title || 'Post')} · ${pct}%</em>` : ''}`;
+    ? `<b>Downloads paused</b> <em>· ${inLine} in line</em>`
+    : st.blocked && !st.running.length
+      ? `<b>${esc(st.blocked)}</b> <em>· ${inLine} in line</em>`
+      : `<b>Downloading ${st.running.length} at once</b> <em>· ${bits.join(' · ')}</em>`;
   const titleOf = (id: string, fallback: string): string => list.find((x) => x.id === id)?.post.title || fallback || 'Post';
+  const runRows = st.running
+    .map(
+      (r) =>
+        `<li><span>${esc(titleOf(r.item.id, r.item.post.title))}</span><em class="tn-m-dlpct">${Math.round(r.fraction * 100)}%</em><button type="button" data-dlq-remove="${esc(r.item.id)}" aria-label="Stop this download">${icon('xmark', 14)}</button><i class="tn-m-dlrow" style="width:${Math.round(r.fraction * 100)}%"></i></li>`,
+    )
+    .join('');
   const rows = st.waiting
     .slice(0, LINE_SHOWN)
     .map(
@@ -183,10 +199,20 @@ function downloadCardHtml(list: EnhanceDownload[]): string {
     )
     .join('');
   const more = st.waiting.length > LINE_SHOWN ? `<p>and ${st.waiting.length - LINE_SHOWN} more</p>` : '';
-  const curRow = cur
-    ? `<li><span>${esc(titleOf(cur.id, cur.post.title))}</span><button type="button" data-dlq-remove="${esc(cur.id)}" aria-label="Stop this download">${icon('xmark', 14)}</button></li>`
-    : '';
-  return `<div class="tn-m-enhcard" data-dlq-card><div class="tn-m-enhtop"><span>${head}</span><span class="tn-m-dlbtns" style="flex:none"><button type="button" class="btn alt" data-dlq-pause>${st.paused ? 'Resume' : 'Pause'}</button><button type="button" class="btn alt" data-dlq-stop>Stop All</button></span></div><div class="tn-m-enhbar"><i style="width:${st.paused ? 0 : pct}%"></i></div><ul class="tn-m-dlq">${curRow}${rows}</ul>${more}<p>One at a time · keeps going on other screens</p></div>`;
+  const tip = wifiOnly() ? 'Several at once on Wi-Fi · keeps going on other screens' : 'Several at once · keeps going on other screens';
+  return `<div class="tn-m-enhcard" data-dlq-card><div class="tn-m-enhtop"><span>${head}</span><span class="tn-m-dlbtns" style="flex:none"><button type="button" class="btn alt" data-dlq-pause>${st.paused ? 'Resume' : 'Pause'}</button><button type="button" class="btn alt" data-dlq-stop>Stop All</button></span></div><div class="tn-m-enhbar"><i style="width:${st.paused ? 0 : pct}%"></i></div><ul class="tn-m-dlq">${runRows}${rows}</ul>${more}<p>${tip}</p></div>`;
+}
+
+/** "18 MB/s", "650 KB/s". */
+function rateLabel(bytesPerSec: number): string {
+  return bytesPerSec >= 1e6 ? `${(bytesPerSec / 1e6).toFixed(bytesPerSec >= 1e7 ? 0 : 1)} MB/s` : `${Math.max(1, Math.round(bytesPerSec / 1e3))} KB/s`;
+}
+
+/** "9 min", "1 h 20 min", "40 s". */
+function etaLabel(sec: number): string {
+  if (sec < 60) return `${Math.max(5, Math.round(sec / 5) * 5)} s`;
+  const min = Math.round(sec / 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
 }
 
 /** The enhance card: hidden when nothing is waiting, and where the phone can't enhance. */
@@ -250,7 +276,7 @@ const lastList = new WeakMap<HTMLElement, EnhanceDownload[]>();
 /** Enhance To + Smoothness pickers and the Enhance All button. */
 export function headHtml(): string {
   const chev = icon('chevron.up.chevron.down', 11);
-  return `<div class="tn-m-enh"><label class="tn-m-enhsel">Enhance to <b data-enh-target-label>1440p</b>${chev}<select data-enh-target aria-label="Enhance to"><option value="1440p">1440p</option><option value="4k">4K (for TV, slower)</option><option value="off">Off (keep original)</option></select></label><label class="tn-m-enhsel" data-enh-fps-wrap hidden>Smoothness <b data-enh-fps-label>60 fps</b>${chev}<select data-enh-fps aria-label="Smoothness"><option value="60">60 fps</option><option value="120">120 fps (slower, hotter)</option></select></label><label class="tn-m-enhsel">Enhance downloads <b data-enh-when-label>When charging</b>${chev}<select data-enh-when aria-label="Enhance downloads"><option value="charging">When charging</option><option value="always">Always</option><option value="off">Off (manual only)</option></select></label><button type="button" class="btn alt" data-enh-all>✦ Enhance All</button><p class="tn-m-enhnote" data-enh-fps-note hidden>120 fps takes about twice as long as 60 and runs the phone hotter.</p></div>`;
+  return `<div class="tn-m-enh"><label class="tn-m-enhsel">Enhance to <b data-enh-target-label>1440p</b>${chev}<select data-enh-target aria-label="Enhance to"><option value="1440p">1440p</option><option value="4k">4K (for TV, slower)</option><option value="off">Off (keep original)</option></select></label><label class="tn-m-enhsel" data-enh-fps-wrap hidden>Smoothness <b data-enh-fps-label>60 fps</b>${chev}<select data-enh-fps aria-label="Smoothness"><option value="60">60 fps</option><option value="120">120 fps (slower, hotter)</option></select></label><label class="tn-m-enhsel">Enhance downloads <b data-enh-when-label>When charging</b>${chev}<select data-enh-when aria-label="Enhance downloads"><option value="charging">When charging</option><option value="always">Always</option><option value="off">Off (manual only)</option></select></label><label class="tn-m-enhsel">Download on <b data-dl-net-label>Wi-Fi only</b>${chev}<select data-dl-net aria-label="Download on"><option value="wifi">Wi-Fi only</option><option value="any">Wi-Fi and cellular</option></select></label><button type="button" class="btn alt" data-enh-all>✦ Enhance All</button><p class="tn-m-enhnote" data-enh-fps-note hidden>120 fps takes about twice as long as 60 and runs the phone hotter.</p></div>`;
 }
 
 /** Wires the pickers (they save the ERO settings) and Enhance All. */
@@ -263,6 +289,16 @@ export function wireHead(head: HTMLElement, list: () => EnhanceDownload[], redra
   const fpsNote = head.querySelector('[data-enh-fps-note]') as HTMLElement;
   const when = head.querySelector('[data-enh-when]') as HTMLSelectElement;
   const whenLabel = head.querySelector('[data-enh-when-label]') as HTMLElement;
+  const netSel = head.querySelector('[data-dl-net]') as HTMLSelectElement;
+  const netLabel = head.querySelector('[data-dl-net-label]') as HTMLElement;
+  netSel.value = wifiOnly() ? 'wifi' : 'any';
+  netLabel.textContent = wifiOnly() ? 'Wi-Fi only' : 'Wi-Fi and cellular';
+  netSel.addEventListener('change', () => {
+    const only = netSel.value !== 'any';
+    netLabel.textContent = only ? 'Wi-Fi only' : 'Wi-Fi and cellular';
+    setWifiOnly(only);
+    redraw();
+  });
   when.value = enhanceWhen();
   whenLabel.textContent = WHEN_LABEL[enhanceWhen()];
   when.addEventListener('change', () => {

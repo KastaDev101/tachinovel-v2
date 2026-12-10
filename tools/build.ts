@@ -6,6 +6,9 @@
  *   www/core/lib/declarative-host.js   lazy: declarative source engine (both flavors)
  *   www/core/lib/plugin-host.js        lazy: v1 LNReader JS plugin host (personal flavor ONLY)
  *   www/core/lib/media-host.js         lazy: Browse › Galleries media adapter host (personal flavor ONLY)
+ *   www/core/lib/manga-host.js         lazy: Manhwa source engines, Aidoku WASM + JS adapters (personal flavor ONLY)
+ *   www/core/lib/anime-host.js         lazy: the Anime engine (service, adapter host, subtitles) (personal flavor ONLY)
+ *   www/ui-manga.js, www/ui-anime.js   lazy UI: the Manhwa and Anime screens (personal flavor ONLY, tools/ui-chunk.ts)
  *   www/core/app/plugins/*.js          built-in plugins (personal flavor ONLY) + app/manifest.json
  *   www/build-info.json
  *
@@ -18,7 +21,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { packagesFromInputs, readNotices, reflow } from './third-party.ts';
-import { corePatches, licensesPatch, PC_NARRATOR_PATCHES, phoneClientPlugin, root, v1AliasPlugin, v1PatchPlugin, v1Root, v1Src } from './v1.ts';
+import { appShellPlugin, corePatches, licensesPatch, PC_NARRATOR_PATCHES, phoneClientPlugin, root, v1AliasPlugin, v1PatchPlugin, v1Root, v1Src } from './v1.ts';
+import { ANIME_CHUNK, ANIME_SCRIPT, MANGA_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, type UiChunk } from './ui-chunk.ts';
 import { audioPatches } from './v1-audio.ts';
 import { otaPatches } from './v1-ota.ts';
 import { qaPatches } from './v1-qa.ts';
@@ -62,10 +66,18 @@ const BUDGETS_KB: Record<string, number> = {
   // 825 → 850 (2026-12-09): Browse › Galleries (media/media-ui.ts: grids, preview, player, photo viewer, ~25 KB).
   // 850 → 880 (2026-12-09): Galleries filters sheet, universal search, genre merge/split, Sign In (~11 KB).
   'index.html': 1100, // 2026-12-10 (b): + auto-continue lists, back to top, fit/fill, video rescue, download queue (1017 KB); 2026-12-10: + Enhance downloads, account bookmarks/sync, tile downloads, rotation hold (963 KB); 2026-12-09: + ERO tab, genre categories, own video controls, no-share guard; + history, downloads, hide, reels (910 KB)
+  // The Manhwa screens, loaded on first use (tools/ui-chunk.ts), 2026-12-10.
+  [MANGA_SCRIPT]: 160,
+  // The Anime screens and the web fallback player, loaded on first use (tools/ui-chunk.ts), 2026-12-10.
+  [ANIME_SCRIPT]: 160,
   'core/core.js': 900,
   'core/lib/declarative-host.js': 700,
   'core/lib/plugin-host.js': 1200,
   'core/lib/media-host.js': 700,
+  // Manhwa engines (2026-12-10): cheerio + AES like media-host, plus the Aidoku host and inflate.
+  'core/lib/manga-host.js': 760,
+  // Anime engine (2026-12-10): cheerio + AES like media-host, the anime service and subtitle conversion.
+  'core/lib/anime-host.js': 700,
 };
 
 export interface BuildInfo {
@@ -119,8 +131,43 @@ function track(result: esbuild.BuildResult, into?: Set<string>): void {
   for (const p of packagesFromInputs(Object.keys(result.metafile.inputs))) into.add(p);
 }
 
+/** A lazy UI script (tools/ui-chunk.ts: the Manhwa or Anime screens): its code and the main-bundle modules it uses. */
+async function buildUiChunk(chunk: UiChunk, info: BuildInfo, opts: BuildOptions, packages?: Set<string>): Promise<{ js: string; shared: string[] }> {
+  const shared = new Set<string>();
+  const result = await esbuild.build({
+    metafile: true,
+    entryPoints: [chunk.entry],
+    bundle: true,
+    write: false,
+    outdir: path.join(root, '.cache', `ui-${chunk.name}`),
+    format: 'iife',
+    platform: 'browser',
+    target: UI_TARGET,
+    minify: !opts.dev,
+    legalComments: 'eof',
+    define: defines(info, opts.dev),
+    loader: { '.svg': 'text', '.png': 'dataurl', '.woff2': 'dataurl' },
+    plugins: [shareOutPlugin(shared, UI_TARGET, chunk), v1AliasPlugin(), phoneClientPlugin()],
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+    logLevel: 'silent',
+  });
+  track(result, packages);
+  const js = result.outputFiles.find((f) => f.path.endsWith('.js'))?.text ?? '';
+  return { js, shared: [...shared].sort() };
+}
+
 /** UI: v1's index.html template + v2 entry, everything inlined, CSP with the script's hash. */
 export async function buildUi(info: BuildInfo, opts: BuildOptions, packages?: Set<string>): Promise<string> {
+  return (await buildUiFiles(info, opts, packages)).html;
+}
+
+/** index.html plus (personal flavor) the Manhwa and Anime screens' scripts, which index.html loads on first use. */
+export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages?: Set<string>): Promise<{ html: string; manga?: string; anime?: string }> {
+  const chunk = opts.flavor === 'personal' ? await buildUiChunk(MANGA_CHUNK, info, opts, packages) : undefined;
+  const animeChunk = opts.flavor === 'personal' ? await buildUiChunk(ANIME_CHUNK, info, opts, packages) : undefined;
+  // One registry serves both scripts: the main-bundle modules either of them uses.
+  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? [])])].sort();
   const template = readFileSync(path.join(v1Src(), 'ui', 'index.html'), 'utf8');
   const licenses = readNotices().map(({ name, license, text }) => ({ name, license, text: reflow(text) }));
   const result = await esbuild.build({
@@ -139,6 +186,8 @@ export async function buildUi(info: BuildInfo, opts: BuildOptions, packages?: Se
     plugins: [
       v1AliasPlugin(),
       phoneClientPlugin(),
+      appShellPlugin(),
+      shareInPlugin(sharedAll),
       v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...audioPatches(), ...(opts.flavor === 'personal' ? otaPatches() : [])]),
     ],
     jsx: 'automatic',
@@ -154,7 +203,8 @@ export async function buildUi(info: BuildInfo, opts: BuildOptions, packages?: Se
   // WKScriptMessageHandler, so the page needs no connect-src at all: the UI never fetches.
   const csp = [
     "default-src 'none'",
-    `script-src 'sha256-${scriptHash}'`,
+    // 'strict-dynamic': the hashed script may add the Manhwa script (ui-manga.js) with createElement; markup can't.
+    chunk ? `script-src 'sha256-${scriptHash}' 'strict-dynamic'` : `script-src 'sha256-${scriptHash}'`,
     "style-src 'unsafe-inline'",
     // capacitor://localhost serves local covers (covers/<file>, routed by TachiRouter.swift).
     "img-src 'self' data: blob: https: http: capacitor:",
@@ -171,7 +221,7 @@ export async function buildUi(info: BuildInfo, opts: BuildOptions, packages?: Se
   let html = replaceMarker(template, '<!--inject:csp-->', `<meta http-equiv="Content-Security-Policy" content="${csp}">`);
   html = replaceMarker(html, '<!--inject:css-->', `<style>${css}</style>`);
   html = replaceMarker(html, '<!--inject:js-->', `<script>${safeJs}</script>`);
-  return html;
+  return { html, ...(chunk ? { manga: chunk.js } : {}), ...(animeChunk ? { anime: animeChunk.js } : {}) };
 }
 
 /** Core entry: one IIFE for JSContext.evaluateScript. No module syntax may survive. */
@@ -269,13 +319,18 @@ export async function buildAll(opts: BuildOptions): Promise<{ info: BuildInfo; s
     sizes.push({ file: rel, kb: Buffer.byteLength(contents) / 1024, ...(BUDGETS_KB[rel] ? { budgetKB: BUDGETS_KB[rel] } : {}) });
   };
 
-  write('index.html', await buildUi(info, opts, packages));
+  const ui = await buildUiFiles(info, opts, packages);
+  write('index.html', ui.html);
+  if (ui.manga !== undefined) write(MANGA_SCRIPT, ui.manga);
+  if (ui.anime !== undefined) write(ANIME_SCRIPT, ui.anime);
   write('core/core.js', await buildCore(info, opts, packages));
   write('core/lib/declarative-host.js', await buildLazy(path.join(root, 'src', 'core', 'lazy', 'declarative-host.ts'), info, opts, packages));
 
   if (opts.flavor === 'personal') {
     write('core/lib/plugin-host.js', await buildLazy(path.join(v1Src(), 'script', 'lazy', 'plugin-host.ts'), info, opts, packages));
     write('core/lib/media-host.js', await buildLazy(path.join(root, 'src', 'core', 'lazy', 'media-host.ts'), info, opts, packages));
+    write('core/lib/manga-host.js', await buildLazy(path.join(root, 'src', 'core', 'lazy', 'manga-host.ts'), info, opts, packages));
+    write('core/lib/anime-host.js', await buildLazy(path.join(root, 'src', 'core', 'lazy', 'anime-host.ts'), info, opts, packages));
     const pluginsDir = path.join(v1Root(), 'plugins');
     const names: string[] = [];
     if (existsSync(pluginsDir)) {

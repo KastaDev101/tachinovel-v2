@@ -127,6 +127,15 @@ export async function startPcShell(opts: {
   const html = readFileSync(path.join(opts.wwwDir, 'index.html'), 'utf8');
   const server: Server = createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://x');
+    // Lazy UI scripts next to index.html (www/ui-manga.js), like Capacitor serves the web folder.
+    if (/^\/[a-z0-9-]+\.js$/.test(url.pathname)) {
+      try {
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' }).end(readFileSync(path.join(opts.wwwDir, url.pathname.slice(1))));
+      } catch {
+        res.writeHead(404).end();
+      }
+      return;
+    }
     if (url.pathname.startsWith('/covers/') && !url.pathname.slice(8).includes('/')) {
       try {
         res.writeHead(200).end(readFileSync(path.join(core.localAppDir, 'covers', url.pathname.slice(8))));
@@ -247,9 +256,29 @@ export async function setDeveloperOptions(shell: PcShell, developer: Partial<Dev
   await shell.page.evaluate(() => window.dispatchEvent(new Event('tn-voice-settings')));
 }
 
-/** More › Developer, from any tab (Developer options must be on). */
+/**
+ * The Settings section (section switcher › Settings): the app-wide rows (General, Appearance, Backup, Storage, Help,
+ * About, Developer) live there since the sections (2026-12-10). From any section, with the tabs on screen.
+ */
+export async function openAppSettings(page: Page): Promise<void> {
+  // The sections row is in the bar but faded out (.is-off) until the switcher opens it (Settings always shows it).
+  if (await page.locator('.sb-sections.is-off').count()) await page.getByTestId('section-switcher').click();
+  await page.getByTestId('section-settings').click();
+  await page.locator('[data-section="settings"].section-pane.is-active [data-testid="screen-settings"]').waitFor({ timeout: 5000 });
+}
+
+/** Web Novels › More, from any section (Developer and the app-wide rows live in Settings). */
+export async function openNovelsMore(page: Page): Promise<void> {
+  if (await page.locator('.sb-sections.is-off').count()) await page.getByTestId('section-switcher').click();
+  await page.getByTestId('section-novels').click();
+  await page.locator('.section-pane.is-active[data-section="novels"]').waitFor({ timeout: 5000 });
+  await page.getByTestId('tab-more').click();
+  await page.locator('.section-pane.is-active [data-testid="screen-more"]').waitFor({ timeout: 5000 });
+}
+
+/** Settings › Developer, from any section (Developer options must be on). */
 export async function openDeveloper(shell: PcShell): Promise<void> {
-  await shell.page.getByTestId('tab-more').click();
+  await openAppSettings(shell.page);
   await shell.page.getByTestId('more-developer-options').click();
   await shell.page.locator('[data-testid="screen-developer"]:not([inert])').waitFor({ timeout: 5000 });
 }

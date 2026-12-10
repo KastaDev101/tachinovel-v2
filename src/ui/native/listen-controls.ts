@@ -2,6 +2,7 @@
  * The Listen player's speed and "Voice volume", and the words for which voice is speaking. Pure (no DOM).
  * Native counterpart: ios/App/HDVoice/Sources/HDVoiceCore/ListenControls.swift (same range, grid and chips).
  */
+import { pcVoiceName } from './audio-status.ts';
 import type { NarrationState, SpeakingVoice } from './narration.ts';
 
 export const SPEED_MIN = 0.5;
@@ -61,7 +62,7 @@ export function fallbackReason(v: Pick<SpeakingVoice, 'fallback' | 'kokoroStatus
  * <reason>".
  */
 export function voiceLabel(s: Pick<NarrationState, 'engine' | 'voice' | 'status'>, details = false): string {
-  if (s.engine === 'audio') return 'Prepared audio';
+  if (s.engine === 'audio') return pcVoiceName(s.voice?.kokoroVoice) ? 'PC voice' : 'Prepared audio';
   const v = s.voice;
   if (!details) {
     // Nothing spoken yet (no source): she is the one about to read.

@@ -6,7 +6,7 @@
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
-import { type PcShell, startPcShell } from '../helpers/pc-shell.ts';
+import { openAppSettings, type PcShell, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 let shell: PcShell;
@@ -21,7 +21,7 @@ describe('v2 wording in the v1 UI', () => {
     shell = await startPcShell({ wwwDir: www, core: {} });
     await shell.page.getByTestId('screen-library').waitFor({ timeout: 20_000 });
     await shell.page.getByTestId('onboarding-skip').click();
-    await shell.page.getByTestId('tab-more').click();
+    await openAppSettings(shell.page);
   });
 
   afterAll(async () => {
@@ -64,7 +64,7 @@ describe('v2 wording in the free sideload (no iCloud)', () => {
     sideload = await startPcShell({ wwwDir: www, core: { syncedAvailable: false } });
     await sideload.page.getByTestId('screen-library').waitFor({ timeout: 20_000 });
     await sideload.page.getByTestId('onboarding-skip').click();
-    await sideload.page.getByTestId('tab-more').click();
+    await openAppSettings(sideload.page);
   });
 
   afterAll(async () => {

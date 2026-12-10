@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
 import type { Route } from '../helpers/native-mock.ts';
-import { type PcShell, startPcShell } from '../helpers/pc-shell.ts';
+import { openAppSettings, openNovelsMore, type PcShell, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const fx = (n: string): string => readFileSync(path.join(root, 'tests', 'fixtures', 'demo-site', n), 'utf8');
@@ -53,7 +53,7 @@ describe('status bar style (PC shell, system appearance: dark)', () => {
   });
 
   it('dark text once Settings › Appearance forces Light', async () => {
-    await shell.page.getByTestId('tab-more').click();
+    await openAppSettings(shell.page);
     await shell.page.getByTestId('more-appearance').click();
     await waitStack(2);
     await top().getByTestId('appearance-light').click();
@@ -63,6 +63,7 @@ describe('status bar style (PC shell, system appearance: dark)', () => {
   it('follows the reader theme: Black → light text, Sepia → dark text', async () => {
     await top().getByTestId('nav-back').click();
     await waitStack(1);
+    await openNovelsMore(shell.page); // Appearance was in Settings: back to Web Novels
     await shell.page.getByTestId('tab-browse').click();
     await shell.page.getByTestId('source-demo-library').first().click();
     await waitStack(2);

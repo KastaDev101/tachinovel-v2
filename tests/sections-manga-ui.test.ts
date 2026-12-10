@@ -1,0 +1,209 @@
+/**
+ * The main sections and the Manhwa screens' pure parts: saved section state, reader prefs, page spreads and tap
+ * zones, Resume, the core adapter (screen calls → the core's manga.* shapes and back), the demo provider, and the
+ * lazy script's split (tools/ui-chunk.ts).
+ */
+import path from 'node:path';
+import { beforeEach, describe, expect, it } from 'vitest';
+import { inChunk } from '../tools/ui-chunk.ts';
+import type { MangaFilter as CoreFilter } from '../src/core/manga/contract.ts';
+import { chapterTitle, coreAnswer, filterValues, viewerOf } from '../src/ui/manga/core-adapter.ts';
+import { demoCall, resetDemo } from '../src/ui/manga/demo.ts';
+import { parsePrefs } from '../src/ui/manga/prefs.ts';
+import { makeSpreads, resumeChapter, tapZone } from '../src/ui/manga/reader-logic.ts';
+import { parseSaved, sectionsFor } from '../src/ui/shell/sections-model.ts';
+import type { MangaChapter, MangaLibrary, MangaPageImage, MangaSource, MangaUpdate } from '../src/ui/manga/types.ts';
+
+const root = path.resolve(import.meta.dirname, '..');
+
+describe('sections', () => {
+  it('personal has five sections in order; store has Web Novels and Settings', () => {
+    expect(sectionsFor('personal').map((s) => s.id)).toEqual(['novels', 'manhwa', 'anime', 'ero', 'settings']);
+    expect(sectionsFor('store').map((s) => s.id)).toEqual(['novels', 'settings']);
+  });
+
+  it('parseSaved keeps known values and falls back on the rest', () => {
+    const have = sectionsFor('personal');
+    expect(parseSaved(JSON.stringify({ section: 'anime', novel: 'history', manga: 'browse', anime: 'more', ero: 'watch' }), have)).toEqual({ section: 'anime', novel: 'history', manga: 'browse', anime: 'more', ero: 'watch' });
+    expect(parseSaved(JSON.stringify({ section: 'nope', novel: 'x', manga: 1, anime: 'y', ero: null }), have)).toEqual({ section: 'novels', novel: 'library', manga: 'library', anime: 'library', ero: 'home' });
+    expect(parseSaved('{broken', have).section).toBe('novels');
+    // A section this build lacks (a store build reading a personal build's state) → Web Novels.
+    expect(parseSaved(JSON.stringify({ section: 'ero' }), sectionsFor('store')).section).toBe('novels');
+    // ERO used to be a tab: a phone that had it on opens in ERO once.
+    expect(parseSaved(null, have, true).section).toBe('ero');
+  });
+});
+
+describe('manga reader parts', () => {
+  const pages = (n: number, wide: number[] = []): MangaPageImage[] => Array.from({ length: n }, (_, i) => ({ index: i, url: `p${i}`, width: wide.includes(i) ? 2000 : 800, height: 1200 }));
+
+  it('makeSpreads: single pages, or the first page alone then pairs, wide pages alone; an end card last', () => {
+    expect(makeSpreads(pages(3), false)).toEqual([{ kind: 'pages', pages: [0] }, { kind: 'pages', pages: [1] }, { kind: 'pages', pages: [2] }, { kind: 'end' }]);
+    expect(makeSpreads(pages(6, [3]), true)).toEqual([{ kind: 'pages', pages: [0] }, { kind: 'pages', pages: [1, 2] }, { kind: 'pages', pages: [3] }, { kind: 'pages', pages: [4, 5] }, { kind: 'end' }]);
+  });
+
+  it('tapZone: edges flip with right to left; off is always the menu', () => {
+    expect(tapZone(0.1, 0.5, 'edges', false)).toBe('prev');
+    expect(tapZone(0.9, 0.5, 'edges', false)).toBe('next');
+    expect(tapZone(0.1, 0.5, 'edges', true)).toBe('next');
+    expect(tapZone(0.5, 0.5, 'edges', false)).toBe('menu');
+    expect(tapZone(0.1, 0.5, 'off', false)).toBe('menu');
+  });
+
+  it('parsePrefs: defaults, ranges and unknown modes dropped', () => {
+    expect(parsePrefs(null)).toEqual({ mode: 'auto', gap: false, preload: 3, tapZones: 'edges', keepAwake: true, perSeries: {} });
+    expect(parsePrefs(JSON.stringify({ mode: 'rtl', gap: true, preload: 40, tapZones: 'lr', keepAwake: false, perSeries: { a: 'double', b: 'sideways' } }))).toEqual({ mode: 'rtl', gap: true, preload: 3, tapZones: 'lr', keepAwake: false, perSeries: { a: 'double' } });
+    expect(parsePrefs('nope').mode).toBe('auto');
+  });
+
+  it('resumeChapter: in progress, else the next after the newest read, else the first', () => {
+    const ch = (n: number, extra: Partial<MangaChapter> = {}): MangaChapter => ({ key: `c${n}`, title: `Chapter ${n}`, number: n, ...extra });
+    // Newest first.
+    expect(resumeChapter([ch(3), ch(2, { lastPage: 4 }), ch(1, { read: true })]).chapter?.key).toBe('c2');
+    expect(resumeChapter([ch(3), ch(2), ch(1, { read: true })])).toEqual({ chapter: ch(2), started: true });
+    expect(resumeChapter([ch(3), ch(2), ch(1)])).toEqual({ chapter: ch(1), started: false });
+  });
+});
+
+describe('core adapter', () => {
+  it('viewerOf and chapterTitle', () => {
+    expect(viewerOf('vertical')).toBe('webtoon');
+    expect(viewerOf('unknown', 'manga')).toBe('rtl');
+    expect(viewerOf(undefined, 'manhwa')).toBe('webtoon');
+    expect(viewerOf(undefined)).toBeUndefined();
+    expect(chapterTitle({ number: 12, title: 'The Gate' })).toBe('Chapter 12: The Gate');
+    expect(chapterTitle({ number: 12.5, volume: 2 })).toBe('Vol. 2 Chapter 12.5');
+    expect(chapterTitle({})).toBe('Chapter');
+  });
+
+  it('filterValues turns picks into the core filter values by kind', () => {
+    const defs = [
+      { type: 'sort', id: 'sort', title: 'Sort', options: ['Popular', 'Latest'], ids: ['pop', 'new'] },
+      { type: 'select', id: 'status', options: ['Any', 'Ongoing'] },
+      { type: 'multi-select', id: 'genre', options: ['Action', 'Drama'] },
+    ] as unknown as CoreFilter[];
+    expect(filterValues(defs, { sort: 'new', status: 'Ongoing', genre: ['Drama'] })).toEqual([
+      { type: 'sort', id: 'sort', index: 1, ascending: false },
+      { type: 'select', id: 'status', value: 'Ongoing' },
+      { type: 'multi-select', id: 'genre', included: ['Drama'], excluded: [] },
+    ]);
+    expect(filterValues(defs, { sort: 'missing', genre: [] })).toEqual([]);
+  });
+
+  it('passes whole series and chapters back to the core, and maps answers to the screens’ shapes', async () => {
+    const calls: { method: string; args: unknown }[] = [];
+    const answers: Record<string, unknown> = {
+      'manga.sources': [{ id: 'src', name: 'Source', kind: 'aidoku', version: '3', languages: ['en'], contentRating: 2, listings: [], addedAt: 1 }],
+      'manga.list': { entries: [{ key: 'k1', title: 'One', authors: ['A', 'B'], contentRating: 'nsfw' }], hasNextPage: true },
+      'manga.chapters': [{ key: 'ch1', number: 1, title: 'Start', read: true, scanlators: ['G'] }, { key: 'ch2', number: 2, read: false, page: 3 }],
+      'manga.pages': [{ index: 0, url: 'https://x/0.jpg', headers: { Referer: 'https://x/' } }, { index: 1, text: 'Notes' }],
+      'manga.library.get': { entries: [{ sourceId: 'src', key: 'k1', title: 'One', categories: ['Reading'], addedAt: 5, unread: 2 }], categories: ['Reading'] },
+      'manga.progress.get': { chapters: {}, lastChapterKey: 'ch2' },
+      'manga.updates.list': [{ sourceId: 'src', key: 'k1', title: 'One', chapterKey: 'ch2', chapterNumber: 2, foundAt: 9 }],
+    };
+    const call = <T,>(method: string, args?: unknown): Promise<T> => {
+      calls.push({ method, args });
+      return Promise.resolve((answers[method] ?? { ok: true }) as T);
+    };
+
+    const sources = (await coreAnswer(call, 'manga.sources', undefined)) as MangaSource[];
+    expect(sources[0]).toMatchObject({ id: 'src', lang: 'en', nsfw: true, repo: 'Aidoku Sources', listings: [{ id: '', name: 'All' }] });
+
+    const page = (await coreAnswer(call, 'manga.list', { sourceId: 'src', listing: 'popular', page: 2 })) as { items: unknown[]; hasNext: boolean };
+    expect(page).toEqual({ items: [{ sourceId: 'src', key: 'k1', title: 'One', author: 'A, B', nsfw: true }], hasNext: true });
+    expect(calls.at(-1)).toEqual({ method: 'manga.list', args: { sourceId: 'src', page: 2, listing: 'popular' } });
+
+    const chapters = (await coreAnswer(call, 'manga.chapters', { sourceId: 'src', key: 'k1' })) as MangaChapter[];
+    // The series the list returned goes back whole.
+    expect(calls.at(-1)?.args).toEqual({ sourceId: 'src', manga: { key: 'k1', title: 'One', authors: ['A', 'B'], contentRating: 'nsfw' } });
+    expect(chapters).toEqual([
+      { key: 'ch1', title: 'Chapter 1: Start', number: 1, scanlator: 'G', read: true },
+      { key: 'ch2', title: 'Chapter 2', number: 2, lastPage: 3 },
+    ]);
+
+    const pages = (await coreAnswer(call, 'manga.pages', { sourceId: 'src', key: 'k1', chapterKey: 'ch2' })) as MangaPageImage[];
+    expect(calls.at(-1)?.args).toMatchObject({ chapter: { key: 'ch2', number: 2 } });
+    expect(pages).toEqual([{ index: 0, url: 'https://x/0.jpg', headers: { Referer: 'https://x/' } }, { index: 1, url: '', text: 'Notes' }]);
+
+    await coreAnswer(call, 'manga.progress.mark', { sourceId: 'src', key: 'k1', chapterKeys: ['ch1', 'ch2'], read: true });
+    expect(calls.at(-1)).toMatchObject({ method: 'manga.progress.mark', args: { sourceId: 'src', key: 'k1', read: true, chapters: [{ key: 'ch1' }, { key: 'ch2' }] } });
+
+    const lib = (await coreAnswer(call, 'manga.library.setCategory', { sourceId: 'src', key: 'k1', categoryIds: ['Reading'] })) as MangaLibrary;
+    expect(calls.at(-2)).toEqual({ method: 'manga.library.setCategory', args: { sourceId: 'src', key: 'k1', categories: ['Reading'] } });
+    expect(lib).toEqual({ entries: [{ sourceId: 'src', key: 'k1', title: 'One', addedAt: 5, categoryIds: ['Reading'], unread: 2 }], categories: [{ id: 'Reading', name: 'Reading' }] });
+
+    expect(await coreAnswer(call, 'manga.progress.last', { sourceId: 'src', key: 'k1' })).toEqual({ chapterKey: 'ch2' });
+    const updates = (await coreAnswer(call, 'manga.updates.list', { limit: 5 })) as MangaUpdate[];
+    expect(updates).toEqual([{ sourceId: 'src', key: 'k1', title: 'One', chapterKey: 'ch2', chapterTitle: 'Chapter 2', foundAt: 9 }]);
+  });
+});
+
+describe('core adapter: categories and history', () => {
+  it('a renamed category keeps its series (moved before the list is saved); history removal passes through', async () => {
+    const calls: { method: string; args: unknown }[] = [];
+    let lib = { entries: [{ sourceId: 'src', key: 'k1', title: 'One', categories: ['Reading', 'Later'], addedAt: 1 }], categories: ['Reading', 'Later'] };
+    const call = <T,>(method: string, args?: unknown): Promise<T> => {
+      calls.push({ method, args });
+      if (method === 'manga.library.setCategories') lib = { ...lib, categories: (args as { categories: string[] }).categories };
+      return Promise.resolve((method.startsWith('manga.library') ? lib : { removed: 1 }) as T);
+    };
+    const out = (await coreAnswer(call, 'manga.library.setCategories', { categories: [{ id: 'Later', name: 'Someday' }, { id: 'new:x', name: 'Done' }] })) as MangaLibrary;
+    expect(calls.map((c) => c.method)).toEqual(['manga.library.get', 'manga.library.setCategory', 'manga.library.setCategories']);
+    expect(calls[1]?.args).toEqual({ sourceId: 'src', key: 'k1', categories: ['Reading', 'Someday'] });
+    expect(calls[2]?.args).toEqual({ categories: ['Someday', 'Done'] });
+    expect(out.categories).toEqual([{ id: 'Someday', name: 'Someday' }, { id: 'Done', name: 'Done' }]);
+    await coreAnswer(call, 'manga.history.remove', { all: true });
+    expect(calls.at(-1)).toEqual({ method: 'manga.history.remove', args: { all: true } });
+    await coreAnswer(call, 'manga.history.remove', { sourceId: 'src', key: 'k1' });
+    expect(calls.at(-1)).toEqual({ method: 'manga.history.remove', args: { sourceId: 'src', key: 'k1' } });
+  });
+});
+
+describe('demo provider', () => {
+  beforeEach(() => resetDemo());
+
+  it('has three sources with filters, a seeded library and readable pages; a locked chapter says so', async () => {
+    const sources = await demoCall<MangaSource[]>('manga.sources');
+    expect(sources.map((s) => s.id)).toEqual(['demo-webtoon', 'demo-manga', 'demo-color']);
+    expect((await demoCall<unknown[]>('manga.filters', { sourceId: 'demo-manga' })).length).toBeGreaterThan(0);
+    const lib = await demoCall<MangaLibrary>('manga.library.get');
+    expect(lib.entries.length).toBe(5);
+    const pages = await demoCall<MangaPageImage[]>('manga.pages', { sourceId: 'demo-webtoon', key: 's0', chapterKey: 'c1' });
+    expect(pages.length).toBeGreaterThan(3);
+    expect(pages[0]?.url).toMatch(/^data:image\/svg\+xml/);
+    await expect(demoCall('manga.add', { url: 'https://example.test/x.aix' })).rejects.toMatchObject({ code: 'INVALID_ARGS' });
+  });
+
+  it('categories: rename keeps series, delete sends them to Default; history can be cleared', async () => {
+    const lib = await demoCall<MangaLibrary>('manga.library.get');
+    const reading = lib.categories.find((c) => c.name === 'Reading');
+    expect(reading).toBeDefined();
+    const next = await demoCall<MangaLibrary>('manga.library.setCategories', { categories: [{ id: reading?.id, name: 'Now Reading' }, { id: 'new:1', name: 'Done' }] });
+    expect(next.categories.map((c) => c.name)).toEqual(['Now Reading', 'Done']);
+    expect(next.entries.filter((e) => e.categoryIds.includes(reading?.id ?? '')).length).toBeGreaterThan(0);
+    expect(next.entries.some((e) => e.categoryIds.some((c) => !next.categories.some((x) => x.id === c)))).toBe(false);
+    await demoCall('manga.history.remove', { all: true });
+    expect(await demoCall<unknown[]>('manga.history.list', { limit: 10 })).toEqual([]);
+  });
+
+  it('progress, marks and Continue', async () => {
+    await demoCall('manga.progress.set', { sourceId: 'demo-manga', key: 's3', chapterKey: 'c2', page: 4, pageCount: 9 });
+    expect(await demoCall('manga.progress.last', { sourceId: 'demo-manga', key: 's3' })).toEqual({ chapterKey: 'c2' });
+    await demoCall('manga.progress.mark', { sourceId: 'demo-manga', key: 's3', chapterKeys: ['c1'], read: true });
+    const ch = await demoCall<MangaChapter[]>('manga.chapters', { sourceId: 'demo-manga', key: 's3' });
+    expect(ch.find((c) => c.key === 'c1')?.read).toBe(true);
+    expect(ch.find((c) => c.key === 'c2')?.lastPage).toBe(4);
+  });
+});
+
+describe('lazy Manhwa script split', () => {
+  it('compiles the screens into the script and keeps the loader, shared signals and types in the main bundle', () => {
+    const m = (f: string): string => path.join(root, 'src', 'ui', 'manga', f);
+    expect(inChunk(m('reader.tsx'))).toBe(true);
+    expect(inChunk(m('manga.css'))).toBe(true);
+    expect(inChunk(m('lazy.tsx'))).toBe(false);
+    expect(inChunk(m('state.ts'))).toBe(false);
+    expect(inChunk(m('shared-registry.ts'))).toBe(false);
+    expect(inChunk(path.join(root, 'src', 'ui', 'shell', 'app.tsx'))).toBe(false);
+  });
+});

@@ -23,14 +23,26 @@ import type { NativeHost } from './native-api.ts';
 import { htmlToBlocks, validateLexicon, type Lexicon } from '@v1tts/frontend.ts';
 import { emptyLexiconStore, lexiconsFor, paragraphMapper, speechScript, type LexiconStore, type SpeechScript } from './narration/speech-script.ts';
 import { htmlEmphasis, narrationScript, type NarrationParagraph } from './narration/text.ts';
+import { pcImport, validatePcDrop, type PcImportResult } from './narration/pc-voice.ts';
+import { pcSyncState, type PcSyncState } from './pc-sync.ts';
 import { createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { type CheckResult, Ota } from './ota/ota.ts';
 import type { GroupKind, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
+import type { MangaMethods } from './manga/contract.ts';
+import { MangaService, mangaWireError } from './manga/service.ts';
+import { bytesToBase64 } from './manga/aidoku/package.ts';
+import { base64ToBytes as b64Bytes, utf8Decode, utf8Encode } from './media/host.ts';
+import { wasmProbeReport } from './manga/wasm-probe.ts';
+import type { MangaHostLib } from './lazy/manga-host.ts';
+import type { AnimeMethods } from './anime/contract.ts';
+import type { AnimeService } from './anime/service.ts';
+import type { AnimeHostLib } from './lazy/anime-host.ts';
+import { animeWireError } from './anime/wire.ts';
 import { type FollowEntry, type GenresResult, type HistoryEntry, type MediaHostLib, type MediaListPage, type ListPage, type MixPage, type MixPart, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, type EnhanceJob, MediaService, type MediaSourceInfo } from './media/service.ts';
 
 /** v2-only methods (not in v1's BridgeMethods). Same envelope format. */
-export interface V2Methods {
+export interface V2Methods extends MangaMethods, AnimeMethods {
   'v2.info': { args: void; result: V2Info };
   /**
    * Narration script for a chapter (fetched/cached like chapter.get). `script` is the sentence script for
@@ -54,6 +66,13 @@ export interface V2Methods {
     args: { pluginId: string; novelPath: string };
     result: { chapterPath: string; chapterName?: string; paragraph: number } | null;
   };
+  /**
+   * PC voice (PCVoiceSync.swift): check a descriptor the PC dropped into the inbox and make its timestamp manifest,
+   * timed onto the chapter's own sentence script when its text can be had (narration/pc-voice.ts).
+   */
+  'narration.pcImport': { args: { descriptor: unknown }; result: PcImportResult };
+  /** PC sync: reading positions and the next chapters per recently read library novel (pc-sync.ts). */
+  'pcsync.state': { args: void; result: PcSyncState };
   /** BGAppRefreshTask: check library updates within the time budget, then flush. */
   'updates.backgroundCheck': { args: { budgetMs?: number }; result: { newChapters: number; checked: boolean } };
   /** App moved to background: flush debounced state now (native holds a background task assertion). */
@@ -149,6 +168,8 @@ export interface V2Methods {
     result: { updated: boolean; entry?: DownloadEntry };
   };
   'media.enhanceQueue': { args: void; result: EnhanceJob[] };
+  /** The source's declared request pacing (its adapter's `rate`), for the download queue's per-host lanes. */
+  'media.sourceRate': { args: { sourceId: string }; result: { maxConcurrent?: number; minGapMs?: number } };
   'media.setEnhanceQueue': { args: { jobs: EnhanceJob[] }; result: EnhanceJob[] };
   /** count = Saved's size after it, key = the post's "sourceId|postId" (no need to re-read media.saved). */
   'media.save': { args: { sourceId: string; post: MediaPost; on: boolean }; result: { saved: boolean; count: number; key: string } };
@@ -251,33 +272,34 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
 
   // Browse › Galleries: personal flavor only (the store flavor refuses every media.* call).
   let mediaChallenge: { url: string; at: number } | null = null;
+  // Sites behind a bot check: the hidden browser passes automatic checks (and copies its cookies so later
+  // requests pass directly); a check that needs a person throws CLOUDFLARE and media.verify shows it.
+  const siteGet = async (url: string, headers: Record<string, string>, body?: string): Promise<{ status: number; url: string; text: string; headers: Record<string, string> }> => {
+    const req = { url, headers: { 'User-Agent': IPHONE_SAFARI_UA, ...headers }, ...(body !== undefined ? { method: 'POST' as const, body } : {}) };
+    let r = await platform.http.request(req);
+    let provider = challengeProvider({ status: r.status, headers: r.headers, body: r.body });
+    // The hidden browser only repeats GETs; a challenged POST goes straight to Verify Site.
+    if (provider && body === undefined) {
+      try {
+        if (!platform.browserFetch) throw new Error('no browser fetch');
+        const b = await platform.browserFetch(url);
+        r = { ...r, status: b.status, url: b.url, headers: b.headers, body: b.body };
+        provider = challengeProvider({ status: b.status, headers: b.headers, body: b.body });
+      } catch (err) {
+        platform.log('warn', `media: browser fetch failed: ${errorMessage(err)}`);
+      }
+    }
+    if (provider) {
+      mediaChallenge = { url, at: Date.now() };
+      throw Object.assign(new Error(`${provider} check: open the site once in the app to continue`), { code: 'CLOUDFLARE', retryable: true });
+    }
+    return { status: r.status, url: r.url, text: r.body, headers: r.headers };
+  };
   const media = new MediaService({
     local: platform.local,
     synced: platform.synced,
     loadLib: () => platform.importLazyModule<MediaHostLib>('media-host'),
-    // Sites behind a bot check: the hidden browser passes automatic checks (and copies its cookies so later
-    // requests pass directly); a check that needs a person throws CLOUDFLARE and media.verify shows it.
-    get: async (url, headers, body) => {
-      const req = { url, headers: { 'User-Agent': IPHONE_SAFARI_UA, ...headers }, ...(body !== undefined ? { method: 'POST' as const, body } : {}) };
-      let r = await platform.http.request(req);
-      let provider = challengeProvider({ status: r.status, headers: r.headers, body: r.body });
-      // The hidden browser only repeats GETs; a challenged POST goes straight to Verify Site.
-      if (provider && body === undefined) {
-        try {
-          if (!platform.browserFetch) throw new Error('no browser fetch');
-          const b = await platform.browserFetch(url);
-          r = { ...r, status: b.status, url: b.url, headers: b.headers, body: b.body };
-          provider = challengeProvider({ status: b.status, headers: b.headers, body: b.body });
-        } catch (err) {
-          platform.log('warn', `media: browser fetch failed: ${errorMessage(err)}`);
-        }
-      }
-      if (provider) {
-        mediaChallenge = { url, at: Date.now() };
-        throw Object.assign(new Error(`${provider} check: open the site once in the app to continue`), { code: 'CLOUDFLARE', retryable: true });
-      }
-      return { status: r.status, url: r.url, text: r.body, headers: r.headers };
-    },
+    get: siteGet,
     getBytes: async (url, headers) => {
       const r = await platform.http.requestBytes({ url, headers: { 'User-Agent': IPHONE_SAFARI_UA, ...headers } });
       return { status: r.status, headers: r.headers, base64: r.base64 };
@@ -296,6 +318,101 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     // The service's own cancellable timer: 20 s adapter call deadline, ~1.2 s lookup budget, batched writes.
     timer: host.timers,
   });
+  // Manhwa: personal flavor only. Sources of every kind (Aidoku WASM packages, our JS adapters; PC later) run in the
+  // lazy manga-host bundle; library/progress/history follow iCloud like the novel library.
+  const manga = new MangaService({
+    local: platform.local,
+    synced: platform.synced,
+    loadLib: () => platform.importLazyModule<MangaHostLib>('manga-host'),
+    get: siteGet,
+    getBytes: async (req) => {
+      const method = req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE' || req.method === 'HEAD' ? req.method : 'GET';
+      const r = await platform.http.requestBytes({
+        url: req.url,
+        method,
+        headers: { 'User-Agent': IPHONE_SAFARI_UA, ...req.headers },
+        ...(req.body !== undefined ? { body: req.body } : {}),
+        ...(req.timeoutMs ? { timeoutMs: req.timeoutMs } : {}),
+      });
+      // A site that answers plain HTTP on the PC can still challenge the phone: GETs retry in the hidden browser.
+      if ((r.status === 403 || r.status === 503 || r.status === 429) && method === 'GET' && platform.browserFetch) {
+        const head = utf8Decode(b64Bytes(r.base64.slice(0, 8000)));
+        if (challengeProvider({ status: r.status, headers: r.headers, body: head })) {
+          try {
+            const b = await platform.browserFetch(req.url);
+            if (!challengeProvider({ status: b.status, headers: b.headers, body: b.body })) return { status: b.status, url: b.url, headers: b.headers, base64: bytesToBase64(utf8Encode(b.body)) };
+          } catch (err) {
+            platform.log('warn', `manga: browser fetch failed: ${errorMessage(err)}`);
+          }
+        }
+      }
+      return { status: r.status, url: r.url, headers: r.headers, base64: r.base64 };
+    },
+    warmBrowser: async (url) => {
+      if (!platform.browserFetch) throw new Error('no browser fetch');
+      await platform.browserFetch(url);
+    },
+    solveChallenge: (url) => platform.solveChallenge(url),
+    pickFile: (types) => platform.native.pickFile(types),
+    readAbsolute: (abs) => host.fs.readText(abs),
+    readAbsoluteBase64: (abs) => host.fs.readBase64(abs),
+    confirm: async (title, message, action) => (await platform.native.alert({ title, message, actions: [{ title: action }], cancel: 'Cancel' })) === 0,
+    log: (level, message) => platform.log(level, message),
+    now: () => platform.now(),
+    sha256Hex: (t) => host.crypto.sha256Hex(t),
+    cookie: (u, n) => platform.cookie(u, n),
+    // Personal app files packed on Kasta's PC may carry manga sources (public/manga-sources/, never in this repo).
+    readBundled: (rel) => host.bundle.read(`manga-sources/${rel}`),
+    sleep: (ms) => platform.sleep(ms),
+    timer: host.timers,
+  });
+  // Anime: personal flavor only. The whole engine (service, adapter host, subtitle conversion) lives in the lazy
+  // anime-host bundle, built on first use; library/progress/history/prefs/settings follow iCloud like manga.
+  let animeService: Promise<AnimeService> | null = null;
+  const anime = (): Promise<AnimeService> => {
+    animeService ??= platform.importLazyModule<AnimeHostLib>('anime-host').then((lib) =>
+      lib.createAnimeService({
+        local: platform.local,
+        synced: platform.synced,
+        get: siteGet,
+        // A page the site only serves to its own script: the hidden web view loads it once (no challenge solving).
+        warmBrowser: async (url) => {
+          if (!platform.browserFetch) throw new Error('no browser fetch');
+          await platform.browserFetch(url);
+        },
+        pickFile: (types) => platform.native.pickFile(types),
+        readAbsolute: (abs) => host.fs.readText(abs),
+        confirm: async (title, message, action) => (await platform.native.alert({ title, message, actions: [{ title: action }], cancel: 'Cancel' })) === 0,
+        log: (level, message) => platform.log(level, message),
+        now: () => platform.now(),
+        sha256Hex: (t) => host.crypto.sha256Hex(t),
+        cookie: (u, n) => platform.cookie(u, n),
+        // Personal app files packed on Kasta's PC may carry anime sources (public/anime-sources/, never in this repo).
+        readBundled: (rel) => host.bundle.read(`anime-sources/${rel}`),
+        sleep: (ms) => platform.sleep(ms),
+        timer: host.timers,
+      }),
+    );
+    animeService.catch(() => (animeService = null));
+    return animeService;
+  };
+  /** anime.* calls: personal flavor, the engine loaded, errors in the bridge's vocabulary. */
+  const aw = async <T,>(call: (a: AnimeService) => Promise<T>): Promise<T> => {
+    try {
+      personal();
+      return await call(await anime());
+    } catch (err) {
+      throw animeWireError(err);
+    }
+  };
+  /** manga.* errors in the bridge's vocabulary (codes + reasons the UI knows). */
+  const mw = async <T,>(call: () => Promise<T>): Promise<T> => {
+    try {
+      return await call();
+    } catch (err) {
+      throw mangaWireError(err);
+    }
+  };
   const personal = (): void => {
     if (__FLAVOR__ !== 'personal') throw Object.assign(new Error('Galleries are not part of this build'), { code: 'UNKNOWN_METHOD' });
   };
@@ -324,6 +441,21 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       return emptyLexiconStore();
     }
   }
+  /** A chapter's text as narration needs it: the reader's paragraphs, the canonical blocks and the sentence script. */
+  async function chapterScript(args: { pluginId: string; novelPath: string; chapterPath: string }) {
+    const get = v1['chapter.get'] as (a: unknown) => ReturnType<MethodHandlers['chapter.get']>;
+    const ch = await get({ pluginId: args.pluginId, novelPath: args.novelPath, chapterPath: args.chapterPath });
+    const paragraphs = narrationScript(ch.html, ch.title);
+    const blocks = htmlToBlocks(ch.html);
+    const lexicons = lexiconsFor(await loadLexicons(), novelKeyString({ pluginId: args.pluginId, path: args.novelPath }));
+    const script = speechScript(blocks, {
+      title: ch.title,
+      lexicons,
+      paragraphOf: paragraphMapper(blocks, paragraphs.map((p) => p.text)),
+      emphasis: htmlEmphasis(ch.html),
+    });
+    return { ch, paragraphs, blocks, script };
+  }
   const v2: { [K in keyof V2Methods]: (args: V2Methods[K]['args']) => Promise<V2Methods[K]['result']> } = {
     'v2.info': () =>
       Promise.resolve({
@@ -335,25 +467,43 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
         launchReason: host.info.launchReason,
       }),
     'narration.chapterText': async (args) => {
-      const get = v1['chapter.get'] as (a: unknown) => ReturnType<MethodHandlers['chapter.get']>;
-      const ch = await get({ pluginId: args.pluginId, novelPath: args.novelPath, chapterPath: args.chapterPath });
-      const paragraphs = narrationScript(ch.html, ch.title);
-      const blocks = htmlToBlocks(ch.html);
-      const lexicons = lexiconsFor(await loadLexicons(), novelKeyString({ pluginId: args.pluginId, path: args.novelPath }));
+      const { ch, paragraphs, script } = await chapterScript(args);
       return {
         chapterPath: ch.chapterPath,
         title: ch.title,
         paragraphs,
-        script: speechScript(blocks, {
-          title: ch.title,
-          lexicons,
-          paragraphOf: paragraphMapper(blocks, paragraphs.map((p) => p.text)),
-          emphasis: htmlEmphasis(ch.html),
-        }),
+        script,
         ...(ch.next ? { next: ch.next } : {}),
         ...(ch.prev ? { prev: ch.prev } : {}),
       };
     },
+    'narration.pcImport': async (args) => {
+      const check = validatePcDrop(args?.descriptor);
+      if (!check.ok) return { ok: false, problems: check.problems };
+      const d = check.drop;
+      // The chapter's text (cache, downloads, else the source; at most 20 s): without it the PC's own sentences are used.
+      const text = await Promise.race([
+        chapterScript({ pluginId: d.pluginId, novelPath: d.novelPath, chapterPath: d.chapterPath }).catch((err: unknown) => {
+          platform.log('warn', `PC voice: no text for ${d.chapterPath} (${errorMessage(err)}); highlighting by paragraph`);
+          return null;
+        }),
+        platform.sleep(20_000).then(() => null),
+      ]);
+      return pcImport(
+        d,
+        text
+          ? {
+              title: text.ch.title,
+              items: text.script.items,
+              blockTexts: text.blocks.map((b) => b.text),
+              ...(text.ch.next ? { next: { path: text.ch.next.path, name: text.ch.next.name } } : {}),
+              ...(text.ch.prev ? { prev: { path: text.ch.prev.path, name: text.ch.prev.name } } : {}),
+            }
+          : null,
+        new Date(platform.now()).toISOString(),
+      );
+    },
+    'pcsync.state': () => pcSyncState(app, platform.now()),
     'narration.lexicon.get': async (args) => {
       const store = await loadLexicons();
       const key = typeof args?.novelKey === 'string' ? args.novelKey : undefined;
@@ -484,6 +634,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.downloadRemove': (args) => (personal(), media.downloadRemove(args.id)),
     'media.downloadUpdate': (args) => (personal(), media.downloadUpdate(args.id, args.name, args)),
     'media.enhanceQueue': () => (personal(), media.enhanceQueue()),
+    'media.sourceRate': (args) => (personal(), media.sourceRate(sid(args))),
     'media.setEnhanceQueue': (args) => (personal(), media.setEnhanceQueue(args.jobs)),
     'media.save': (args) => (personal(), media.save(sid(args), args.post, args.on)),
     'media.syncAccountSaves': (args) => (personal(), media.syncAccountSaves(args.force === true)),
@@ -508,6 +659,62 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       return { passed };
     },
     'media.follow': (args) => media.follow(sid(args), args.group, args.on),
+    'manga.sources': () => mw(() => (personal(), manga.sources())),
+    'manga.add': (args) => mw(() => (personal(), manga.add(args))),
+    'manga.remove': (args) => mw(() => manga.remove(sid(args))),
+    'manga.filters': (args) => mw(() => manga.filters(sid(args))),
+    'manga.list': (args) => mw(() => (sid(args), manga.list(args))),
+    'manga.details': (args) => mw(() => manga.details(sid(args), args.manga)),
+    'manga.chapters': (args) => mw(() => manga.chapters(sid(args), args.manga)),
+    'manga.pages': (args) => mw(() => manga.pages(sid(args), args.manga, args.chapter)),
+    'manga.image': (args) => mw(() => manga.image(sid(args), args.url, args.headers, args.fallback)),
+    'manga.verify': (args) => mw(() => manga.verify(sid(args), args.url)),
+    'manga.library.get': () => mw(() => (personal(), manga.libraryGet())),
+    'manga.library.add': (args) => mw(() => manga.libraryAdd(sid(args), args.manga, args.categories)),
+    'manga.library.remove': (args) => mw(() => manga.libraryRemove(sid(args), args.key)),
+    'manga.library.setCategory': (args) => mw(() => manga.setCategory(sid(args), args.key, args.categories)),
+    'manga.library.setCategories': (args) => mw(() => (personal(), manga.setCategories(args?.categories))),
+    'manga.progress.set': (args) => mw(() => (sid(args), manga.progressSet(args))),
+    'manga.progress.mark': (args) => mw(() => manga.progressMark(sid(args), args.key, args.chapters, args.read === true)),
+    'manga.progress.get': (args) => mw(() => manga.progressGet(sid(args), args.key)),
+    'manga.history.list': (args) => mw(() => (personal(), manga.historyList(args?.limit))),
+    'manga.history.remove': (args) => mw(() => (personal(), manga.historyRemove(args))),
+    'manga.updates.list': (args) => mw(() => (personal(), manga.updatesList(args?.limit))),
+    'manga.updates.check': () => mw(() => (personal(), manga.checkUpdates())),
+    'anime.sources': () => aw((a) => a.sources()),
+    'anime.add': (args) => aw((a) => a.add(args)),
+    'anime.remove': (args) => aw((a) => a.remove(sid(args))),
+    'anime.home': (args) => aw((a) => a.home(sid(args))),
+    'anime.list': (args) => aw((a) => (sid(args), a.list(args))),
+    'anime.schedule': (args) => aw((a) => a.schedule(sid(args), args.week)),
+    'anime.details': (args) => aw((a) => a.details(sid(args), args.key)),
+    'anime.episodes': (args) => aw((a) => a.episodes(sid(args), args.key)),
+    'anime.streams': (args) => aw((a) => (sid(args), a.streams(args))),
+    'anime.subtitle': (args) => aw((a) => a.subtitle(sid(args), args.url, args.headers)),
+    'anime.thumbnails': (args) => aw((a) => a.thumbnails(sid(args), args.url, args.headers)),
+    'anime.library.get': () => aw((a) => a.libraryGet()),
+    'anime.library.add': (args) => aw((a) => a.libraryAdd(sid(args), args.entry, args.list)),
+    'anime.library.setList': (args) => aw((a) => a.setList(sid(args), args.key, args.list)),
+    'anime.library.remove': (args) => aw((a) => a.libraryRemove(sid(args), args.key)),
+    'anime.progress.set': (args) => aw((a) => (sid(args), a.progressSet(args))),
+    'anime.progress.get': (args) => aw((a) => a.progressGet(sid(args), args.key)),
+    'anime.progress.mark': (args) => aw((a) => a.progressMark(sid(args), args.key, args.episodes, args.watched === true)),
+    'anime.history.list': (args) => aw((a) => a.historyList(args?.limit)),
+    'anime.history.remove': (args) => aw((a) => a.historyRemove(args)),
+    'anime.updates.list': (args) => aw((a) => a.updates(args?.refresh === true)),
+    'anime.prefs.get': (args) => aw((a) => a.prefsGet(sid(args), args.key)),
+    'anime.prefs.set': (args) => aw((a) => a.prefsSet(sid(args), args.key, args.prefs)),
+    'anime.settings.get': () => aw((a) => a.settings()),
+    'anime.settings.set': (args) => aw((a) => a.setSettings(args)),
+    // More › Developer › WebAssembly Probe: can this JavaScriptCore run Aidoku sources? Core context + a fresh one.
+    'diagnostics.wasmProbe': () =>
+      wasmProbeReport({
+        now: () => platform.now(),
+        ...(typeof host.wasmProbe === 'function' ? { native: (cb: Parameters<NonNullable<typeof host.wasmProbe>>[0]) => host.wasmProbe?.(cb) } : {}),
+        write: (p, t) => platform.local.writeText(p, t),
+        mkdirp: (d) => platform.local.mkdirp(d),
+        log: (l, m) => platform.log(l, m),
+      }),
     'v2.storage': () => {
       const { synced, local } = platform;
       const kind: StorageKind = synced.isSynced ? 'icloud' : synced.root === local.root ? 'device' : 'documents';

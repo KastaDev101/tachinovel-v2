@@ -1,0 +1,60 @@
+/** The reader's and series page's pure parts (no UI imports, so unit tests load them directly). */
+import type { TapZones } from './prefs.ts';
+import type { MangaChapter, MangaPageImage } from './types.ts';
+
+/** A spread: one page, two pages (double mode), or the end-of-chapter card. */
+export type Spread = { kind: 'pages'; pages: number[] } | { kind: 'end' };
+
+/** Pages grouped for the paged modes. Double: the first page alone, wide pages alone, the rest in pairs. */
+export function makeSpreads(pages: readonly MangaPageImage[], double: boolean): Spread[] {
+  const out: Spread[] = [];
+  if (!double) for (const p of pages) out.push({ kind: 'pages', pages: [p.index] });
+  else {
+    let i = 0;
+    while (i < pages.length) {
+      const p = pages[i] as MangaPageImage;
+      const wide = (p.width ?? 0) > (p.height ?? 1);
+      const next = pages[i + 1];
+      const nextWide = next ? (next.width ?? 0) > (next.height ?? 1) : true;
+      if (i === 0 || wide || !next || nextWide) {
+        out.push({ kind: 'pages', pages: [p.index] });
+        i += 1;
+      } else {
+        out.push({ kind: 'pages', pages: [p.index, next.index] });
+        i += 2;
+      }
+    }
+  }
+  out.push({ kind: 'end' });
+  return out;
+}
+
+/** Which tap zone a point is in: 'prev' | 'next' | 'menu' (x, y in 0..1 of the screen). */
+export function tapZone(x: number, y: number, zones: TapZones, rtl: boolean): 'prev' | 'next' | 'menu' {
+  if (zones === 'off') return 'menu';
+  let side: 'left' | 'right' | 'mid';
+  if (zones === 'edges') side = x < 0.3 ? 'left' : x > 0.7 ? 'right' : 'mid';
+  else {
+    // L shape: the top band and the left column go back, the bottom band and the right column go on.
+    if (x > 0.33 && x < 0.67 && y > 0.33 && y < 0.67) side = 'mid';
+    else if (y <= 0.33 || (x <= 0.33 && y < 0.67)) side = 'left';
+    else side = 'right';
+  }
+  if (side === 'mid') return 'menu';
+  const forward = rtl ? side === 'left' : side === 'right';
+  return forward ? 'next' : 'prev';
+}
+
+/** The chapter to start or resume: the one in progress, else the first unread after the newest read, else the first. */
+export function resumeChapter(chapters: readonly MangaChapter[]): { chapter: MangaChapter | null; started: boolean } {
+  // `chapters` is newest first.
+  const inProgress = chapters.find((c) => !c.read && (c.lastPage ?? 0) > 0);
+  if (inProgress) return { chapter: inProgress, started: true };
+  const newestRead = chapters.findIndex((c) => c.read);
+  if (newestRead > 0) {
+    for (let i = newestRead - 1; i >= 0; i--) if (!chapters[i]?.locked) return { chapter: chapters[i] ?? null, started: true };
+  }
+  if (newestRead === 0) return { chapter: chapters[0] ?? null, started: true };
+  const first = [...chapters].reverse().find((c) => !c.locked) ?? null;
+  return { chapter: first, started: false };
+}

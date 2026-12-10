@@ -535,7 +535,7 @@ final class NarrationController: NSObject, SpeechEngineDelegate, @unchecked Send
         let store = NarrationAudioStore.shared
         let broken = store.entry(novelKey: ac.novelKey, chapterPath: ac.chapterPath)
         pendingDelivery = store.delivery(novelKey: ac.novelKey, chapterPath: ac.chapterPath).map { (novelKey: ac.novelKey, chapterPath: ac.chapterPath, delivery: $0) }
-        store.remove(novelKey: ac.novelKey, chapterPath: ac.chapterPath)
+        store.remove(novelKey: ac.novelKey, chapterPath: ac.chapterPath, declined: false)
         if let broken, broken.kind == .download { DrivePrep.shared.requeue([broken]) }
         stopAudio()
         mode = .speech

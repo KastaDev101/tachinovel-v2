@@ -4,6 +4,7 @@
  * and source ids, never chapter text, library lists or search terms.
  */
 import type { Route } from '@v1/ui/state/nav.ts';
+import type { V2Route } from '../shell/route-types.ts';
 
 export const TRAIL_KEY = 'tachinovel.v2.trail';
 export const TRAIL_MAX = 60;
@@ -16,8 +17,28 @@ export interface TrailEntry {
 }
 
 /** One line per screen, readable in a log: "reader: Shadow Slave › novel/x/12". */
-export function describeRoute(r: Route): string {
+export function describeRoute(r: Route | V2Route): string {
   switch (r.name) {
+    case 'mangaSource':
+      return `mangaSource: ${r.sourceId}`;
+    case 'mangaSeries':
+      return `mangaSeries: ${r.preview?.title ?? r.key} (${r.sourceId})`;
+    case 'mangaReader':
+      return `mangaReader: ${r.title ?? r.key} › ${r.chapterKey} (${r.sourceId})`;
+    case 'mangaSearch': // no query text
+    case 'mangaDownloads':
+    case 'mangaForYou':
+    case 'mangaCategories':
+    case 'settingsNovels':
+    case 'settingsManga':
+    case 'settingsAnime':
+    case 'settingsEro':
+    case 'settingsSync':
+    case 'animeForYou':
+    case 'animeDownloads':
+      return r.name;
+    case 'anime': // no search text
+      return r.to.screen === 'search' ? 'anime: search' : r.to.screen === 'series' ? `anime: series ${r.to.preview?.title.english ?? r.to.preview?.title.romaji ?? r.to.key} (${r.to.sourceId})` : r.to.screen === 'player' ? `anime: player ${r.to.key} ep ${r.to.episode} (${r.to.sourceId})` : `anime: source ${r.to.sourceId}`;
     case 'novel':
       return `novel: ${r.preview?.name ?? r.path} (${r.pluginId})`;
     case 'reader':
@@ -43,6 +64,13 @@ export function describeRoute(r: Route): string {
     case 'narration':
       return r.name;
   }
+  // A route added later: its name, never undefined (the trail's effect reads the line).
+  return nameOf(r);
+}
+
+function nameOf(r: unknown): string {
+  const name = (r as { name?: unknown } | null)?.name;
+  return typeof name === 'string' ? name : 'screen';
 }
 
 export function pushTrail(entry: Omit<TrailEntry, 't'>, store: Storage | null = safeStorage(), now = new Date()): void {

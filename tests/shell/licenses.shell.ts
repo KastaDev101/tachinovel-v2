@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
 import { readNotices } from '../../tools/third-party.ts';
-import { type PcShell, startPcShell } from '../helpers/pc-shell.ts';
+import { openAppSettings, type PcShell, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const shots = path.join(root, '.cache', 'shell-shots');
@@ -31,7 +31,7 @@ describe('Open Source Licenses (PC shell)', () => {
     await page.getByTestId('screen-library').waitFor({ timeout: 20_000 });
     const skip = page.getByTestId('onboarding-skip');
     if (await skip.isVisible().catch(() => false)) await skip.click();
-    await page.getByTestId('tab-more').click();
+    await openAppSettings(page);
     await page.getByTestId('more-about').click();
     await page.getByTestId('licenses').click();
     const screen = page.getByTestId('screen-licenses');

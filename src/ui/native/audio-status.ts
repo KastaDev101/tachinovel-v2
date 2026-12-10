@@ -124,17 +124,29 @@ export function byNovel(s: AudioStatus): { novelKey: string; name: string; count
   return [...out.values()].sort((a, b) => b.bytes - a.bytes);
 }
 
-/** A chapter's line in Narration Audio: length, size, and whether it is being made again in the current voice. */
+/** A chapter's line in Narration Audio: length, size, PC voice, and whether it is being made again in the current voice. */
 export function audioRow(a: PreparedChapterInfo): string {
-  return `${formatDuration(a.durationSec)} · ${formatBytes(a.bytes)}${a.fresh === false ? ' · Being made again' : ''}`;
+  const pc = isPcAudio(a) ? ' · PC voice' : '';
+  return `${formatDuration(a.durationSec)} · ${formatBytes(a.bytes)}${pc}${a.fresh === false ? ' · Being made again' : ''}`;
 }
 
-export type Badge = 'audio' | number;
+export type Badge = 'audio' | 'pc' | number;
 
-/** Chapter-row badges: "audio" (text + audio), or the share made (0…1, in 10 % steps) of the chapter being made. */
+/** The voice name of PC voice audio ("pc:Ava" → "Ava"), else null. */
+export function pcVoiceName(voice: string | undefined): string | null {
+  return voice?.startsWith('pc:') ? voice.slice(3).trim() || 'PC' : null;
+}
+
+/** PC voice audio: narrated on the PC and copied in over USB (always plays, whatever voice is chosen). */
+export function isPcAudio(a: Pick<PreparedChapterInfo, 'kind' | 'voice'>): boolean {
+  return a.kind === 'pc' || pcVoiceName(a.voice) !== null;
+}
+
+/** Chapter-row badges: "audio" (text + audio), "pc" (PC voice audio), or the share made (0…1, in 10 % steps) of the
+ * chapter being made. */
 export function buildBadges(s: AudioStatus): Map<string, Badge> {
   const m = new Map<string, Badge>();
-  for (const a of s.audio) if (playable(a)) m.set(`${a.novelKey}\u001f${a.chapterPath}`, 'audio');
+  for (const a of s.audio) if (playable(a)) m.set(`${a.novelKey}\u001f${a.chapterPath}`, isPcAudio(a) ? 'pc' : 'audio');
   for (const j of s.jobs) {
     const c = j.current;
     if (j.state === 'running' && c) m.set(`${j.novelKey}\u001f${c.chapterPath}`, c.sentences > 0 ? Math.floor((c.sentence / c.sentences) * 10) / 10 : 0);

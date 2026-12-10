@@ -12,7 +12,10 @@
 //
 //  Kinds: downloads stay until deleted ("Delete audio after listening", off by default, deletes them once heard);
 //  "Prepare for the drive" audio goes after listening and is capped (DrivePrepPolicy.defaultCapBytes). The first launch
-//  moves the drive folder (Application Support/DriveAudio, schema 1) in. Main thread.
+//  moves the drive folder (Application Support/DriveAudio, schema 1) in. PC voice audio (PCVoiceSync.swift, key
+//  "pc:<voice>") plays whatever voice is chosen, wins over audio made here (a render finishing after it is dropped),
+//  is kept like a download, and a deletion is told to the PC (PCSync/state.json "declined") so it isn't sent again.
+//  Main thread.
 //
 
 import ExpressiveCore
@@ -220,30 +223,39 @@ final class NarrationAudioStore: @unchecked Sendable {
     // MARK: - Writing
 
     /// Record a finished chapter: replaced files go (unless the same files), and drive audio is trimmed to its cap
-    /// (never `keep`).
+    /// (never `keep`). A chapter narrated on the PC keeps its PC audio: a render made here meanwhile is dropped.
     func add(_ e: NarrationAudioEntry, keep: Set<String> = []) {
+        if e.kind != .pc, let old = index.find(novelKey: e.novelKey, chapterPath: e.chapterPath), old.kind == .pc {
+            log.notice("audio: \(e.chapterPath, privacy: .public) has PC voice audio; the render made here is dropped")
+            deleteFiles([e], keeping: [old.audioFile, old.manifestFile])
+            return
+        }
         if let old = index.upsert(e) { deleteFiles([old], keeping: [e.audioFile, e.manifestFile]) }
         deleteFiles(index.trimDrive(toBytes: DrivePrepPolicy.defaultCapBytes, keep: keep.union([e.id])))
         save()
     }
 
-    /// Listened to the end: drive audio goes; a download goes only with "Delete audio after listening" on.
+    /// Listened to the end: drive audio goes; a download (or PC voice audio) goes only with "Delete audio after listening" on.
     func listened(novelKey: String, chapterPath: String) {
         guard let e = index.find(novelKey: novelKey, chapterPath: chapterPath) else { return }
         guard e.kind == .drive || Self.deleteAfterListening else { return }
         remove(novelKey: novelKey, chapterPath: chapterPath)
     }
 
-    func remove(novelKey: String, chapterPath: String) {
+    /// `declined` false: the file was broken (it can't play), so the PC may send it again.
+    func remove(novelKey: String, chapterPath: String, declined: Bool = true) {
         let gone = index.remove(novelKey: novelKey, chapterPath: chapterPath)
         guard !gone.isEmpty else { return }
         deleteFiles(gone)
+        if declined { PCVoiceSync.shared.declined(gone) }
         save()
     }
 
     /// One novel's audio (or everything with nil), of one kind or both.
     func remove(novelKey: String?, kind: NarrationAudioKind? = nil) {
-        deleteFiles(novelKey.map { index.removeNovel($0, kind: kind) } ?? index.removeAll(kind: kind))
+        let gone = novelKey.map { index.removeNovel($0, kind: kind) } ?? index.removeAll(kind: kind)
+        deleteFiles(gone)
+        PCVoiceSync.shared.declined(gone)
         save()
     }
 

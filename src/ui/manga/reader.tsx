@@ -1,0 +1,784 @@
+/**
+ * The Manhwa reader. Modes (per series, Settings › Manhwa sets the default):
+ *   - Webtoon: one vertical strip; the next chapter joins at the end as you scroll (at most 3 chapters mounted, the
+ *     oldest dropped with the scroll position kept). Gap between pages optional.
+ *   - Left to Right / Right to Left: one page at a time, swipe (the page follows the finger) or tap the sides.
+ *   - Double Page: two pages side by side (the first page and wide spreads stay alone), in the reading direction.
+ * Pinch to zoom in every mode (webtoon: the strip widens and scrolls both ways; paged: the page zooms and pans);
+ * a double tap while zoomed goes back to fit. Tap the middle for the bars, the sides (or an L shape) to turn.
+ * Pages ahead are loaded early (Preload), the screen stays awake while reading (setting), brightness from the
+ * settings sheet (put back on leaving). Progress (chapter + page) saves as you read; the last page marks it read.
+ */
+import type { VNode } from 'preact';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { toUiError, type UiError } from '@v1/ui/bridge/client.ts';
+import { Segmented, SelectRow, Section, Slider, Spinner, SwitchRow } from '@v1/ui/components/controls.tsx';
+import { ErrorState } from '@v1/ui/components/feedback.tsx';
+import { Icon } from '@v1/ui/components/icon.tsx';
+import { Sheet } from '@v1/ui/components/sheet.tsx';
+import { pop, replaceTop, type Route } from '@v1/ui/state/nav.ts';
+import { callCore } from '../capacitor-client.ts';
+import { mangaCall, mangaChanged } from './data.ts';
+import { mangaPrefs, modeFor, setMangaPrefs, setSeriesMode, type ReaderMode } from './prefs.ts';
+import { PageImg } from './page-img.tsx';
+import { makeSpreads, tapZone } from './reader-logic.ts';
+import type { MangaChapter, MangaDetails, MangaPageImage } from './types.ts';
+
+interface Loaded {
+  chapter: MangaChapter;
+  pages: MangaPageImage[];
+}
+
+const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, v));
+const MAX_ZOOM = 3;
+
+function dist(t: TouchList): number {
+  const a = t[0] as Touch;
+  const b = t[1] as Touch;
+  return Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+}
+function mid(t: TouchList): { x: number; y: number } {
+  const a = t[0] as Touch;
+  const b = t[1] as Touch;
+  return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
+}
+
+function noMotion(): boolean {
+  return window.__TACHI_DEV__?.noAnimations === true || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; chapterKey: string; title?: string; atEnd?: boolean }): VNode {
+  const id = `${props.sourceId}:${props.mangaKey}`;
+  const known = { sourceId: props.sourceId, key: props.mangaKey, title: props.title ?? '' };
+  const [chapters, setChapters] = useState<MangaChapter[] | null>(null);
+  const [details, setDetails] = useState<MangaDetails | null>(null);
+  const [loaded, setLoaded] = useState<Loaded[]>([]);
+  const [error, setError] = useState<UiError | null>(null);
+  const [bars, setBars] = useState(true);
+  const [sheet, setSheet] = useState(false);
+  const [cur, setCur] = useState<{ chapterKey: string; page: number }>({ chapterKey: props.chapterKey, page: 0 });
+  const [spread, setSpread] = useState(0);
+  const [appending, setAppending] = useState(false);
+  const prefs = mangaPrefs.value;
+  const mode: ReaderMode = modeFor(id, details?.viewer, prefs);
+  const paged = mode !== 'webtoon';
+  const rtl = mode === 'rtl' || (mode === 'double' && (details?.viewer ?? 'rtl') === 'rtl');
+  const scroller = useRef<HTMLDivElement>(null);
+  const strip = useRef<HTMLDivElement>(null);
+  const zoom = useRef(1);
+  const [zoomed, setZoomed] = useState(false);
+  const dropAdjust = useRef(0);
+  const startPage = useRef<number | null>(null);
+
+  // ---------- data ----------
+  useEffect(() => {
+    void mangaCall<MangaChapter[]>('manga.chapters', known)
+      .then(setChapters)
+      .catch((err: unknown) => setError(toUiError(err)));
+    void mangaCall<MangaDetails>('manga.details', known)
+      .then(setDetails)
+      .catch(() => undefined);
+  }, [id]);
+
+  async function loadChapter(key: string): Promise<Loaded | null> {
+    const ch = chapters?.find((c) => c.key === key) ?? { key, title: '' };
+    try {
+      const pages = await mangaCall<MangaPageImage[]>('manga.pages', { sourceId: props.sourceId, key: props.mangaKey, chapterKey: key });
+      return { chapter: ch, pages };
+    } catch (err) {
+      setError(toUiError(err));
+      return null;
+    }
+  }
+
+  // The first chapter, once the list says where it was left.
+  useEffect(() => {
+    if (!chapters) return;
+    const ch = chapters.find((c) => c.key === props.chapterKey);
+    startPage.current = props.atEnd ? Number.MAX_SAFE_INTEGER : ch && !ch.read && ch.lastPage ? ch.lastPage : 0;
+    setError(null);
+    void loadChapter(props.chapterKey).then((l) => {
+      if (!l) return;
+      const page = Math.min(l.pages.length - 1, startPage.current ?? 0);
+      setLoaded([l]);
+      setCur({ chapterKey: l.chapter.key, page });
+    });
+  }, [chapters]);
+
+  const index = chapters?.findIndex((c) => c.key === cur.chapterKey) ?? -1;
+  // Newest first: the next chapter is the one before.
+  const nextCh = index > 0 ? chapters?.[index - 1] : undefined;
+  const prevCh = index >= 0 ? chapters?.[index + 1] : undefined;
+  const curLoaded = loaded.find((l) => l.chapter.key === cur.chapterKey) ?? loaded[0];
+  const pageCount = curLoaded?.pages.length ?? 0;
+  const chTitle = (chapters?.find((c) => c.key === cur.chapterKey) ?? curLoaded?.chapter)?.title ?? '';
+
+  /** Another chapter from scratch (prev/next buttons, end card). */
+  function goTo(ch: MangaChapter | undefined, atEnd = false): void {
+    if (!ch) return;
+    if (ch.locked) {
+      setError({ code: 'LOCKED', message: 'This chapter is locked on the site', retryable: false, offline: false });
+      return;
+    }
+    flush();
+    replaceTop({ name: 'mangaReader', sourceId: props.sourceId, key: props.mangaKey, chapterKey: ch.key, ...(props.title ? { title: props.title } : {}), ...(atEnd ? { atEnd: true } : {}) } as unknown as Route);
+  }
+
+  // ---------- progress ----------
+  const pending = useRef<{ chapterKey: string; page: number; pageCount: number; read: boolean } | null>(null);
+  const saveTimer = useRef(0);
+  function flush(): void {
+    window.clearTimeout(saveTimer.current);
+    const p = pending.current;
+    pending.current = null;
+    if (!p) return;
+    // Title and cover: for History when the series isn't in the library.
+    const meta = { ...(details?.title || props.title ? { title: details?.title ?? props.title } : {}), ...(details?.cover ? { cover: details.cover } : {}) };
+    void mangaCall('manga.progress.set', { sourceId: props.sourceId, key: props.mangaKey, ...p, ...meta })
+      .then(() => mangaChanged())
+      .catch(() => undefined);
+  }
+  useEffect(() => {
+    if (!curLoaded || !pageCount) return;
+    const read = cur.page >= pageCount - 1;
+    pending.current = { chapterKey: cur.chapterKey, page: cur.page, pageCount, read };
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(flush, read ? 0 : 800);
+  }, [cur.chapterKey, cur.page, pageCount]);
+  useEffect(() => {
+    const onHide = (): void => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      flush();
+    };
+  }, []);
+
+  // ---------- keep awake + brightness ----------
+  useEffect(() => {
+    if (!prefs.keepAwake || !('wakeLock' in navigator)) return;
+    let lock: WakeLockSentinel | null = null;
+    let gone = false;
+    void navigator.wakeLock
+      .request('screen')
+      .then((l) => {
+        if (gone) void l.release();
+        else lock = l;
+      })
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+      void lock?.release();
+    };
+  }, [prefs.keepAwake]);
+  const [brightness, setBrightness] = useState<number | null>(null);
+  const original = useRef<number | null>(null);
+  const changed = useRef(false);
+  const bTimer = useRef(0);
+  useEffect(() => {
+    void callCore<{ brightness: number }>('native.device')
+      .then((d) => {
+        original.current = d.brightness;
+        setBrightness(d.brightness);
+      })
+      .catch(() => undefined);
+    return () => {
+      window.clearTimeout(bTimer.current);
+      if (changed.current && original.current !== null) void callCore('native.setBrightness', { value: original.current }).catch(() => undefined);
+    };
+  }, []);
+  function onBrightness(v: number): void {
+    setBrightness(v);
+    changed.current = true;
+    window.clearTimeout(bTimer.current);
+    bTimer.current = window.setTimeout(() => void callCore('native.setBrightness', { value: v }).catch(() => undefined), 60);
+  }
+
+  // ---------- preload ----------
+  useEffect(() => {
+    if (!curLoaded) return;
+    const urls = curLoaded.pages.slice(cur.page + 1, cur.page + 1 + prefs.preload).map((p) => p.url);
+    for (const u of urls) {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = u;
+    }
+  }, [curLoaded, cur.page, prefs.preload]);
+
+  // ---------- webtoon ----------
+  // Start where it was left, keep the place when the oldest chapter drops out.
+  useLayoutEffect(() => {
+    const sc = scroller.current;
+    if (!sc || paged) return;
+    if (dropAdjust.current) {
+      sc.scrollTop -= dropAdjust.current;
+      dropAdjust.current = 0;
+      return;
+    }
+    if (loaded.length === 1 && startPage.current !== null) {
+      const want = Math.min(startPage.current, (loaded[0]?.pages.length ?? 1) - 1);
+      startPage.current = null;
+      const el = sc.querySelector<HTMLElement>(`[data-page="${want}"]`);
+      sc.scrollTop = want > 0 && el ? el.offsetTop : 0;
+    }
+  }, [loaded, paged]);
+
+  const ticking = useRef(false);
+  function onScroll(): void {
+    if (ticking.current) return;
+    ticking.current = true;
+    requestAnimationFrame(() => {
+      ticking.current = false;
+      const sc = scroller.current;
+      if (!sc) return;
+      // The page under the screen's upper third is the one being read.
+      const line = sc.getBoundingClientRect().top + sc.clientHeight / 3;
+      const imgs = sc.querySelectorAll<HTMLElement>('[data-page]');
+      for (const el of imgs) {
+        const r = el.getBoundingClientRect();
+        if (r.top <= line && r.bottom > line) {
+          const key = el.dataset['chapter'] ?? '';
+          const page = Number(el.dataset['page']);
+          setCur((c) => (c.chapterKey === key && c.page === page ? c : { chapterKey: key, page }));
+          break;
+        }
+      }
+      // The last page fully scrolled past the bottom: read.
+      if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4) {
+        const last = loaded[loaded.length - 1];
+        if (last) setCur({ chapterKey: last.chapter.key, page: last.pages.length - 1 });
+      }
+      if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < sc.clientHeight * 2) void appendNext();
+    });
+  }
+
+  async function appendNext(): Promise<void> {
+    if (appending || !chapters || paged) return;
+    const last = loaded[loaded.length - 1];
+    if (!last) return;
+    const i = chapters.findIndex((c) => c.key === last.chapter.key);
+    const nx = i > 0 ? chapters[i - 1] : undefined;
+    if (!nx || nx.locked) return;
+    setAppending(true);
+    const l = await loadChapter(nx.key);
+    setAppending(false);
+    if (!l) return;
+    setLoaded((old) => {
+      if (old.some((o) => o.chapter.key === l.chapter.key)) return old;
+      const next = [...old, l];
+      if (next.length > 3) {
+        const first = scroller.current?.querySelector<HTMLElement>(`[data-section="${next[0]?.chapter.key}"]`);
+        dropAdjust.current = first?.offsetHeight ?? 0;
+        next.shift();
+      }
+      return next;
+    });
+  }
+
+  function seekPage(p: number): void {
+    if (paged) {
+      const s = spreads.findIndex((x) => x.kind === 'pages' && x.pages.includes(p));
+      if (s >= 0) setSpread(s);
+      return;
+    }
+    const el = scroller.current?.querySelector<HTMLElement>(`[data-section="${cur.chapterKey}"] [data-page="${p}"]`);
+    if (el && scroller.current) scroller.current.scrollTop = el.offsetTop;
+  }
+
+  // ---------- paged ----------
+  const spreads = useMemo(() => (curLoaded ? makeSpreads(curLoaded.pages, mode === 'double') : []), [curLoaded, mode]);
+  // Open on the saved page; keep the page when the mode changes.
+  useLayoutEffect(() => {
+    if (!paged || !spreads.length) return;
+    const want = startPage.current ?? cur.page;
+    startPage.current = null;
+    const p = want === Number.MAX_SAFE_INTEGER ? pageCount - 1 : want;
+    const s = spreads.findIndex((x) => x.kind === 'pages' && x.pages.includes(p));
+    setSpread(Math.max(0, s));
+  }, [spreads, paged]);
+  useEffect(() => {
+    if (!paged) return;
+    const sp = spreads[spread];
+    if (sp?.kind === 'pages') {
+      const page = sp.pages[sp.pages.length - 1] ?? 0;
+      setCur((c) => (c.page === page && c.chapterKey === curLoaded?.chapter.key ? c : { chapterKey: curLoaded?.chapter.key ?? c.chapterKey, page }));
+    }
+  }, [spread, spreads, paged]);
+
+  const track = useRef<HTMLDivElement>(null);
+  const pageZoom = useRef<{ s: number; x: number; y: number }>({ s: 1, x: 0, y: 0 });
+  function applyPageZoom(): void {
+    const el = track.current?.querySelector<HTMLElement>('.mg-spread.is-current .mg-zoom');
+    const z = pageZoom.current;
+    if (el) el.style.transform = z.s === 1 ? '' : `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
+    setZoomed(z.s > 1.01);
+  }
+  function resetPageZoom(): void {
+    pageZoom.current = { s: 1, x: 0, y: 0 };
+    applyPageZoom();
+  }
+
+  function turn(dir: 1 | -1): void {
+    if (paged) {
+      if (pageZoom.current.s > 1) resetPageZoom();
+      const to = spread + dir;
+      if (to < 0) return goTo(prevCh, true);
+      if (to >= spreads.length) return goTo(nextCh);
+      animateTo(dir, () => setSpread(to));
+    } else {
+      const sc = scroller.current;
+      sc?.scrollBy({ top: dir * sc.clientHeight * 0.8, behavior: noMotion() ? 'auto' : 'smooth' });
+    }
+  }
+
+  /** Slides the track one page (the page follows a swipe, then settles: 300 ms, iOS easing). */
+  function animateTo(dir: 1 | -1, done: () => void, from = 0): void {
+    const el = track.current;
+    const w = el?.clientWidth ?? 0;
+    const visualDir = rtl ? dir : -dir;
+    if (!el || noMotion() || !w) {
+      done();
+      return;
+    }
+    const a = el.animate([{ transform: `translate3d(${from}px,0,0)` }, { transform: `translate3d(${visualDir * w}px,0,0)` }], { duration: 300, easing: 'cubic-bezier(0.32,0.72,0,1)' });
+    a.onfinish = () => {
+      el.style.transform = '';
+      done();
+    };
+  }
+
+  // ---------- gestures (both modes) ----------
+  const gesture = useRef<{ kind: 'none' | 'pinch' | 'swipe' | 'pan'; d0: number; z0: number; m0: { x: number; y: number }; x0: number; y0: number; t0: number; s0: { x: number; y: number }; sx: number; sy: number; scale: number }>({
+    kind: 'none',
+    d0: 0,
+    z0: 1,
+    m0: { x: 0, y: 0 },
+    x0: 0,
+    y0: 0,
+    t0: 0,
+    s0: { x: 0, y: 0 },
+    sx: 0,
+    sy: 0,
+    scale: 1,
+  });
+  const lastTap = useRef(0);
+  const tapTimer = useRef(0);
+
+  function onTouchStart(e: TouchEvent): void {
+    const g = gesture.current;
+    if (e.touches.length === 2) {
+      g.kind = 'pinch';
+      g.d0 = dist(e.touches);
+      g.m0 = mid(e.touches);
+      g.z0 = paged ? pageZoom.current.s : zoom.current;
+      g.s0 = { x: pageZoom.current.x, y: pageZoom.current.y };
+      g.sx = scroller.current?.scrollLeft ?? 0;
+      g.sy = scroller.current?.scrollTop ?? 0;
+      g.scale = g.z0;
+      return;
+    }
+    const t = e.touches[0] as Touch;
+    g.x0 = t.clientX;
+    g.y0 = t.clientY;
+    g.t0 = performance.now();
+    g.s0 = { x: pageZoom.current.x, y: pageZoom.current.y };
+    g.kind = paged ? (pageZoom.current.s > 1 ? 'pan' : 'swipe') : 'none';
+  }
+
+  function onTouchMove(e: TouchEvent): void {
+    const g = gesture.current;
+    if (g.kind === 'pinch' && e.touches.length === 2) {
+      e.preventDefault();
+      const s = clamp((g.z0 * dist(e.touches)) / g.d0, 1, MAX_ZOOM);
+      g.scale = s;
+      if (paged) {
+        const m = mid(e.touches);
+        pageZoom.current = { s, x: g.s0.x + (m.x - g.m0.x), y: g.s0.y + (m.y - g.m0.y) };
+        applyPageZoom();
+      } else if (strip.current) {
+        // Visual only while pinching; committed as a wider strip on release.
+        const rel = s / g.z0;
+        const box = scroller.current?.getBoundingClientRect();
+        const ox = g.sx + g.m0.x - (box?.left ?? 0);
+        const oy = g.sy + g.m0.y - (box?.top ?? 0);
+        strip.current.style.transformOrigin = `${ox}px ${oy}px`;
+        strip.current.style.transform = `scale(${rel})`;
+      }
+      return;
+    }
+    const t = e.touches[0];
+    if (!t) return;
+    const dx = t.clientX - g.x0;
+    const dy = t.clientY - g.y0;
+    if (g.kind === 'pan') {
+      e.preventDefault();
+      const z = pageZoom.current;
+      const el = track.current;
+      const maxX = ((el?.clientWidth ?? 0) * (z.s - 1)) / 2;
+      const maxY = ((el?.clientHeight ?? 0) * (z.s - 1)) / 2;
+      pageZoom.current = { s: z.s, x: clamp(g.s0.x + dx, -maxX, maxX), y: clamp(g.s0.y + dy, -maxY, maxY) };
+      applyPageZoom();
+    } else if (g.kind === 'swipe' && Math.abs(dx) > Math.abs(dy) && track.current) {
+      e.preventDefault();
+      track.current.style.transform = `translate3d(${dx}px,0,0)`;
+    }
+  }
+
+  function onTouchEnd(e: TouchEvent): void {
+    const g = gesture.current;
+    if (g.kind === 'pinch') {
+      if (e.touches.length > 0) return;
+      g.kind = 'none';
+      if (paged) {
+        if (pageZoom.current.s <= 1.02) resetPageZoom();
+        return;
+      }
+      commitStripZoom(g.scale, g.m0);
+      return;
+    }
+    if (g.kind === 'swipe' && track.current) {
+      const t = e.changedTouches[0];
+      const dx = t ? t.clientX - g.x0 : 0;
+      const w = track.current.clientWidth;
+      const fast = Math.abs(dx) / Math.max(1, performance.now() - g.t0) > 0.5;
+      g.kind = 'none';
+      if (Math.abs(dx) > w * 0.2 || (fast && Math.abs(dx) > 30)) {
+        const forward = rtl ? dx > 0 : dx < 0;
+        const dir: 1 | -1 = forward ? 1 : -1;
+        const to = spread + dir;
+        if (to < 0 || to >= spreads.length) {
+          track.current.style.transform = '';
+          if (to < 0) goTo(prevCh, true);
+          else goTo(nextCh);
+          return;
+        }
+        animateTo(dir, () => setSpread(to), dx);
+      } else if (Math.abs(dx) > 2) {
+        const el = track.current;
+        el.animate([{ transform: `translate3d(${dx}px,0,0)` }, { transform: 'translate3d(0,0,0)' }], { duration: 250, easing: 'cubic-bezier(0.32,0.72,0,1)' }).onfinish = () => {
+          el.style.transform = '';
+        };
+        el.style.transform = '';
+      }
+    }
+  }
+
+  function commitStripZoom(s: number, focal: { x: number; y: number }): void {
+    const sc = scroller.current;
+    const el = strip.current;
+    if (!sc || !el) return;
+    const g = gesture.current;
+    const box = sc.getBoundingClientRect();
+    const fx = focal.x - box.left;
+    const fy = focal.y - box.top;
+    const rel = s / g.z0;
+    el.style.transform = '';
+    el.style.transformOrigin = '';
+    zoom.current = s < 1.05 ? 1 : s;
+    el.style.width = `${zoom.current * 100}%`;
+    setZoomed(zoom.current > 1);
+    const r = zoom.current === 1 ? 1 / g.z0 : rel;
+    sc.scrollLeft = (g.sx + fx) * r - fx;
+    sc.scrollTop = (g.sy + fy) * r - fy;
+  }
+
+  function resetZoom(): void {
+    if (paged) resetPageZoom();
+    else {
+      const sc = scroller.current;
+      const z = zoom.current;
+      gesture.current.z0 = z;
+      gesture.current.sx = sc?.scrollLeft ?? 0;
+      gesture.current.sy = sc?.scrollTop ?? 0;
+      const box = sc?.getBoundingClientRect();
+      commitStripZoom(1, { x: (box?.left ?? 0) + (sc?.clientWidth ?? 0) / 2, y: (box?.top ?? 0) + (sc?.clientHeight ?? 0) / 2 });
+    }
+  }
+
+  function onTap(e: MouseEvent): void {
+    if ((e.target as Element).closest('button, a, input')) return;
+    const now = performance.now();
+    const isZoomed = paged ? pageZoom.current.s > 1 : zoom.current > 1;
+    // Zoomed: a double tap goes back to fit (single taps wait a moment to tell).
+    if (isZoomed) {
+      if (now - lastTap.current < 300) {
+        window.clearTimeout(tapTimer.current);
+        lastTap.current = 0;
+        resetZoom();
+        return;
+      }
+      lastTap.current = now;
+      const x = e.clientX;
+      const y = e.clientY;
+      tapTimer.current = window.setTimeout(() => act(x, y), 300);
+      return;
+    }
+    act(e.clientX, e.clientY);
+  }
+
+  function act(cx: number, cy: number): void {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const z = tapZone(cx / w, cy / h, prefs.tapZones, paged && rtl);
+    if (z === 'menu') setBars((b) => !b);
+    else {
+      if (bars) setBars(false);
+      turn(z === 'next' ? 1 : -1);
+    }
+  }
+
+  // Arrow keys (and Space) on a keyboard.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (sheet) return;
+      if (e.key === 'ArrowRight') turn(rtl && paged ? -1 : 1);
+      else if (e.key === 'ArrowLeft') turn(rtl && paged ? 1 : -1);
+      else if (e.key === ' ' || e.key === 'ArrowDown') turn(1);
+      else if (e.key === 'ArrowUp') turn(-1);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  // Mode switch: zoom back to fit.
+  useEffect(() => {
+    zoom.current = 1;
+    if (strip.current) strip.current.style.width = '';
+    pageZoom.current = { s: 1, x: 0, y: 0 };
+    setZoomed(false);
+  }, [mode]);
+
+  // Touch listeners are non-passive (pinch and swipe stop the native gesture).
+  const root = useRef<HTMLDivElement>(null);
+  const handlers = useRef({ onTouchStart, onTouchMove, onTouchEnd });
+  handlers.current = { onTouchStart, onTouchMove, onTouchEnd };
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    const s = (e: TouchEvent): void => handlers.current.onTouchStart(e);
+    const m = (e: TouchEvent): void => handlers.current.onTouchMove(e);
+    const en = (e: TouchEvent): void => handlers.current.onTouchEnd(e);
+    el.addEventListener('touchstart', s, { passive: true });
+    el.addEventListener('touchmove', m, { passive: false });
+    el.addEventListener('touchend', en, { passive: true });
+    el.addEventListener('touchcancel', en, { passive: true });
+    return () => {
+      el.removeEventListener('touchstart', s);
+      el.removeEventListener('touchmove', m);
+      el.removeEventListener('touchend', en);
+      el.removeEventListener('touchcancel', en);
+    };
+  }, []);
+
+  // ---------- render ----------
+  /** Webtoon: a page above the screen that just got its real height moves what is being read; keep it in place. */
+  function onSized(el: HTMLElement, before: number): void {
+    const sc = scroller.current;
+    if (!sc || paged) return;
+    const delta = el.offsetHeight - before;
+    if (delta && el.offsetTop + before <= sc.scrollTop) sc.scrollTop += delta;
+  }
+  const page = (l: Loaded, p: MangaPageImage, eager: boolean): VNode => <PageImg key={`${l.chapter.key}:${p.index}`} sourceId={props.sourceId} chapterKey={l.chapter.key} page={p} eager={eager} onSized={onSized} />;
+
+  let body: VNode;
+  if (error && !loaded.length) body = <div class="mg-reader-state"><ErrorState error={error} onRetry={() => { setError(null); setChapters(null); void mangaCall<MangaChapter[]>('manga.chapters', known).then(setChapters).catch((err: unknown) => setError(toUiError(err))); }} /></div>;
+  else if (!loaded.length) body = <div class="mg-reader-state"><Spinner size={28} /></div>;
+  else if (!paged)
+    body = (
+      <div class={`mg-scroll${zoomed ? ' is-zoomed' : ''}`} ref={scroller} onScroll={onScroll} data-testid="manga-webtoon">
+        <div class={`mg-strip${prefs.gap ? ' is-gap' : ''}`} ref={strip}>
+          {loaded.map((l, li) => {
+            const i = chapters?.findIndex((c) => c.key === l.chapter.key) ?? -1;
+            const before = li === 0 && i >= 0 ? chapters?.[i + 1] : undefined;
+            const after = i > 0 ? chapters?.[i - 1] : undefined;
+            const title = chapters?.[i]?.title ?? l.chapter.title;
+            return (
+              <section key={l.chapter.key} data-section={l.chapter.key}>
+                {li === 0 && before && (
+                  <button type="button" class="mg-transition tap tap-dim" onClick={() => goTo(before, true)} data-testid="manga-prev-chapter">
+                    <Icon name="chevron.up" size={16} />
+                    {before.title}
+                  </button>
+                )}
+                {l.pages.map((p) => page(l, p, p.index < prefs.preload + 1))}
+                <div class="mg-transition is-end" data-testid="manga-chapter-end">
+                  <span class="mg-end-title">Finished {title}</span>
+                  {after ? (
+                    after.locked ? (
+                      <span class="mg-end-sub">
+                        <Icon name="lock.fill" size={13} /> {after.title} is locked
+                      </span>
+                    ) : (
+                      <span class="mg-end-sub">Next: {after.title}</span>
+                    )
+                  ) : (
+                    <span class="mg-end-sub">No more chapters yet</span>
+                  )}
+                </div>
+              </section>
+            );
+          })}
+          {appending && (
+            <div class="mg-more">
+              <Spinner />
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  else {
+    const renderSpread = (i: number): VNode | null => {
+      const sp = spreads[i];
+      if (!sp || !curLoaded) return null;
+      const offset = (i - spread) * (rtl ? -100 : 100);
+      const cls = `mg-spread${i === spread ? ' is-current' : ''}`;
+      if (sp.kind === 'end')
+        return (
+          <div class={cls} key={`end`} style={{ transform: `translate3d(${offset}%,0,0)` }} data-testid="manga-end-card">
+            <div class="mg-endcard">
+              <span class="mg-end-title">Finished {chTitle}</span>
+              {nextCh ? (
+                <button type="button" class="btn btn-tinted btn-medium tap tap-dim" onClick={() => goTo(nextCh)} disabled={nextCh.locked} data-testid="manga-next-chapter">
+                  <span>{nextCh.locked ? `${nextCh.title} is locked` : `Next: ${nextCh.title}`}</span>
+                </button>
+              ) : (
+                <span class="mg-end-sub">No more chapters yet</span>
+              )}
+            </div>
+          </div>
+        );
+      return (
+        <div class={cls} key={sp.pages.join('-')} style={{ transform: `translate3d(${offset}%,0,0)` }} data-spread={i}>
+          <div class={`mg-zoom${sp.pages.length > 1 ? ' is-double' : ''}${rtl ? ' is-rtl' : ''}`}>
+            {sp.pages.map((n) => {
+              const p = curLoaded.pages[n];
+              return p ? page(curLoaded, p, true) : null;
+            })}
+          </div>
+        </div>
+      );
+    };
+    body = (
+      <div class={`mg-paged${zoomed ? ' is-zoomed' : ''}`} data-testid="manga-paged" data-mode={mode}>
+        <div class="mg-track" ref={track}>
+          {[spread - 1, spread, spread + 1].map(renderSpread)}
+        </div>
+      </div>
+    );
+  }
+
+  const shownPage = cur.page;
+  return (
+    <div class={`reader theme-black mg-reader${bars ? ' bars-visible' : ''}`} ref={root} onClick={onTap} data-testid="screen-manga-reader" data-mode={mode}>
+      {body}
+      <header class="rd-top" aria-hidden={!bars}>
+        <button type="button" class="rd-icon-btn tap tap-dim" onClick={pop} aria-label="Back" data-testid="manga-reader-back">
+          <Icon name="chevron.left" size={22} />
+        </button>
+        <div class="rd-top-titles">
+          <span class="rd-top-novel ellipsis">{details?.title ?? props.title ?? ''}</span>
+          <span class="rd-top-chapter ellipsis" data-testid="manga-reader-chapter">
+            {chTitle}
+          </span>
+        </div>
+        <button type="button" class="rd-icon-btn tap tap-dim" onClick={() => setSheet(true)} aria-label="Reader settings" data-testid="manga-reader-settings">
+          <Icon name="textformat.size" size={20} />
+        </button>
+      </header>
+      <footer class="rd-bottom" aria-hidden={!bars}>
+        <div class="rd-progress-caption tabular" data-testid="manga-reader-page">
+          {pageCount ? `Page ${Math.min(shownPage + 1, pageCount)} of ${pageCount}` : ''}
+        </div>
+        <div class={`rd-progress-row${paged && rtl ? ' is-rtl' : ''}`}>
+          <button type="button" class="rd-icon-btn tap tap-dim" disabled={!prevCh} onClick={() => goTo(prevCh)} aria-label="Previous chapter" data-testid="manga-reader-prev">
+            <Icon name="backward.end.fill" size={20} />
+          </button>
+          {pageCount > 1 ? (
+            <Slider value={shownPage} min={0} max={pageCount - 1} step={1} onInput={(v) => seekPage(Math.round(v))} label="Page" valueText={`Page ${shownPage + 1} of ${pageCount}`} class="rd-slider" />
+          ) : (
+            <span class="mg-flex" />
+          )}
+          <button type="button" class="rd-icon-btn tap tap-dim" disabled={!nextCh || nextCh.locked} onClick={() => goTo(nextCh)} aria-label="Next chapter" data-testid="manga-reader-next">
+            <Icon name="forward.end.fill" size={20} />
+          </button>
+        </div>
+        <div class="rd-tools">
+          {(['webtoon', 'rtl', 'ltr', 'double'] as ReaderMode[]).map((m) => (
+            <button type="button" key={m} class={`rd-tool tap tap-dim${m === mode ? ' is-on' : ''}`} onClick={() => setSeriesMode(id, m)} aria-pressed={m === mode} data-testid={`manga-mode-${m}`}>
+              <Icon name={m === 'webtoon' ? 'rectangle.portrait' : m === 'double' ? 'rectangle.split.2x1' : m === 'rtl' ? 'arrow.left' : 'arrow.right'} size={22} />
+              <span>{m === 'webtoon' ? 'Webtoon' : m === 'rtl' ? 'R to L' : m === 'ltr' ? 'L to R' : 'Double'}</span>
+            </button>
+          ))}
+        </div>
+      </footer>
+      {error && loaded.length > 0 && (
+        <div class="mg-toast" role="status" onClick={() => setError(null)}>
+          {error.message}
+        </div>
+      )}
+      <Sheet open={sheet} onClose={() => setSheet(false)} title="Reader" detents={['fit', 'large']} dimBackdrop testId="manga-reader-sheet">
+        <div class="grouped">
+          <Section header="Reading Mode" footer="For this series. Settings › Manhwa sets the default.">
+            <div class="sheet-pad">
+              <Segmented
+                options={[
+                  { value: 'webtoon', label: 'Webtoon' },
+                  { value: 'rtl', label: 'R to L' },
+                  { value: 'ltr', label: 'L to R' },
+                  { value: 'double', label: 'Double' },
+                ]}
+                value={mode}
+                onChange={(m) => setSeriesMode(id, m)}
+                label="Reading mode"
+              />
+            </div>
+          </Section>
+          <Section>
+            {!paged && <SwitchRow title="Gap Between Pages" checked={prefs.gap} onChange={(v) => setMangaPrefs({ gap: v })} testId="manga-gap" />}
+            <SelectRow
+              title="Tap Zones"
+              value={prefs.tapZones}
+              options={[
+                { value: 'edges', label: 'Left & Right' },
+                { value: 'lr', label: 'L-Shaped' },
+                { value: 'off', label: 'Off (bars only)' },
+              ]}
+              onChange={(v) => setMangaPrefs({ tapZones: v })}
+              testId="manga-tapzones"
+            />
+            <SelectRow
+              title="Preload"
+              value={String(prefs.preload) as '1' | '2' | '3' | '5' | '8'}
+              options={(['1', '2', '3', '5', '8'] as const).map((n) => ({ value: n, label: `${n} ${n === '1' ? 'page' : 'pages'}` }))}
+              onChange={(v) => setMangaPrefs({ preload: Number(v) })}
+              testId="manga-preload"
+            />
+            <SwitchRow title="Keep Screen On" checked={prefs.keepAwake} onChange={(v) => setMangaPrefs({ keepAwake: v })} testId="manga-keepawake" />
+          </Section>
+          {brightness !== null && (
+            <Section header="Brightness">
+              <div class="sheet-pad mg-bright">
+                <Icon name="sun.min" size={16} />
+                <Slider value={brightness} min={0} max={1} step={0.01} onInput={onBrightness} label="Brightness" valueText={`${Math.round(brightness * 100)} percent`} />
+                <Icon name="sun.max.fill" size={18} />
+              </div>
+            </Section>
+          )}
+          {zoomed && (
+            <Section>
+              <div class="sheet-pad">
+                <button type="button" class="btn btn-tinted btn-medium tap tap-dim mg-full" onClick={() => { resetZoom(); setSheet(false); }}>
+                  <span>Fit to Screen</span>
+                </button>
+              </div>
+            </Section>
+          )}
+        </div>
+      </Sheet>
+    </div>
+  );
+}

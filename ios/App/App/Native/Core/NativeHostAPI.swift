@@ -161,6 +161,13 @@ final class NativeHostAPI {
             host.setHandler(handler)
         }
         set(obj, "register", fn(register))
+
+        // More › Developer › WebAssembly Probe: the probe in a fresh JSContext (WasmProbe.swift); JSON result.
+        let wasmProbe: @convention(block) (JSVal) -> Void = { cb in
+            nonisolated(unsafe) let callback = cb
+            WasmProbe.run { json in api.reply(callback, error: nil, result: json) }
+        }
+        set(obj, "wasmProbe", fn(wasmProbe))
         return obj
     }
 

@@ -1,0 +1,207 @@
+/** Small pieces the Anime screens share: async loading, tiles, the cover grid, the progress bar, the demo note. */
+import type { ComponentChildren, VNode } from 'preact';
+import { useCallback, useEffect, useRef, useState, type Inputs } from 'preact/hooks';
+import { toUiError, type UiError } from '@v1/ui/bridge/client.ts';
+import { Icon } from '@v1/ui/components/icon.tsx';
+import { attachLongPress } from '@v1/ui/lib/gestures.ts';
+import type { AnimeEntry, AnimeFormat, AnimeStatus, AnimeTitle } from '../../core/anime/contract.ts';
+import { displayTitle } from '../../core/anime/playback.ts';
+import { animeReselect, type AnimeTab } from '../shell/sections.ts';
+import { animeDemo, animeLibraryKeys } from './data.ts';
+
+export interface Async<T> {
+  status: 'loading' | 'ready' | 'error';
+  data: T | null;
+  error: UiError | null;
+  reload: () => Promise<void>;
+}
+
+/** Runs `load` (again when `deps` change); keeps the last data while reloading. Stale answers are dropped. */
+export function useAsync<T>(load: () => Promise<T>, deps: Inputs): Async<T> {
+  const [state, setState] = useState<{ status: Async<T>['status']; data: T | null; error: UiError | null }>({ status: 'loading', data: null, error: null });
+  const seq = useRef(0);
+  const reload = useCallback(async () => {
+    const n = ++seq.current;
+    setState((s) => ({ ...s, status: 'loading' }));
+    try {
+      const data = await load();
+      if (n === seq.current) setState({ status: 'ready', data, error: null });
+    } catch (err) {
+      if (n === seq.current) setState((s) => ({ status: 'error', data: s.data, error: animeUiError(err) }));
+    }
+  }, deps);
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+  return { ...state, reload };
+}
+
+/** A title the site took down reads as removed (no retry, nothing routed around it). */
+export function animeUiError(err: unknown): UiError {
+  const e = toUiError(err);
+  const reason = (err as { reason?: unknown } | null)?.reason;
+  if (reason === 'removed') return { ...e, message: 'The site removed this title.', retryable: false };
+  return e;
+}
+
+/** Scrolls `scroller` to the top when the Anime tab `tab` is tapped again. */
+export function useAnimeReselect(tab: AnimeTab, scroller: { current: HTMLElement | null }): void {
+  useEffect(() => {
+    let first = true;
+    return animeReselect.subscribe((r) => {
+      if (first) {
+        first = false;
+        return;
+      }
+      if (r.tab === tab) scroller.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  }, [tab]);
+}
+
+/** "Demo" note while the demo answers (made-up shows, no site contacted). */
+export function DemoNote(): VNode | null {
+  if (!animeDemo.value) return null;
+  return (
+    <p class="an-demo" data-testid="anime-demo-note">
+      <Icon name="info.circle" size={14} />
+      Demo sources: made-up shows, no site is contacted.
+    </p>
+  );
+}
+
+export const nameOf = (t: AnimeTitle | undefined, fallback = ''): string => displayTitle(t) || fallback;
+
+export const FORMAT_LABEL: Record<AnimeFormat, string> = { TV: 'TV', TV_SHORT: 'TV Short', MOVIE: 'Movie', OVA: 'OVA', ONA: 'ONA', SPECIAL: 'Special', MUSIC: 'Music' };
+export const STATUS_LABEL: Record<AnimeStatus, string> = { RELEASING: 'Airing', FINISHED: 'Finished', NOT_YET_RELEASED: 'Not Yet Aired', HIATUS: 'On Hiatus', CANCELLED: 'Cancelled' };
+
+/** The thin watched-progress bar (0..1) on covers, stills and rows. */
+export function ProgressBar({ value, class: cls }: { value: number | undefined; class?: string }): VNode | null {
+  if (value === undefined || !(value > 0)) return null;
+  return (
+    <span class={`an-progress ${cls ?? ''}`} aria-hidden="true">
+      <span style={{ width: `${Math.min(100, Math.max(3, value * 100))}%` }} />
+    </span>
+  );
+}
+
+/** A cover picture with a placeholder (fixed 2:3 box, fades in, no layout shift). */
+export function Poster(props: { src?: string | undefined; alt?: string; eager?: boolean; class?: string; children?: ComponentChildren }): VNode {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span class={`an-poster ${props.class ?? ''}`}>
+      <span class="an-poster-ph" aria-hidden="true">
+        <Icon name="tv" size={24} />
+      </span>
+      {props.src && !failed && (
+        <img
+          src={props.src}
+          alt={props.alt ?? ''}
+          loading={props.eager ? 'eager' : 'lazy'}
+          decoding="async"
+          draggable={false}
+          onLoad={(e) => e.currentTarget.classList.add('is-loaded')}
+          ref={(img) => {
+            if (img?.complete && img.naturalWidth > 0) img.classList.add('is-loaded', 'no-fade');
+          }}
+          onError={() => setFailed(true)}
+        />
+      )}
+      {props.children}
+    </span>
+  );
+}
+
+export interface TileItem {
+  id: string;
+  entry: Pick<AnimeEntry, 'key' | 'title' | 'cover' | 'format' | 'year' | 'episodes' | 'counts' | 'status'>;
+  sub?: string;
+  badge?: string;
+  progress?: number;
+}
+
+/** A cover tile: poster (badge top-left, "in library" mark, progress bar), title, one line below. */
+export function AnimeTile(props: { item: TileItem; onOpen: () => void; libraryKey?: string; testId?: string }): VNode {
+  const { item } = props;
+  const name = nameOf(item.entry.title, item.entry.key);
+  const inLib = props.libraryKey ? animeLibraryKeys.value.has(props.libraryKey) : false;
+  return (
+    <button type="button" class="an-tile tap tap-dim" onClick={props.onOpen} data-testid={props.testId ?? 'anime-tile'} data-id={item.id} aria-label={name}>
+      <Poster src={item.entry.cover} alt="">
+        {item.badge && <span class="an-badge tabular">{item.badge}</span>}
+        {inLib && (
+          <span class="an-inlib" aria-label="In library">
+            <Icon name="checkmark" size={11} />
+          </span>
+        )}
+        <ProgressBar value={item.progress} class="is-cover" />
+      </Poster>
+      <span class="an-tile-title">{name}</span>
+      {item.sub && <span class="an-tile-sub ellipsis">{item.sub}</span>}
+    </button>
+  );
+}
+
+/** "TV · 2026 · 12 eps" under a tile. */
+export function entryLine(e: Pick<AnimeEntry, 'format' | 'year' | 'episodes' | 'counts'>): string {
+  const eps = e.counts?.sub ?? e.episodes;
+  return [e.format ? FORMAT_LABEL[e.format] : '', e.year ? String(e.year) : '', eps ? `${eps} ep${eps === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+}
+
+/** The 3-column cover grid; long-press opens `onLongPress` for that tile. */
+export function AnimeGrid(props: { items: readonly TileItem[]; onOpen: (item: TileItem) => void; onLongPress?: (item: TileItem) => void; libraryKey?: (item: TileItem) => string; testId?: string; footer?: ComponentChildren }): VNode {
+  const root = useRef<HTMLDivElement>(null);
+  const itemsRef = useRef(props.items);
+  itemsRef.current = props.items;
+  const longRef = useRef(props.onLongPress);
+  longRef.current = props.onLongPress;
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    return attachLongPress(el, '[data-id]', (t) => {
+      const it = itemsRef.current.find((x) => x.id === t.dataset['id']);
+      if (it) longRef.current?.(it);
+    });
+  }, []);
+  return (
+    <div class="an-grid" ref={root} data-testid={props.testId}>
+      {props.items.map((it) => (
+        <AnimeTile key={it.id} item={it} onOpen={() => props.onOpen(it)} {...(props.libraryKey ? { libraryKey: props.libraryKey(it) } : {})} />
+      ))}
+      {props.footer}
+    </div>
+  );
+}
+
+/** Calls `onMore` when the sentinel nears the screen (endless lists; the engine paces the site's requests). */
+export function MoreSentinel(props: { onMore: () => void; active: boolean; children?: ComponentChildren }): VNode {
+  const el = useRef<HTMLDivElement>(null);
+  const cb = useRef(props.onMore);
+  cb.current = props.onMore;
+  useEffect(() => {
+    const node = el.current;
+    if (!node || !props.active) return;
+    const io = new IntersectionObserver((list) => list.some((e) => e.isIntersecting) && cb.current(), { rootMargin: '600px 0px' });
+    io.observe(node);
+    return () => io.disconnect();
+  }, [props.active]);
+  return (
+    <div class="an-more" ref={el} data-testid="anime-more-sentinel">
+      {props.children}
+    </div>
+  );
+}
+
+/** Seconds → "24m" / "1h 50m". */
+export function minutes(sec: number | undefined): string {
+  if (!sec || sec <= 0) return '';
+  const m = Math.round(sec / 60);
+  return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+}
+
+/** Epoch seconds → "in 3 days" / "2h ago". */
+export function relSeconds(at: number, now = Date.now()): string {
+  const d = at * 1000 - now;
+  const abs = Math.abs(d);
+  const unit = abs < 3600_000 ? [Math.max(1, Math.round(abs / 60_000)), 'min'] : abs < 86400_000 ? [Math.round(abs / 3600_000), 'h'] : [Math.round(abs / 86400_000), abs < 2 * 86400_000 ? 'day' : 'days'];
+  return d > 0 ? `in ${unit[0]} ${unit[1]}` : `${unit[0]} ${unit[1]} ago`;
+}

@@ -1,0 +1,820 @@
+/**
+ * The Anime section's engine (personal flavor; runs inside the lazy anime-host bundle, src/core/lazy/anime-host.ts):
+ * installed sources, browse/series/episode/stream calls paced per host, subtitles and seek thumbnails converted for
+ * the player, AniSkip as the backup for skip times, and the library, watch progress, history, per-series prefs and
+ * settings.
+ *
+ * Files:
+ *   local  anime/sources/index.json + <id>.js   installed sources (device only, like gallery and manga sources)
+ *   local  anime/storage/<id>/<key>              an adapter's own small values (ctx.storage)
+ *   synced anime/library.json, progress.json, history.json, prefs.json, settings.json
+ * Sources packed into the personal app file (public/anime-sources/index.json listing *.js files, by Kasta's PC packer,
+ * never in this repo) install themselves once per app file, like the gallery and manga sources.
+ */
+import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
+import type { MediaHostDeps } from '../media/host.ts';
+import { RateGroup, type RateTimer } from '../media/rate.ts';
+import { isAnimeSourceError } from './errors.ts';
+import { cleanSkips, displayTitle, isWatched } from './playback.ts';
+import { parseSubtitle, parseThumbnails, toWebVtt, type SubtitleFormat } from './subtitles.ts';
+import {
+  ANIME_LISTS,
+  type AnimeAiring,
+  type AnimeCue,
+  type AnimeDetailsResult,
+  type AnimeEntry,
+  type AnimeEpisodeProgress,
+  type AnimeEpisodeWithState,
+  type AnimeFilters,
+  type AnimeHistoryEntry,
+  type AnimeLibrary,
+  type AnimeLibraryEntry,
+  type AnimeList,
+  type AnimePage,
+  type AnimeRef,
+  type AnimeSeriesPrefs,
+  type AnimeSeriesProgress,
+  type AnimeSettings,
+  type AnimeShelf,
+  type AnimeSkip,
+  type AnimeSource,
+  type AnimeSourceInfo,
+  type AnimeSources,
+  type AnimeThumb,
+  type AnimeUpdateEntry,
+} from './contract.ts';
+
+export interface AnimeServiceDeps {
+  local: FileStore;
+  synced: FileStore;
+  /** Evaluates an adapter file into a source (js/host.ts createJsAnimeSource with the bundle's HTML parser). */
+  build(code: string, deps: Omit<MediaHostDeps, 'loadHtml' | 'wrapHtml' | 'aesCbcDecrypt'>, label: string): AnimeSource;
+  /** Text HTTP (the core's, with its bot-check handling). */
+  get: MediaHostDeps['get'];
+  pickFile(types: string[]): Promise<string | null>;
+  readAbsolute(abs: string): string | null;
+  confirm(title: string, message: string, action: string): Promise<boolean>;
+  log(level: LogLevel, message: string): void;
+  now(): number;
+  sha256Hex?(text: string): string;
+  cookie?(url: string, name: string): string;
+  readBundled?(rel: string): string | null;
+  /** Load a page in the hidden web view so the site's own script sets its session (no challenge solving). */
+  warmBrowser?(url: string): Promise<void>;
+  sleep?(ms: number): Promise<void>;
+  timer?: RateTimer;
+}
+
+interface SourceRow extends AnimeSourceInfo {
+  file: string;
+}
+
+const INDEX = 'anime/sources/index.json';
+const BUNDLED = 'anime/bundled.json';
+const LIBRARY = 'anime/library.json';
+const PROGRESS = 'anime/progress.json';
+const HISTORY = 'anime/history.json';
+const PREFS = 'anime/prefs.json';
+const SETTINGS = 'anime/settings.json';
+const MAX_HISTORY = 300;
+const MAX_SOURCE_CHARS = 4 * 1024 * 1024;
+const UPDATES_TTL = 10 * 60_000;
+const ANISKIP = 'https://api.aniskip.com/v2/skip-times';
+
+export const animeRef = (sourceId: string, key: string): AnimeRef => `${sourceId}\u0001${key}`;
+
+export const DEFAULT_SETTINGS: AnimeSettings = {
+  schemaVersion: 1,
+  audio: 'sub',
+  subtitles: true,
+  subLang: 'en',
+  style: { size: 'medium', color: '#ffffff', background: 'shadow', outline: true, font: 'system' },
+  autoSkipIntro: false,
+  autoSkipOutro: false,
+  autoNext: true,
+  countdown: 5,
+  qualityWifi: 'auto',
+  qualityCellular: '720',
+  adult: false,
+};
+
+export class AnimeError extends Error {
+  readonly code: string;
+  constructor(message: string, code = 'INVALID_ARGS') {
+    super(message);
+    this.code = code;
+  }
+}
+
+/** Serialized, coalesced JSON writes: the newest state wins, never two writes of one file at once. */
+class JsonFile<T extends { schemaVersion: 1 }> {
+  private value: T | null = null;
+  private loading: Promise<T> | null = null;
+  private writing: Promise<void> | null = null;
+  private dirty = false;
+  private readonly store: FileStore;
+  private readonly path: string;
+  private readonly empty: () => T;
+
+  constructor(store: FileStore, path: string, empty: () => T) {
+    this.store = store;
+    this.path = path;
+    this.empty = empty;
+  }
+
+  get(): Promise<T> {
+    if (this.value) return Promise.resolve(this.value);
+    this.loading ??= (async () => {
+      let v: T = this.empty();
+      const text = await this.store.readText(this.path).catch(() => null);
+      if (text) {
+        try {
+          const parsed = JSON.parse(text) as T;
+          if (parsed && typeof parsed === 'object' && parsed.schemaVersion === 1) v = parsed;
+        } catch {
+          await this.store.writeText(`${this.path}.damaged`, text).catch(() => undefined);
+        }
+      }
+      this.value = v;
+      return v;
+    })();
+    return this.loading;
+  }
+
+  async save(): Promise<void> {
+    this.dirty = true;
+    if (this.writing) return this.writing;
+    this.writing = (async () => {
+      while (this.dirty) {
+        this.dirty = false;
+        const dir = this.path.slice(0, this.path.lastIndexOf('/'));
+        if (dir) this.store.mkdirp(dir);
+        await this.store.writeText(this.path, JSON.stringify(this.value));
+      }
+    })().finally(() => {
+      this.writing = null;
+    });
+    return this.writing;
+  }
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+function needString(v: unknown, name: string): string {
+  if (typeof v !== 'string' || !v) throw new AnimeError(`${name} is required`);
+  return v;
+}
+
+function needEpisode(v: unknown): number {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) throw new AnimeError('episode is required');
+  return v;
+}
+
+const finite = (v: unknown, fallback = 0): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback);
+
+/** Small in-memory LRU (subtitles, thumbnails, AniSkip answers). */
+class Lru<V> {
+  private readonly map = new Map<string, V>();
+  private readonly max: number;
+  constructor(max: number) {
+    this.max = max;
+  }
+  get(k: string): V | undefined {
+    const v = this.map.get(k);
+    if (v !== undefined) {
+      this.map.delete(k);
+      this.map.set(k, v);
+    }
+    return v;
+  }
+  set(k: string, v: V): void {
+    this.map.delete(k);
+    this.map.set(k, v);
+    while (this.map.size > this.max) this.map.delete(this.map.keys().next().value as string);
+  }
+  delete(k: string): void {
+    this.map.delete(k);
+  }
+}
+
+export class AnimeService {
+  private readonly d: AnimeServiceDeps;
+  private readonly sourcesById = new Map<string, Promise<AnimeSource>>();
+  private readonly rates = new Map<string, RateGroup>();
+  private bundledSync: Promise<number> | null = null;
+  private readonly library: JsonFile<{ schemaVersion: 1; entries: Record<AnimeRef, AnimeLibraryEntry> }>;
+  private readonly progress: JsonFile<{ schemaVersion: 1; series: Record<AnimeRef, AnimeSeriesProgress> }>;
+  private readonly history: JsonFile<{ schemaVersion: 1; entries: AnimeHistoryEntry[] }>;
+  private readonly prefs: JsonFile<{ schemaVersion: 1; series: Record<AnimeRef, AnimeSeriesPrefs> }>;
+  private readonly settingsFile: JsonFile<AnimeSettings>;
+  private readonly subtitles = new Lru<Promise<{ cues: AnimeCue[]; vtt: string; from: SubtitleFormat }>>(24);
+  private readonly thumbs = new Lru<Promise<AnimeThumb[]>>(12);
+  private readonly aniskip = new Lru<Promise<AnimeSkip[]>>(60);
+  private readonly recentCache = new Map<string, { at: number; list: Promise<AnimeAiring[]> }>();
+
+  constructor(d: AnimeServiceDeps) {
+    this.d = d;
+    this.library = new JsonFile(d.synced, LIBRARY, () => ({ schemaVersion: 1, entries: {} }));
+    this.progress = new JsonFile(d.synced, PROGRESS, () => ({ schemaVersion: 1, series: {} }));
+    this.history = new JsonFile(d.synced, HISTORY, () => ({ schemaVersion: 1, entries: [] }));
+    this.prefs = new JsonFile(d.synced, PREFS, () => ({ schemaVersion: 1, series: {} }));
+    this.settingsFile = new JsonFile(d.synced, SETTINGS, () => ({ ...DEFAULT_SETTINGS, style: { ...DEFAULT_SETTINGS.style } }));
+  }
+
+  private rate(id: string): RateGroup {
+    let g = this.rates.get(id);
+    if (!g) {
+      g = new RateGroup(() => this.d.now(), this.d.timer);
+      this.rates.set(id, g);
+    }
+    return g;
+  }
+
+  // ---- sources ----
+
+  private async index(): Promise<SourceRow[]> {
+    const text = await this.d.local.readText(INDEX).catch(() => null);
+    if (!text) return [];
+    try {
+      const list = JSON.parse(text) as unknown;
+      return Array.isArray(list) ? (list.filter((r) => isObj(r) && typeof r.id === 'string' && typeof r.file === 'string') as SourceRow[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async sources(): Promise<AnimeSourceInfo[]> {
+    await this.syncBundled();
+    return (await this.index()).map(({ file: _file, ...info }) => info);
+  }
+
+  private build(code: string, label: string): AnimeSource {
+    let group: RateGroup | null = null;
+    let ns = '_new';
+    const src = this.d.build(
+      code,
+      {
+        get: (url, headers, body) => (group ? group.fetch(url, () => this.d.get(url, headers, body)) : this.d.get(url, headers, body)),
+        log: (level, message) => this.d.log(level, message),
+        ...(this.d.sha256Hex ? { sha256Hex: (t: string) => this.d.sha256Hex?.(t) ?? '' } : {}),
+        ...(this.d.cookie ? { cookie: (u: string, n: string) => this.d.cookie?.(u, n) ?? '' } : {}),
+        ...(this.d.sleep ? { sleep: (ms: number) => this.d.sleep?.(ms) ?? Promise.resolve() } : {}),
+        storage: {
+          get: (k) => this.d.local.readText(`anime/storage/${ns}/${k}`).catch(() => null),
+          set: async (k, v) => {
+            const path = `anime/storage/${ns}/${k}`;
+            if (v === null) {
+              if (this.d.local.exists(path)) this.d.local.remove(path);
+            } else {
+              this.d.local.mkdirp(`anime/storage/${ns}`);
+              await this.d.local.writeText(path, v);
+            }
+          },
+        },
+      },
+      label,
+    );
+    ns = src.info.id;
+    group = this.rate(src.info.id);
+    group.setHint(src.rate);
+    return src;
+  }
+
+  async source(id: string): Promise<AnimeSource> {
+    let p = this.sourcesById.get(id);
+    if (!p) {
+      p = (async () => {
+        await this.syncBundled();
+        const row = (await this.index()).find((r) => r.id === id);
+        if (!row) throw new AnimeError('This anime source is not installed', 'NOT_FOUND');
+        if (row.kind !== 'js') throw new AnimeError('This kind of anime source is not built yet', 'NOT_FOUND');
+        const code = await this.d.local.readText(row.file);
+        if (code === null) throw new AnimeError(`${row.name}: its file is missing, add it again`, 'NOT_FOUND');
+        return this.build(code, row.name);
+      })();
+      p.catch(() => this.sourcesById.delete(id));
+      this.sourcesById.set(id, p);
+    }
+    return p;
+  }
+
+  /** anime.add: adapter code, or a file picked in Files. */
+  async add(args: { code?: string } | undefined, opts?: { silent?: boolean }): Promise<AnimeSourceInfo | null> {
+    let code: string;
+    if (typeof args?.code === 'string') code = args.code;
+    else {
+      const abs = await this.d.pickFile(['public.javascript', 'public.plain-text', 'public.data']);
+      if (!abs) return null;
+      const text = this.d.readAbsolute(abs);
+      if (text === null) throw new AnimeError('That file could not be read');
+      code = text;
+    }
+    if (code.length > MAX_SOURCE_CHARS) throw new AnimeError('That file is too big to be an anime source');
+    const src = this.build(code, 'new anime source');
+    const list = await this.index();
+    const existing = list.find((e) => e.id === src.info.id);
+    if (existing && !opts?.silent && !(await this.d.confirm(`Replace ${existing.name}?`, `Version ${existing.version} is installed. The new one is version ${src.info.version}.`, 'Replace'))) return null;
+    const file = `anime/sources/${src.info.id}.js`;
+    this.d.local.mkdirp('anime/sources');
+    await this.d.local.writeText(file, code);
+    const info: AnimeSourceInfo = { ...src.info, addedAt: existing?.addedAt ?? this.d.now() };
+    await this.d.local.writeText(INDEX, JSON.stringify([...list.filter((e) => e.id !== info.id), { ...info, file }], null, 1));
+    this.sourcesById.set(info.id, Promise.resolve(src));
+    this.d.log('info', `Anime source added: ${info.id} ${info.version}`);
+    return info;
+  }
+
+  async remove(sourceId: string): Promise<{ removed: boolean }> {
+    const list = await this.index();
+    const row = list.find((r) => r.id === sourceId);
+    if (!row) return { removed: false };
+    if (this.d.local.exists(row.file)) this.d.local.remove(row.file);
+    await this.d.local.writeText(INDEX, JSON.stringify(list.filter((r) => r.id !== sourceId), null, 1));
+    this.sourcesById.delete(sourceId);
+    return { removed: true };
+  }
+
+  /** Sources in the app file (public/anime-sources/), installed once per app file. */
+  syncBundled(): Promise<number> {
+    this.bundledSync ??= (async () => {
+      if (!this.d.readBundled) return 0;
+      const read = (rel: string): string | null => this.d.readBundled?.(rel) ?? null;
+      const indexText = read('index.json');
+      if (!indexText) return 0;
+      let names: unknown;
+      try {
+        names = JSON.parse(indexText);
+      } catch {
+        return 0;
+      }
+      const files = (Array.isArray(names) ? names : []).filter((n): n is string => typeof n === 'string' && /^[A-Za-z0-9._-]{1,80}\.js$/.test(n)).slice(0, 50);
+      const items = files.map((f) => [f, read(f)] as const).filter((x): x is readonly [string, string] => typeof x[1] === 'string');
+      const fingerprint = this.d.sha256Hex ? this.d.sha256Hex(items.map(([f, c]) => `${f}\n${c}`).join('\n\u0000')) : `${items.length}:${items.reduce((n, [, c]) => n + c.length, 0)}`;
+      const stored = await this.d.local.readText(BUNDLED).catch(() => null);
+      try {
+        if (stored && (JSON.parse(stored) as { fingerprint?: string }).fingerprint === fingerprint) return 0;
+      } catch {
+        // a damaged marker: install again
+      }
+      let installed = 0;
+      for (const [f, content] of items) {
+        try {
+          if (await this.add({ code: content }, { silent: true })) installed++;
+        } catch (err) {
+          this.d.log('warn', `anime: bundled source ${f} not installed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      this.d.local.mkdirp('anime');
+      await this.d.local.writeText(BUNDLED, JSON.stringify({ fingerprint, at: this.d.now(), files }));
+      this.d.log('info', `anime: ${installed} bundled source(s) installed or updated`);
+      return installed;
+    })().catch((err: unknown) => {
+      this.d.log('warn', `anime: bundled sources failed: ${String(err)}`);
+      return 0;
+    });
+    return this.bundledSync;
+  }
+
+  /**
+   * Run a source call; when the site wants its own page first (NEEDS_BROWSER), load that page once in the hidden web
+   * view (a real browser, no challenge solving) and retry. Still blocked: the error goes to the UI as a bot check.
+   */
+  private async browse<T>(sourceId: string, call: () => Promise<T>): Promise<T> {
+    try {
+      return await call();
+    } catch (err) {
+      if (!isAnimeSourceError(err) || err.kind !== 'NEEDS_BROWSER') throw err;
+      const url = err.url ?? (await this.index()).find((r) => r.id === sourceId)?.site;
+      if (url && this.d.warmBrowser) {
+        try {
+          await this.d.warmBrowser(url);
+          return await call();
+        } catch (again) {
+          if (!isAnimeSourceError(again) || again.kind !== 'NEEDS_BROWSER') throw again;
+        }
+      }
+      throw err;
+    }
+  }
+
+  // ---- browse ----
+
+  async home(sourceId: string): Promise<AnimeShelf[]> {
+    const src = await this.source(sourceId);
+    const adult = (await this.settings()).adult;
+    const shelves = await this.browse(sourceId, () => src.home());
+    return shelves.map((s) => ({ ...s, items: adult ? s.items : s.items.filter((e) => !e.adult) })).filter((s) => s.items.length > 0);
+  }
+
+  /** Browse (no query) or search, by cursor. Adult titles only with the adult setting on. */
+  async list(args: { sourceId: string; query?: string; next?: string; filters?: AnimeFilters }): Promise<AnimePage<AnimeEntry>> {
+    const sourceId = needString(args?.sourceId, 'sourceId');
+    const src = await this.source(sourceId);
+    const next = typeof args.next === 'string' ? args.next : '';
+    const filters: AnimeFilters = isObj(args.filters) ? { ...args.filters } : {};
+    const adult = (await this.settings()).adult;
+    if (!adult && src.info.filters.some((f) => f.id === 'adult')) filters['adult'] = 'false';
+    const q = typeof args.query === 'string' ? args.query.trim() : '';
+    const page = await this.browse(sourceId, () => (q ? src.search(q, next, filters) : src.catalogue(next, filters)));
+    return adult ? page : { ...page, items: page.items.filter((e) => !e.adult) };
+  }
+
+  async schedule(sourceId: string, week = 0): Promise<AnimeAiring[]> {
+    const src = await this.source(sourceId);
+    const w = typeof week === 'number' && Number.isFinite(week) ? Math.max(-4, Math.min(4, Math.round(week))) : 0;
+    return this.browse(sourceId, () => src.schedule(w));
+  }
+
+  async details(sourceId: string, key: string): Promise<AnimeDetailsResult> {
+    const src = await this.source(sourceId);
+    const d = await this.browse(sourceId, () => src.details(needString(key, 'key')));
+    const entry = (await this.library.get()).entries[animeRef(sourceId, key)];
+    if (entry) {
+      // Keep the library card fresh (cover, status, next airing) without a separate refresh.
+      Object.assign(entry, { name: displayTitle(d.title) || entry.name, title: d.title, ...(d.cover ? { cover: d.cover } : {}), ...(d.status ? { status: d.status } : {}) });
+      if (d.nextAiring) entry.nextAiring = d.nextAiring;
+      else delete entry.nextAiring;
+      void this.library.save();
+    }
+    return { ...d, inLibrary: !!entry, ...(entry ? { list: entry.list } : {}) };
+  }
+
+  async episodes(sourceId: string, key: string): Promise<AnimeEpisodeWithState[]> {
+    const src = await this.source(sourceId);
+    const list = await this.browse(sourceId, () => src.episodes(needString(key, 'key')));
+    const ref = animeRef(sourceId, key);
+    const prog = (await this.progress.get()).series[ref];
+    const out = list.map((e): AnimeEpisodeWithState => {
+      const p = prog?.episodes[String(e.number)];
+      if (!p) return { ...e, watched: false };
+      if (p.watched) return { ...e, watched: true, progress: 1 };
+      return { ...e, watched: false, position: p.position, ...(p.duration > 0 ? { progress: Math.min(1, p.position / p.duration) } : {}) };
+    });
+    const entry = (await this.library.get()).entries[ref];
+    if (entry) {
+      this.recount(entry, out, prog);
+      void this.library.save();
+    }
+    return out;
+  }
+
+  /** An episode's streams; skip times from AniSkip (by MAL id) when the site gives none. */
+  async streams(args: { sourceId: string; key: string; episode: number; mal?: number; length?: number }): Promise<AnimeSources> {
+    const sourceId = needString(args?.sourceId, 'sourceId');
+    const key = needString(args.key, 'key');
+    const ep = needEpisode(args.episode);
+    const src = await this.source(sourceId);
+    const s = await this.browse(sourceId, () => src.sources(key, ep));
+    if (!s.variants.length) throw new AnimeError('No playable stream for this episode on the site', 'NOT_FOUND');
+    const skips = cleanSkips(s.skips);
+    if (skips.length) return { ...s, skips, skipsFrom: 'site' };
+    if (typeof args.mal === 'number' && args.mal > 0) {
+      const found = await this.aniSkip(args.mal, ep, finite(args.length)).catch(() => []);
+      if (found.length) return { ...s, skips: found, skipsFrom: 'aniskip' };
+    }
+    return { ...s, skips: [] };
+  }
+
+  /** AniSkip (public API, no key; credited in About): intro/outro/recap by MAL id + episode (+ length). */
+  aniSkip(mal: number, episode: number, length: number): Promise<AnimeSkip[]> {
+    const url = `${ANISKIP}/${Math.round(mal)}/${episode}?types%5B%5D=op&types%5B%5D=ed&types%5B%5D=recap&types%5B%5D=mixed-op&types%5B%5D=mixed-ed&episodeLength=${Math.round(length)}`;
+    return this.cached(this.aniskip, url, async () => {
+      const r = await this.rate('aniskip').fetch(url, () => this.d.get(url, { Accept: 'application/json' }));
+      if (r.status === 404) return [];
+      if (r.status < 200 || r.status >= 300) throw new AnimeError(`AniSkip answered ${r.status}`, 'NETWORK');
+      const data = JSON.parse(r.text) as { found?: boolean; results?: { skipType?: string; interval?: { startTime?: number; endTime?: number } }[] };
+      if (!data.found || !Array.isArray(data.results)) return [];
+      const out: AnimeSkip[] = [];
+      for (const x of data.results) {
+        const start = x.interval?.startTime;
+        const end = x.interval?.endTime;
+        if (typeof start !== 'number' || typeof end !== 'number') continue;
+        const kind = x.skipType === 'op' || x.skipType === 'mixed-op' ? 'intro' : x.skipType === 'ed' || x.skipType === 'mixed-ed' ? 'outro' : x.skipType === 'recap' ? 'recap' : null;
+        if (kind) out.push({ kind, start, end });
+      }
+      return cleanSkips(out);
+    });
+  }
+
+  private async fetchText(sourceId: string, url: string, headers: Record<string, string>): Promise<string> {
+    if (!/^https:\/\//i.test(url)) throw new AnimeError('Only https files can be loaded');
+    const safe: Record<string, string> = {};
+    for (const [k, v] of Object.entries(isObj(headers) ? headers : {})) if (/^(referer|origin|user-agent)$/i.test(k) && typeof v === 'string' && !/[\r\n]/.test(v)) safe[k] = v;
+    const r = await this.rate(sourceId).fetch(url, () => this.d.get(url, safe));
+    if (r.status < 200 || r.status >= 300) throw new AnimeError(`The file answered ${r.status}`, 'NETWORK');
+    return r.text;
+  }
+
+  /** A subtitle file through the core (with the headers its host wants), sniffed and converted. */
+  subtitle(sourceId: string, url: string, headers: Record<string, string> = {}): Promise<{ cues: AnimeCue[]; vtt: string; from: SubtitleFormat }> {
+    needString(sourceId, 'sourceId');
+    needString(url, 'url');
+    return this.cached(this.subtitles, url, () =>
+      this.fetchText(sourceId, url, headers).then((text) => {
+        const parsed = parseSubtitle(text, /\.ass(\?|$)/i.test(url) ? 'ass' : undefined);
+        if (!parsed) throw new AnimeError('The subtitle file is in a format the app can’t read', 'PLUGIN');
+        return { cues: parsed.cues, vtt: toWebVtt(parsed.cues), from: parsed.from };
+      }),
+    );
+  }
+
+  thumbnails(sourceId: string, url: string, headers: Record<string, string> = {}): Promise<AnimeThumb[]> {
+    needString(sourceId, 'sourceId');
+    needString(url, 'url');
+    return this.cached(this.thumbs, url, () => this.fetchText(sourceId, url, headers).then((text) => parseThumbnails(text, url)));
+  }
+
+  /** One load per key while it is kept; a failed load is forgotten so the next ask tries again. */
+  private cached<V>(lru: Lru<Promise<V>>, key: string, load: () => Promise<V>): Promise<V> {
+    let p = lru.get(key);
+    if (!p) {
+      const made = load();
+      lru.set(key, made);
+      made.catch(() => {
+        if (lru.get(key) === made) lru.delete(key);
+      });
+      p = made;
+    }
+    return p;
+  }
+
+  // ---- library ----
+
+  async libraryGet(): Promise<AnimeLibrary> {
+    const lib = await this.library.get();
+    return { entries: Object.values(lib.entries).sort((a, b) => (b.lastWatchedAt ?? b.addedAt) - (a.lastWatchedAt ?? a.addedAt)) };
+  }
+
+  async libraryAdd(sourceId: string, entry: unknown, list?: unknown): Promise<AnimeLibraryEntry> {
+    needString(sourceId, 'sourceId');
+    if (!isObj(entry) || typeof entry.key !== 'string' || !entry.key) throw new AnimeError('entry.key is required');
+    const e = entry as unknown as AnimeEntry;
+    const lib = await this.library.get();
+    const ref = animeRef(sourceId, e.key);
+    const old = lib.entries[ref];
+    const row: AnimeLibraryEntry = {
+      sourceId,
+      key: e.key,
+      name: displayTitle(e.title) || old?.name || e.key,
+      title: isObj(e.title) ? e.title : (old?.title ?? {}),
+      ids: isObj(e.ids) ? e.ids : (old?.ids ?? {}),
+      list: ANIME_LISTS.includes(list as AnimeList) ? (list as AnimeList) : (old?.list ?? 'planning'),
+      addedAt: old?.addedAt ?? this.d.now(),
+      watched: old?.watched ?? 0,
+      ...(e.cover ? { cover: e.cover } : old?.cover ? { cover: old.cover } : {}),
+      ...(e.color ? { color: e.color } : {}),
+      ...(e.banner ? { banner: e.banner } : {}),
+      ...(e.format ? { format: e.format } : {}),
+      ...(e.status ? { status: e.status } : {}),
+      ...(e.year ? { year: e.year } : {}),
+      ...(e.nextAiring ? { nextAiring: e.nextAiring } : {}),
+      ...(e.episodes !== undefined ? { episodes: e.episodes } : old?.episodes !== undefined ? { episodes: old.episodes } : {}),
+      ...(old?.lastWatchedAt ? { lastWatchedAt: old.lastWatchedAt } : {}),
+    };
+    // Something already watched: Watching, not Plan to Watch.
+    const prog = (await this.progress.get()).series[ref];
+    if (!old && list === undefined && prog && Object.keys(prog.episodes).length) row.list = 'watching';
+    this.recount(row, null, prog);
+    lib.entries[ref] = row;
+    await this.library.save();
+    return row;
+  }
+
+  async setList(sourceId: string, key: string, list: unknown): Promise<AnimeLibraryEntry> {
+    if (!ANIME_LISTS.includes(list as AnimeList)) throw new AnimeError('list must be one of watching, planning, completed, paused, dropped');
+    const lib = await this.library.get();
+    const e = lib.entries[animeRef(needString(sourceId, 'sourceId'), needString(key, 'key'))];
+    if (!e) throw new AnimeError('That series is not in the library', 'NOT_FOUND');
+    e.list = list as AnimeList;
+    await this.library.save();
+    return e;
+  }
+
+  async libraryRemove(sourceId: string, key: string): Promise<{ removed: boolean }> {
+    const lib = await this.library.get();
+    const ref = animeRef(needString(sourceId, 'sourceId'), needString(key, 'key'));
+    if (!lib.entries[ref]) return { removed: false };
+    delete lib.entries[ref];
+    await this.library.save();
+    return { removed: true };
+  }
+
+  /** Watched count, next episode and how far into it, from the progress (and the episode list when known). */
+  private recount(entry: AnimeLibraryEntry, episodes: AnimeEpisodeWithState[] | null, prog: AnimeSeriesProgress | undefined): void {
+    const eps = prog?.episodes ?? {};
+    entry.watched = Object.values(eps).filter((p) => p.watched).length;
+    if (episodes) entry.episodes = episodes.length;
+    const last = prog?.last;
+    const lastP = last !== undefined ? eps[String(last)] : undefined;
+    let next: number | undefined;
+    if (last !== undefined && lastP && !lastP.watched) next = last;
+    else if (episodes?.length) next = episodes.find((e) => !eps[String(e.number)]?.watched)?.number;
+    else if (last !== undefined && lastP?.watched) {
+      // The episode after the last one played, past any marked watched since.
+      next = last + 1;
+      for (let guard = 0; eps[String(next)]?.watched && guard < 5000; guard++) next++;
+    }
+    if (next !== undefined && !episodes && entry.episodes && next > entry.episodes) next = undefined;
+    if (next === undefined) {
+      delete entry.nextEpisode;
+      delete entry.nextProgress;
+    } else {
+      entry.nextEpisode = next;
+      const p = eps[String(next)];
+      if (p && !p.watched && p.duration > 0) entry.nextProgress = Math.min(1, p.position / p.duration);
+      else delete entry.nextProgress;
+    }
+    // Every episode of a finished show watched: Completed.
+    if (entry.status === 'FINISHED' && entry.episodes && entry.watched >= entry.episodes && entry.list === 'watching') entry.list = 'completed';
+  }
+
+  // ---- progress & history ----
+
+  async progressGet(sourceId: string, key: string): Promise<AnimeSeriesProgress> {
+    return (await this.progress.get()).series[animeRef(needString(sourceId, 'sourceId'), needString(key, 'key'))] ?? { episodes: {} };
+  }
+
+  async progressSet(args: {
+    sourceId: string;
+    key: string;
+    episode: number;
+    position: number;
+    duration: number;
+    outroStart?: number;
+    watched?: boolean;
+    name?: string;
+    cover?: string;
+    episodeTitle?: string;
+    image?: string;
+  }): Promise<AnimeEpisodeProgress> {
+    const sourceId = needString(args?.sourceId, 'sourceId');
+    const key = needString(args.key, 'key');
+    const ep = needEpisode(args.episode);
+    const position = finite(args.position);
+    const duration = finite(args.duration);
+    const ref = animeRef(sourceId, key);
+    const all = await this.progress.get();
+    const series = (all.series[ref] ??= { episodes: {} });
+    const old = series.episodes[String(ep)];
+    const watched = args.watched === true || old?.watched === true || isWatched(position, duration, typeof args.outroStart === 'number' ? args.outroStart : undefined);
+    const p: AnimeEpisodeProgress = { position, duration: duration || old?.duration || 0, watched, at: this.d.now() };
+    series.episodes[String(ep)] = p;
+    series.last = ep;
+    await this.progress.save();
+
+    const lib = await this.library.get();
+    const entry = lib.entries[ref];
+    if (entry) {
+      entry.lastWatchedAt = p.at;
+      if (entry.list === 'planning' || entry.list === 'paused') entry.list = 'watching';
+      this.recount(entry, null, series);
+      void this.library.save();
+    }
+    const h = await this.history.get();
+    const name = args.name || entry?.name || h.entries.find((x) => x.sourceId === sourceId && x.key === key)?.name || '';
+    const row: AnimeHistoryEntry = {
+      sourceId,
+      key,
+      name,
+      episode: ep,
+      position,
+      duration: p.duration,
+      at: p.at,
+      ...(args.cover || entry?.cover ? { cover: args.cover || entry?.cover } : {}),
+      ...(args.episodeTitle ? { episodeTitle: args.episodeTitle } : {}),
+      ...(args.image ? { image: args.image } : {}),
+    };
+    h.entries = [row, ...h.entries.filter((x) => !(x.sourceId === sourceId && x.key === key && x.episode === ep))].slice(0, MAX_HISTORY);
+    await this.history.save();
+    return p;
+  }
+
+  async progressMark(sourceId: string, key: string, episodes: unknown, watched: boolean): Promise<{ changed: number }> {
+    const ref = animeRef(needString(sourceId, 'sourceId'), needString(key, 'key'));
+    const nums = (Array.isArray(episodes) ? episodes : []).filter((n): n is number => typeof n === 'number' && Number.isFinite(n)).slice(0, 5000);
+    const all = await this.progress.get();
+    const series = (all.series[ref] ??= { episodes: {} });
+    let changed = 0;
+    for (const n of nums) {
+      const old = series.episodes[String(n)];
+      if (watched) {
+        if (old?.watched) continue;
+        series.episodes[String(n)] = { position: old?.duration ?? 0, duration: old?.duration ?? 0, watched: true, at: this.d.now() };
+      } else {
+        if (!old) continue;
+        delete series.episodes[String(n)];
+      }
+      changed++;
+    }
+    await this.progress.save();
+    const entry = (await this.library.get()).entries[ref];
+    if (entry && changed) {
+      this.recount(entry, null, series);
+      void this.library.save();
+    }
+    return { changed };
+  }
+
+  async historyList(limit = 100): Promise<AnimeHistoryEntry[]> {
+    return (await this.history.get()).entries.slice(0, Math.max(1, Math.min(MAX_HISTORY, Math.floor(finite(limit, 100)))));
+  }
+
+  async historyRemove(args: { sourceId?: string; key?: string; all?: boolean }): Promise<{ removed: number }> {
+    const h = await this.history.get();
+    const before = h.entries.length;
+    if (args?.all === true) h.entries = [];
+    else {
+      const sourceId = needString(args?.sourceId, 'sourceId');
+      const key = needString(args.key, 'key');
+      h.entries = h.entries.filter((x) => !(x.sourceId === sourceId && x.key === key));
+    }
+    await this.history.save();
+    return { removed: before - h.entries.length };
+  }
+
+  // ---- updates ----
+
+  /** New episodes of library series: each source's "recent" feed (one request per source, kept 10 minutes). */
+  async updates(refresh = false): Promise<AnimeUpdateEntry[]> {
+    const lib = (await this.library.get()).entries;
+    const bySource = new Map<string, AnimeLibraryEntry[]>();
+    for (const e of Object.values(lib)) if (e.list !== 'dropped') bySource.set(e.sourceId, [...(bySource.get(e.sourceId) ?? []), e]);
+    const prog = (await this.progress.get()).series;
+    const out: AnimeUpdateEntry[] = [];
+    for (const [sourceId, entries] of bySource) {
+      const info = (await this.index()).find((r) => r.id === sourceId);
+      if (!info?.can.recent) continue;
+      let hit = this.recentCache.get(sourceId);
+      if (!hit || refresh || this.d.now() - hit.at > UPDATES_TTL) {
+        const src = await this.source(sourceId).catch(() => null);
+        if (!src) continue;
+        hit = { at: this.d.now(), list: this.browse(sourceId, () => src.recent()) };
+        hit.list.catch(() => this.recentCache.delete(sourceId));
+        this.recentCache.set(sourceId, hit);
+      }
+      const recent = await hit.list.catch(() => [] as AnimeAiring[]);
+      const keys = new Map(entries.map((e) => [e.key, e]));
+      for (const a of recent) {
+        const e = keys.get(a.key);
+        if (!e) continue;
+        out.push({ ...a, sourceId, name: e.name, ...(a.cover || e.cover ? { cover: a.cover || e.cover } : {}), watched: prog[animeRef(sourceId, a.key)]?.episodes[String(a.episode)]?.watched === true });
+      }
+    }
+    const seen = new Set<string>();
+    return out
+      .sort((a, b) => b.at - a.at)
+      .filter((u) => {
+        const k = `${u.sourceId}:${u.key}:${u.episode}:${u.audio ?? ''}`;
+        return !seen.has(k) && !!seen.add(k);
+      })
+      .slice(0, 300);
+  }
+
+  // ---- prefs & settings ----
+
+  async prefsGet(sourceId: string, key: string): Promise<AnimeSeriesPrefs> {
+    return (await this.prefs.get()).series[animeRef(needString(sourceId, 'sourceId'), needString(key, 'key'))] ?? {};
+  }
+
+  async prefsSet(sourceId: string, key: string, prefs: unknown): Promise<AnimeSeriesPrefs> {
+    const ref = animeRef(needString(sourceId, 'sourceId'), needString(key, 'key'));
+    const all = await this.prefs.get();
+    const p: AnimeSeriesPrefs = { ...(all.series[ref] ?? {}) };
+    const v = isObj(prefs) ? prefs : {};
+    if (v.audio === 'sub' || v.audio === 'dub') p.audio = v.audio;
+    if (typeof v.autoSkip === 'boolean') p.autoSkip = v.autoSkip;
+    if (typeof v.subLang === 'string' && v.subLang.length <= 20) p.subLang = v.subLang;
+    all.series[ref] = p;
+    await this.prefs.save();
+    return p;
+  }
+
+  async settings(): Promise<AnimeSettings> {
+    const s = await this.settingsFile.get();
+    return { ...DEFAULT_SETTINGS, ...s, style: { ...DEFAULT_SETTINGS.style, ...(isObj(s.style) ? s.style : {}) } };
+  }
+
+  async setSettings(patch: unknown): Promise<AnimeSettings> {
+    const s = await this.settingsFile.get();
+    const p = isObj(patch) ? patch : {};
+    const q = (v: unknown): v is AnimeSettings['qualityWifi'] => v === 'auto' || v === '1080' || v === '720' || v === '480';
+    if (p.audio === 'sub' || p.audio === 'dub') s.audio = p.audio;
+    for (const k of ['subtitles', 'autoSkipIntro', 'autoSkipOutro', 'autoNext', 'adult'] as const) if (typeof p[k] === 'boolean') s[k] = p[k];
+    if (typeof p.subLang === 'string' && p.subLang.length <= 20) s.subLang = p.subLang;
+    if (typeof p.countdown === 'number' && Number.isFinite(p.countdown)) s.countdown = Math.max(3, Math.min(15, Math.round(p.countdown)));
+    if (q(p.qualityWifi)) s.qualityWifi = p.qualityWifi;
+    if (q(p.qualityCellular)) s.qualityCellular = p.qualityCellular;
+    if (isObj(p.style)) {
+      const st = { ...DEFAULT_SETTINGS.style, ...(isObj(s.style) ? s.style : {}) };
+      const v = p.style;
+      if (v.size === 'small' || v.size === 'medium' || v.size === 'large' || v.size === 'xlarge') st.size = v.size;
+      if (typeof v.color === 'string' && /^#[0-9a-f]{6}$/i.test(v.color)) st.color = v.color;
+      if (v.background === 'none' || v.background === 'shadow' || v.background === 'box') st.background = v.background;
+      if (typeof v.outline === 'boolean') st.outline = v.outline;
+      if (v.font === 'system' || v.font === 'rounded' || v.font === 'serif') st.font = v.font;
+      s.style = st;
+    }
+    await this.settingsFile.save();
+    return this.settings();
+  }
+}

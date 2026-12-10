@@ -9,7 +9,7 @@ import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildAll } from '../../tools/build.ts';
-import { openDeveloper, type PcShell, setDeveloperOptions, startPcShell } from '../helpers/pc-shell.ts';
+import { openDeveloper, openNovelsMore, type PcShell, setDeveloperOptions, startPcShell } from '../helpers/pc-shell.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const shots = path.join(root, '.cache', 'shell-shots');
@@ -112,6 +112,7 @@ describe('Voice speed test (PC shell)', () => {
       status: 'playing', engine: 'speech', pluginId: 'demo-library', novelPath: 'novel/alpha', novelName: 'Alpha Story',
       chapterPath: 'novel/alpha/1', chapterName: 'Chapter 1', position: 10, duration: 600,
     }));
+    await openNovelsMore(page); // Developer is in Settings; Listen is Web Novels › More
     await page.getByTestId('more-listen').click();
     await page.getByTestId('car-player').locator('[data-act="voice"]').click();
     const picker = page.locator('[data-testid="voice-picker"]:not([inert])');

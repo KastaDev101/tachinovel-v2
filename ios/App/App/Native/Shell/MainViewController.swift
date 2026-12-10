@@ -20,6 +20,8 @@ class MainViewController: CAPBridgeViewController {
         bridge?.registerPluginInstance(TachiNativePlugin())
         bridge?.registerPluginInstance(NarrationPlugin())
         bridge?.registerPluginInstance(StorePlugin())
+        // The native anime player (src/ui/anime/player.ts).
+        bridge?.registerPluginInstance(AnimePlayerPlugin())
         // Experimental expressive voices, Voice Lab only (docs/expressive-tts.md).
         bridge?.registerPluginInstance(ExpressiveVoicePlugin())
         // WebContent process killed by iOS → Capacitor reloads; the UI then restores its screen (WebContentRecovery.swift).
