@@ -25,8 +25,12 @@ protocol SuperResHandle: AnyObject {
 enum SuperRes {
     /// True when this phone can run the upscaler (iOS 26+ and the scaler is supported on this chip).
     static var isAvailable: Bool {
+        #if targetEnvironment(simulator)
+        return false // the simulator SDK has no super-resolution scaler
+        #else
         if #available(iOS 26.0, *) { return VTLowLatencySuperResolutionScalerConfiguration.isSupported }
         return false
+        #endif
     }
 
     /// Videos taller (short side) than this already look sharp enough: left alone.
@@ -36,11 +40,16 @@ enum SuperRes {
     /// for as long as the player is up; call `stop()` when it closes.
     @MainActor
     static func attach(to controller: AVPlayerViewController, player: AVPlayer) -> (any SuperResHandle)? {
+        #if targetEnvironment(simulator)
+        return nil
+        #else
         guard isAvailable, #available(iOS 26.0, *), let item = player.currentItem else { return nil }
         return SuperResOverlay(controller: controller, item: item)
+        #endif
     }
 }
 
+#if !targetEnvironment(simulator)
 /// A CVPixelBuffer handed between the main thread and the work queue (each buffer is used by one side at a time).
 private struct PixelBox: @unchecked Sendable {
     let buffer: CVPixelBuffer
@@ -48,7 +57,7 @@ private struct PixelBox: @unchecked Sendable {
 
 /// The view the upscaled frames are shown in: an AVSampleBufferDisplayLayer, aspect-fit like the player.
 private final class FrameView: UIView {
-    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+    override static var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
     var displayLayer: AVSampleBufferDisplayLayer { layer as! AVSampleBufferDisplayLayer } // swiftlint:disable:this force_cast
 }
 
@@ -239,11 +248,14 @@ private final class SuperResOverlay: NSObject, SuperResHandle {
         guard let format else { return }
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: time, decodeTimeStamp: .invalid)
         var sample: CMSampleBuffer?
-        CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: pixels, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample)
+        CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: nil, imageBuffer: pixels, formatDescription: format, sampleTiming: &timing, sampleBufferOut: &sample
+        )
         guard let sample else { return }
         if let list = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true), CFArrayGetCount(list) > 0 {
             let attachments = unsafeBitCast(CFArrayGetValueAtIndex(list, 0), to: CFMutableDictionary.self)
-            CFDictionarySetValue(attachments, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+            let key = Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque()
+            CFDictionarySetValue(attachments, key, Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
         }
         let renderer = view.displayLayer.sampleBufferRenderer
         if renderer.status == .failed { renderer.flush() }
@@ -251,3 +263,4 @@ private final class SuperResOverlay: NSObject, SuperResHandle {
         view.isHidden = false
     }
 }
+#endif

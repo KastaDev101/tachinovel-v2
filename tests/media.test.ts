@@ -272,7 +272,7 @@ describe('gallery filters', () => {
 
   it('UI helpers: sections, counts, summary, badges', () => {
     const sec = sectionsFor({ sorts: ['relevance', 'newest'], quality: true }, { length: true, height: false }, false);
-    expect(sec).toMatchObject({ sorts: ['newest'], length: true, quality: true, within: false });
+    expect(sec).toMatchObject({ sorts: ['newest', 'longest', 'shortest', 'quality'], length: true, quality: true, within: false });
     expect(fitTo({ sort: 'relevance', within: 'day', minHeight: 720, minMinutes: 5 }, sec)).toEqual({ minHeight: 720, minMinutes: 5 });
     expect(activeCount({ sort: 'newest', minMinutes: 20, maxMinutes: 40, type: 'all' })).toBe(2);
     expect(summary({ type: 'video', minHeight: 1080, minMinutes: 20, maxMinutes: 40, sort: 'newest' })).toBe('Videos · Full HD · 20–40 min · Newest');
@@ -442,6 +442,36 @@ describe('Galleries inside the personal core', () => {
     expect(list.map((x) => x.post.id)).toEqual(['8']);
     expect((await core.callRaw('media.save', { sourceId: 'test-media', post: { title: 'no id' }, on: true })).error?.code).toBe('INVALID_ARGS');
     await core.call('media.save', { sourceId: 'test-media', post: { id: '8', title: 'Eight', hasVideo: false }, on: false });
+  });
+
+  it('keeps downloads in an on-device index; reel end defaults to next; app sorts stay in the app', async () => {
+    const prefs = await core.call<{ feedEnd: string }>('media.prefs');
+    expect(prefs.feedEnd).toBe('next');
+    expect((await core.call<{ feedEnd: string }>('media.setPrefs', { feedEnd: 'loop' })).feedEnd).toBe('loop');
+    await core.call('media.setPrefs', { feedEnd: 'next' });
+    const files = [{ name: 'v01.mp4', kind: 'video', bytes: 1000 }, { name: '../x', kind: 'photo', bytes: 1 }];
+    await core.call('media.downloadAdd', { sourceId: 'test-media', post: { id: '7', title: 'Seven', hasVideo: true }, id: 'test-media_7', files });
+    const list = await core.call<{ id: string; files: { name: string }[] }[]>('media.downloads');
+    expect(list.map((x) => x.id)).toEqual(['test-media_7']);
+    expect(list[0]?.files.map((f) => f.name)).toEqual(['v01.mp4']);
+    expect((await core.callRaw('media.downloadAdd', { sourceId: 'test-media', post: { id: '8', title: 'E', hasVideo: false }, id: '../up', files })).error?.code).toBe('INVALID_ARGS');
+    expect((await core.call<{ removed: boolean }>('media.downloadRemove', { id: 'test-media_7' })).removed).toBe(true);
+    expect(await core.call('media.downloads')).toEqual([]);
+    type Page = { items: { id: string }[] };
+    const short = await core.call<Page>('media.latest', { sourceId: 'test-media', page: 1, filter: 'all', filters: { sort: 'shortest' } });
+    expect(short.items.map((x) => x.id)).toEqual(['1', '2', '3']);
+    const best = await core.call<Page>('media.latest', { sourceId: 'test-media', page: 1, filter: 'all', filters: { sort: 'quality' } });
+    expect(best.items[0]?.id).toBe('3');
+  });
+
+  it('hides a person everywhere on that source, and shows it again', async () => {
+    await core.call('media.hide', { sourceId: 'test-media', group: { kind: 'person', id: 'p1', name: 'Ann' }, on: true });
+    const hidden = await core.call<{ items: unknown[] }>('media.latest', { sourceId: 'test-media', page: 1, filter: 'all' });
+    expect(hidden.items).toEqual([]);
+    expect((await core.call<{ hidden: { name: string }[] }>('media.prefs')).hidden.map((h) => h.name)).toEqual(['Ann']);
+    await core.call('media.hide', { sourceId: 'test-media', group: { kind: 'person', id: 'p1', name: 'Ann' }, on: false });
+    const back = await core.call<{ items: unknown[] }>('media.latest', { sourceId: 'test-media', page: 1, filter: 'all' });
+    expect(back.items.length).toBe(3);
   });
 
   it('remembers history, video position and follows; a peek leaves no history', async () => {

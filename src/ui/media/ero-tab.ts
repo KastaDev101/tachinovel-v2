@@ -10,7 +10,7 @@
 import { symbols } from '@v1/ui/state/store.ts';
 import { callCore } from '../capacitor-client.ts';
 import { icon } from '../native/panel.ts';
-import { openGallerySearch, renderGalleries, videoCaps } from './media-ui.ts';
+import { MEDIA_STATE_CHANGED, openGallerySearch, openHidden, renderGalleries, videoCaps } from './media-ui.ts';
 
 const ON_KEY = 'tachinovel.v2.eroTab';
 const ON_CLASS = 'tn-ero-on';
@@ -34,7 +34,7 @@ function ensureStyle(): void {
 }
 
 /** SF Symbols v1's fixed list doesn't have (the tab's flame and the gallery screens' icons): asked for once. */
-const SYMBOLS = [TAB_ICON, 'play.fill', 'photo.on.rectangle', 'magnifyingglass', 'tag', 'plus', 'xmark', 'info.circle', 'arrow.clockwise', 'ellipsis.circle', 'line.3.horizontal.decrease', 'exclamationmark.triangle', 'speaker.wave.2.fill', 'speaker.slash.fill', 'person.2', 'play.rectangle.fill', 'square.grid.2x2.fill', 'arrow.up.left.and.arrow.down.right', 'checkmark', 'checkmark.circle.fill', 'chevron.right', 'heart', 'heart.fill', 'bookmark', 'bookmark.fill'];
+const SYMBOLS = [TAB_ICON, 'play.fill', 'photo.on.rectangle', 'magnifyingglass', 'tag', 'plus', 'xmark', 'info.circle', 'arrow.clockwise', 'ellipsis.circle', 'line.3.horizontal.decrease', 'exclamationmark.triangle', 'speaker.wave.2.fill', 'speaker.slash.fill', 'person.2', 'play.rectangle.fill', 'square.grid.2x2.fill', 'arrow.up.left.and.arrow.down.right', 'checkmark', 'checkmark.circle.fill', 'chevron.right', 'heart', 'heart.fill', 'bookmark', 'bookmark.fill', 'clock.fill', 'arrow.down.circle.fill', 'arrow.down.circle', 'trash', 'eye.slash', 'film.stack', 'chevron.up.chevron.down'];
 let symbolsAsked = false;
 const SWITCH_OK = 'switch' in HTMLInputElement.prototype;
 
@@ -77,7 +77,7 @@ function buildPane(): HTMLElement {
   el.className = 'tab-pane tn-ero-pane';
   el.dataset.tab = 'ero';
   el.inert = true;
-  el.innerHTML = `<section class="screen is-root" data-testid="screen-ero"><header class="navbar is-large"><div class="navbar-bg"></div><div class="navbar-row"><div class="navbar-side navbar-left"></div><div class="navbar-title ellipsis" role="heading" aria-level="2">ERO</div><div class="navbar-side navbar-right"><button type="button" class="bar-btn tap tap-dim" data-ero-search aria-label="Search all galleries">${icon('magnifyingglass', 22)}</button></div></div></header><div class="scroll screen-scroll"><div class="scroll-content"><div class="src-list" data-ero-list></div><section class="group" style="margin:24px 16px 0"><h3 class="group-header">Settings</h3><div class="group-body"><label class="row row-switch" data-testid="ero-hide-ai"><span class="row-main"><span class="row-title">Hide AI-Made Posts</span><span class="row-subtitle">Posts tagged or titled as AI-generated</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-hide-ai aria-label="Hide AI-made posts"></label><label class="row row-switch" data-testid="ero-upscale" data-upscale-row hidden><span class="row-main"><span class="row-title">Sharpen Low-Res Videos</span><span class="row-subtitle">Upscales 720p and lower in full screen</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-upscale aria-label="Sharpen low-res videos"></label></div></section></div></div></section>`;
+  el.innerHTML = `<section class="screen is-root" data-testid="screen-ero"><header class="navbar is-large"><div class="navbar-bg"></div><div class="navbar-row"><div class="navbar-side navbar-left"></div><div class="navbar-title ellipsis" role="heading" aria-level="2">ERO</div><div class="navbar-side navbar-right"><button type="button" class="bar-btn tap tap-dim" data-ero-search aria-label="Search all galleries">${icon('magnifyingglass', 22)}</button></div></div></header><div class="scroll screen-scroll"><div class="scroll-content"><div class="src-list" data-ero-list></div><section class="group" style="margin:24px 16px 0"><h3 class="group-header">Settings</h3><div class="group-body"><label class="row row-switch" data-testid="ero-hide-ai"><span class="row-main"><span class="row-title">Hide AI-Made Posts</span><span class="row-subtitle">Posts tagged or titled as AI-generated</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-hide-ai aria-label="Hide AI-made posts"></label><label class="row row-switch" data-testid="ero-upscale" data-upscale-row hidden><span class="row-main"><span class="row-title">Sharpen Low-Res Videos</span><span class="row-subtitle">Upscales 720p and lower in full screen</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-upscale aria-label="Sharpen low-res videos"></label><div class="row row-select tap tap-row" data-testid="ero-feed-end"><span class="row-main"><span class="row-title">When a Reel Ends</span></span><span class="row-value" data-feed-end-label>Next Video</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-feed-end aria-label="When a reel ends"><option value="loop">Loop</option><option value="next">Next Video</option></select></div><button type="button" class="row tap tap-row" data-ero-hidden data-testid="ero-hidden"><span class="row-main"><span class="row-title">Hidden</span></span><span class="row-value" data-hidden-count></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section></div></div></section>`;
   const bar = el.querySelector('.navbar') as HTMLElement;
   const scroller = el.querySelector('.screen-scroll') as HTMLElement;
   scroller.addEventListener('scroll', () => bar.classList.toggle('is-collapsed', scroller.scrollTop > 1), { passive: true });
@@ -86,12 +86,27 @@ function buildPane(): HTMLElement {
   const upscale = el.querySelector('[data-upscale]') as HTMLInputElement;
   hideAi.checked = true;
   upscale.checked = true;
-  void callCore<{ hideAi: boolean; upscale: boolean }>('media.prefs')
-    .then((p) => {
-      hideAi.checked = p.hideAi;
-      upscale.checked = p.upscale;
-    })
-    .catch(() => undefined);
+  const feedEnd = el.querySelector('[data-feed-end]') as HTMLSelectElement;
+  const feedEndLabel = el.querySelector('[data-feed-end-label]') as HTMLElement;
+  const hiddenCount = el.querySelector('[data-hidden-count]') as HTMLElement;
+  const loadPrefs = (): void => {
+    void callCore<{ hideAi: boolean; upscale: boolean; feedEnd: 'loop' | 'next'; hidden: unknown[] }>('media.prefs')
+      .then((p) => {
+        hideAi.checked = p.hideAi;
+        upscale.checked = p.upscale;
+        feedEnd.value = p.feedEnd;
+        feedEndLabel.textContent = p.feedEnd === 'next' ? 'Next Video' : 'Loop';
+        hiddenCount.textContent = p.hidden.length ? String(p.hidden.length) : 'None';
+      })
+      .catch(() => undefined);
+  };
+  loadPrefs();
+  window.addEventListener(MEDIA_STATE_CHANGED, loadPrefs);
+  feedEnd.addEventListener('change', () => {
+    feedEndLabel.textContent = feedEnd.value === 'next' ? 'Next Video' : 'Loop';
+    void callCore('media.setPrefs', { feedEnd: feedEnd.value }).catch(() => undefined);
+  });
+  el.querySelector('[data-ero-hidden]')?.addEventListener('click', () => openHidden());
   // Only on phones that can upscale (iOS 26+).
   void videoCaps().then((c) => {
     const row = el.querySelector<HTMLElement>('[data-upscale-row]');

@@ -12,7 +12,7 @@
 import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
 import type { GroupKind, MediaAdapter, MediaFilterSupport, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaSort, MediaStream, MediaWithin, PostFilter } from './contract.ts';
 import { mediaUrl } from './blocklist.ts';
-import { DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN } from './contract.ts';
+import { APP_SORTS, DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN } from './contract.ts';
 import type { MediaHttpResponse } from './contract.ts';
 import { isAiMade, isAiTag } from './ai-filter.ts';
 
@@ -107,7 +107,21 @@ export interface MediaPrefs {
   hideAi: boolean;
   /** Sharpen 720p-and-below videos in the full-screen player (iOS 26+). On by default. */
   upscale: boolean;
+  /** When a video in the swipe feed ends: play it again, or move on to the next one. */
+  feedEnd: 'loop' | 'next';
+  /** People/series I never want to see (by source + id) and genres (by name, every source). */
+  hidden: HiddenEntry[];
 }
+
+export interface HiddenEntry {
+  kind: GroupKind;
+  name: string;
+  /** People and series are per source; a genre is hidden everywhere by its name. */
+  sourceId?: string;
+  id?: string;
+}
+
+const hideKey = (name: string): string => name.trim().toLowerCase();
 const MAX_DURATIONS = 5000;
 /** Post pages read per list page to learn lengths (3 at a time) while a length filter is on. */
 const DURATION_LOOKUPS = 24;
@@ -140,6 +154,17 @@ export interface MediaState {
   history: HistoryEntry[];
   /** My Saved list (newest first), across every source; on this device only, like follows and history. */
   saved?: SavedEntry[];
+  /** Posts downloaded into the app (files in the app's own storage, never Photos/Files; native side). */
+  downloads?: DownloadEntry[];
+}
+
+export interface DownloadEntry {
+  sourceId: string;
+  post: SavedEntry['post'];
+  at: number;
+  /** Folder id under the app's downloads folder and its files (names only: the app's folder path can change). */
+  id: string;
+  files: { name: string; kind: 'photo' | 'video'; bytes: number }[];
 }
 
 export interface SavedEntry {
@@ -228,6 +253,13 @@ function minutes(v: unknown): number | undefined {
 }
 
 /** The UI's filters, cleaned: unknown values dropped, numbers in range. */
+/** The filters a source sees: the app's own sorts (shortest, highest quality) stay in the app. */
+function forSite(f: MediaFilters): MediaFilters {
+  if (!f.sort || !APP_SORTS.includes(f.sort)) return f;
+  const { sort: _s, ...rest } = f;
+  return rest;
+}
+
 export function filtersOf(v: unknown): MediaFilters {
   const o = v as Partial<Record<keyof MediaFilters, unknown>> | null;
   if (!o || typeof o !== 'object') return {};
@@ -267,6 +299,8 @@ export function applyFilters(res: MediaPage<MediaPost>, f: MediaFilters, now: nu
   if (Object.keys(f).length === 0) return res;
   let items = res.items.filter((p) => postPasses(p, f, now));
   if (f.sort === 'longest' && items.every((p) => p.durationSec !== undefined)) items = [...items].sort((a, b) => (b.durationSec ?? 0) - (a.durationSec ?? 0));
+  if (f.sort === 'shortest') items = [...items].sort((a, b) => (a.durationSec ?? Infinity) - (b.durationSec ?? Infinity));
+  if (f.sort === 'quality') items = [...items].sort((a, b) => (b.height ?? 0) - (a.height ?? 0));
   return { ...res, items };
 }
 
@@ -351,7 +385,7 @@ export function cleanStream(s: unknown): MediaStream {
   if (!url || !/^https:\/\//i.test(url)) throw new Error('The source found no playable video');
   const poster = safeUrl(o?.poster);
   const headers = streamHeaders(o?.headers);
-  return { url, type: o?.type === 'mp4' ? 'mp4' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : 'hls', ...(poster ? { poster } : {}), ...(headers ? { headers } : {}) };
+  return { url, type: o?.type === 'mp4' ? 'mp4' : /\.mp4(\?|$)/i.test(url) ? 'mp4' : 'hls', ...(poster ? { poster } : {}), ...(headers ? { headers } : {}), ...(o?.retag === true ? { retag: true } : {}) };
 }
 
 /** Headers a stream may need (played natively then): Referer/Origin (http(s)) and User-Agent only, no cookies. */
@@ -673,7 +707,9 @@ export class MediaService {
       await this.d.local.writeText(GENRES, JSON.stringify(cache));
     }
     const aliases = await this.genreAliases();
-    const { hideAi } = await this.prefs();
+    const prefsNow = await this.prefs();
+    const { hideAi } = prefsNow;
+    const hiddenGenres = new Set(prefsNow.hidden.filter((h) => h.kind === 'genre').map((h) => hideKey(h.name)));
     const merged = new Map<string, GenreEntry & { total: number; names: Map<string, number> }>();
     for (const s of list) {
       for (const it of cache[s.id]?.items ?? []) {
@@ -705,7 +741,7 @@ export class MediaService {
         const aka = [...new Set(byUse.slice(1).map(tidyGenreName))].filter((n) => n.toLowerCase() !== name.toLowerCase());
         return { ...g, name, ...(aka.length ? { aka: aka.slice(0, 12) } : {}) };
       })
-      .filter((g) => this.categoryOf([g.name, ...(g.aka ?? [])]) !== -1 && !(hideAi && isAiTag(g.name)));
+      .filter((g) => this.categoryOf([g.name, ...(g.aka ?? [])]) !== -1 && !(hideAi && isAiTag(g.name)) && !hiddenGenres.has(hideKey(g.name)));
     // Categories: each holds its genres; a category's row per source is that source's biggest genre in it.
     const t = this.taxonomy();
     const categories: GenreEntry[] = [];
@@ -800,7 +836,7 @@ export class MediaService {
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
     const a = await this.adapter(sourceId);
-    const res = cleanPage(await a.latest(page(p), kind, f), cleanPost);
+    const res = cleanPage(await a.latest(page(p), kind, forSite(f)), cleanPost);
     return this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) });
   }
 
@@ -810,7 +846,7 @@ export class MediaService {
    * lengths, a video whose length stays unknown is left out, so the filter means what it says.
    */
   private async filtered(sourceId: string, a: MediaAdapter, res: MediaPage<MediaPost>, f: MediaFilters): Promise<MediaPage<MediaPost>> {
-    const wantsLength = f.minMinutes !== undefined || f.maxMinutes !== undefined || f.sort === 'longest';
+    const wantsLength = f.minMinutes !== undefined || f.maxMinutes !== undefined || f.sort === 'longest' || f.sort === 'shortest';
     const known = await this.knownDurations();
     for (const x of res.items) {
       if (x.durationSec !== undefined) this.rememberDuration(sourceId, x.id, x.durationSec);
@@ -842,15 +878,50 @@ export class MediaService {
         res = { ...res, items: res.items.filter((x) => !x.hasVideo || x.durationSec !== undefined) };
       }
     } else if (this.durationsDirty) await this.saveDurations();
-    if ((await this.prefs()).hideAi) res = { ...res, items: res.items.filter((x) => !isAiMade(x)) };
+    const prefs = await this.prefs();
+    if (prefs.hideAi) res = { ...res, items: res.items.filter((x) => !isAiMade(x)) };
+    if (prefs.hidden.length) {
+      const hid = this.hiddenTest(prefs, sourceId);
+      res = { ...res, items: res.items.filter((x) => !(x.groups ?? []).some(hid)) };
+    }
     return applyFilters(res, f, this.d.now());
+  }
+
+  /** Hide or unhide a person/series (this source) or a genre (every source). */
+  async hide(sourceId: string, group: unknown, on: unknown): Promise<HiddenEntry[]> {
+    const g = groupRef(group);
+    const p = { ...(await this.prefs()) };
+    const same = (h: HiddenEntry): boolean => (g.kind === 'genre' ? h.kind === 'genre' && hideKey(h.name) === hideKey(g.name) : h.kind === g.kind && h.sourceId === sourceId && h.id === g.id);
+    const rest = p.hidden.filter((h) => !same(h));
+    p.hidden = on === true ? [{ kind: g.kind, name: g.name.slice(0, 200), ...(g.kind === 'genre' ? {} : { sourceId, id: g.id }) }, ...rest] : rest;
+    await this.setPrefsRaw(p);
+    return p.hidden;
+  }
+
+  /** Whether a group is on my Hidden list. */
+  private hiddenTest(prefs: MediaPrefs, sourceId: string): (g: { kind: string; id?: string; name: string }) => boolean {
+    if (!prefs.hidden.length) return () => false;
+    const genres = new Set(prefs.hidden.filter((h) => h.kind === 'genre').map((h) => hideKey(h.name)));
+    const ids = new Set(prefs.hidden.filter((h) => h.kind !== 'genre' && h.sourceId === sourceId).map((h) => `${h.kind}|${h.id}`));
+    return (g) => (g.kind === 'genre' ? genres.has(hideKey(g.name)) : ids.has(`${g.kind}|${g.id}`));
+  }
+
+  private async setPrefsRaw(p: MediaPrefs): Promise<void> {
+    this.prefsCache = p;
+    this.d.local.mkdirp('media');
+    await this.d.local.writeText(PREFS, JSON.stringify(p));
   }
 
   private prefsCache: MediaPrefs | null = null;
   async prefs(): Promise<MediaPrefs> {
     if (!this.prefsCache) {
       const raw = await this.readJson<Partial<MediaPrefs>>(this.d.local, PREFS, {});
-      this.prefsCache = { hideAi: raw?.hideAi !== false, upscale: raw?.upscale !== false };
+      this.prefsCache = {
+        hideAi: raw?.hideAi !== false,
+        upscale: raw?.upscale !== false,
+        feedEnd: raw?.feedEnd === 'loop' ? 'loop' : 'next',
+        hidden: Array.isArray(raw?.hidden) ? raw.hidden.filter((h) => h && typeof h.name === 'string' && GROUP_KINDS.includes(h.kind)).slice(0, 2000) : [],
+      };
     }
     return this.prefsCache;
   }
@@ -859,6 +930,7 @@ export class MediaService {
     const o = patch && typeof patch === 'object' ? (patch as Partial<MediaPrefs>) : {};
     if (typeof o.hideAi === 'boolean') p.hideAi = o.hideAi;
     if (typeof o.upscale === 'boolean') p.upscale = o.upscale;
+    if (o.feedEnd === 'loop' || o.feedEnd === 'next') p.feedEnd = o.feedEnd;
     this.prefsCache = p;
     this.d.local.mkdirp('media');
     await this.d.local.writeText(PREFS, JSON.stringify(p));
@@ -937,14 +1009,14 @@ export class MediaService {
     if (typeof a.feed !== 'function' || !feedsOf(a.feeds)?.some((x) => x.id === feedId)) throw invalid(`${a.name} has no list called ${feedId}`);
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
-    const res = cleanPage(await a.feed(feedId, page(p), kind, f), cleanPost);
+    const res = cleanPage(await a.feed(feedId, page(p), kind, forSite(f)), cleanPost);
     return this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) });
   }
 
   async search(sourceId: string, query: string, p: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
     const f = filtersOf(filters);
     const a = await this.adapter(sourceId);
-    return this.filtered(sourceId, a, cleanPage(await a.search(query.slice(0, 200), page(p), f), cleanPost), f);
+    return this.filtered(sourceId, a, cleanPage(await a.search(query.slice(0, 200), page(p), forSite(f)), cleanPost), f);
   }
 
   async groups(sourceId: string, kind: unknown, p: unknown, query: unknown): Promise<MediaPage<MediaGroupRef & { count?: number; cover?: string }>> {
@@ -952,10 +1024,12 @@ export class MediaService {
     const q = typeof query === 'string' && query.trim() ? query.trim().slice(0, 100) : undefined;
     const res = cleanPage(await (await this.adapter(sourceId)).groups(kind as GroupKind, page(p), q), cleanGroup);
     const covers = await this.loadCovers();
-    const { hideAi } = await this.prefs();
+    const prefs = await this.prefs();
+    const { hideAi } = prefs;
+    const hid = this.hiddenTest(prefs, sourceId);
     return {
       ...res,
-      items: res.items.filter((g) => kind !== 'genre' || (this.categoryOf([g.name]) !== -1 && !(hideAi && isAiTag(g.name)))).map((g) => {
+      items: res.items.filter((g) => !hid(g) && (kind !== 'genre' || (this.categoryOf([g.name]) !== -1 && !(hideAi && isAiTag(g.name))))).map((g) => {
         const known = covers[coverKey(sourceId, g)];
         return g.cover || !known ? g : { ...g, cover: known };
       }),
@@ -967,7 +1041,7 @@ export class MediaService {
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
     const a = await this.adapter(sourceId);
-    const res = cleanPage(await a.groupPosts(g, page(p), kind, f), cleanPost);
+    const res = cleanPage(await a.groupPosts(g, page(p), kind, forSite(f)), cleanPost);
     const cover = res.items.find((x) => x.cover)?.cover;
     if (cover && page(p) === 1 && Object.keys(f).length === 0) await this.rememberCover(sourceId, g, cover);
     return this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) });
@@ -1013,6 +1087,41 @@ export class MediaService {
     return { ...detail, ...(h?.position !== undefined ? { position: h.position } : {}), ...(h?.duration !== undefined ? { duration: h.duration } : {}), following, saved };
   }
 
+  /** Downloaded posts, newest first. */
+  async downloads(): Promise<DownloadEntry[]> {
+    return (await this.loadState()).downloads ?? [];
+  }
+
+  /** Records a finished download (the files are already in place, written by the native side). */
+  async downloadAdd(sourceId: string, post: unknown, id: unknown, files: unknown): Promise<DownloadEntry> {
+    const p = cleanPost(post);
+    if (!p) throw invalid('post is required');
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(id)) throw invalid('id is required');
+    const list = (Array.isArray(files) ? files : [])
+      .map((f) => f as { name?: unknown; kind?: unknown; bytes?: unknown })
+      .filter((f) => typeof f.name === 'string' && /^[^/\\]{1,120}$/.test(f.name) && f.name !== '..' && (f.kind === 'photo' || f.kind === 'video'))
+      .map((f) => ({ name: f.name as string, kind: f.kind as 'photo' | 'video', bytes: typeof f.bytes === 'number' && f.bytes >= 0 ? Math.round(f.bytes) : 0 }));
+    if (!list.length) throw invalid('files are required');
+    const keep: SavedEntry['post'] = { id: p.id, title: p.title, hasVideo: p.hasVideo };
+    if (p.cover) keep.cover = p.cover;
+    if (p.durationSec !== undefined) keep.durationSec = p.durationSec;
+    if (p.height !== undefined) keep.height = p.height;
+    if (p.photoCount !== undefined) keep.photoCount = p.photoCount;
+    const entry: DownloadEntry = { sourceId, post: keep, at: this.d.now(), id, files: list };
+    const s = await this.loadState();
+    s.downloads = [entry, ...(s.downloads ?? []).filter((x) => x.id !== id)];
+    await this.saveState();
+    return entry;
+  }
+
+  async downloadRemove(id: unknown): Promise<{ removed: boolean }> {
+    const s = await this.loadState();
+    const before = (s.downloads ?? []).length;
+    s.downloads = (s.downloads ?? []).filter((x) => x.id !== id);
+    await this.saveState();
+    return { removed: s.downloads.length < before };
+  }
+
   /** My Saved list, newest first (sources since removed are left out, their entries kept). */
   async saved(): Promise<SavedEntry[]> {
     const s = await this.loadState();
@@ -1045,10 +1154,12 @@ export class MediaService {
   private touchHistory(sourceId: string, post: MediaPost): void {
     const s = this.state ?? emptyState();
     const old = s.history.find((x) => x.sourceId === sourceId && x.post.id === post.id);
+    // No cover on the post: its first photo, else the one remembered from a list.
+    const cover = post.cover ?? (post as Partial<MediaPostDetail>).photos?.[0]?.url ?? old?.post.cover;
     const entry: HistoryEntry = {
       ...(old ?? {}),
       sourceId,
-      post: { id: post.id, title: post.title, hasVideo: post.hasVideo, ...(post.cover ? { cover: post.cover } : {}) },
+      post: { id: post.id, title: post.title, hasVideo: post.hasVideo, ...(cover ? { cover } : {}) },
       at: this.d.now(),
     };
     s.history = [entry, ...s.history.filter((x) => x !== old)].slice(0, MAX_HISTORY);
@@ -1142,6 +1253,7 @@ export class MediaService {
       follows: Array.isArray(s.follows) ? s.follows : [],
       history: Array.isArray(s.history) ? s.history : [],
       saved: Array.isArray(s.saved) ? s.saved : [],
+      downloads: Array.isArray(s.downloads) ? s.downloads : [],
     };
     return this.state;
   }

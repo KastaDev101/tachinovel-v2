@@ -19,17 +19,43 @@ interface TachiNativePlugin {
   setKeepAwake(opts: { on: boolean }): Promise<void>;
   /** Web content process terminations since the last call (WebContentRecovery.swift). */
   consumeRecovery(): Promise<{ terminations: number }>;
-  /** Browse › Galleries: a stream that needs request headers, in the native full-screen player (GalleryVideo.swift). */
   /** Browse › Galleries: blur the app in the app switcher while a gallery screen is open (PrivacyShield.swift). */
   setPrivacyCover(opts: { on: boolean }): Promise<void>;
-  /** upscale (default true): sharpen 720p-and-below videos on iOS 26+ (SuperRes.swift). */
-  playVideo(opts: { url: string; headers: Record<string, string>; startAt?: number; upscale?: boolean }): Promise<{ position: number; duration: number }>;
+  /**
+   * Browse › Galleries: a stream that needs request headers, in the native full-screen player (GalleryVideo.swift).
+   * url: https, or a file:// URL of a saved download (must be an existing file inside downloadsDir(); played with no
+   * headers). upscale (default true): sharpen 720p-and-below videos on iOS 26+ (SuperRes.swift). retag (default
+   * false, https MP4 only): an HEVC file tagged 'hev1' is renamed to 'hvc1' on the way in (GalleryRetag.swift).
+   */
+  playVideo(opts: { url: string; headers: Record<string, string>; startAt?: number; upscale?: boolean; retag?: boolean }): Promise<{ position: number; duration: number }>;
+  /**
+   * Browse › Galleries: saves files inside the app only (Library/Application Support/GalleryDownloads/<id>/; never in
+   * Photos, Files, Spotlight or backups), one after another (GalleryDownloads.swift). id is reduced to [A-Za-z0-9_-]
+   * (max 100); its folder is emptied first. name: a plain, unique file name (no slashes, no "..", max 120). https
+   * only; headers: Referer / Origin / User-Agent only. retag: an HEVC MP4 tagged 'hev1' is fixed in place once saved.
+   * Max 2 GB per file. Any failure deletes the folder and rejects (code BUSY for a running id, CANCELLED, HTTP_<n>,
+   * HTML, TOO_LARGE, EMPTY, NETWORK, SAVE_FAILED, INVALID_ARGS).
+   */
+  downloadFiles(opts: {
+    id: string;
+    files: { url: string; headers: Record<string, string>; name: string; retag?: boolean }[];
+  }): Promise<{ dir: string; files: { name: string; path: string; bytes: number }[] }>;
+  /** Stops a running download (its downloadFiles call rejects CANCELLED) and deletes its folder. */
+  cancelDownload(opts: { id: string }): Promise<void>;
+  /** Deletes a saved download's folder (a running download for that id is cancelled first). */
+  deleteDownload(opts: { id: string }): Promise<void>;
+  /** Total size of every saved download, in bytes. */
+  downloadsUsage(): Promise<{ bytes: number }>;
+  /** Absolute path of the GalleryDownloads folder (created when missing). */
+  downloadsDir(): Promise<{ dir: string }>;
   /** What the native player can do on this phone (GalleryVideo.swift / SuperRes.swift). */
   videoCaps(): Promise<{ upscale: boolean }>;
   /** The app icon's quick action ("Voice Speed Test", DeveloperOptions.swift), kept natively until listened to. */
   addListener(event: 'launchAction', fn: (e: { action?: string }) => void): Promise<PluginListenerHandle>;
   /** Browse › Galleries: the native player's position every few seconds while it plays (GalleryVideo.swift). */
   addListener(event: 'galleryVideoProgress', fn: (e: { position: number; duration: number }) => void): Promise<PluginListenerHandle>;
+  /** Browse › Galleries: a running downloadFiles call (fraction 0-1 over all its files), at most ~4 times a second. */
+  addListener(event: 'galleryDownloadProgress', fn: (e: { id: string; done: number; total: number; fraction: number }) => void): Promise<PluginListenerHandle>;
 }
 
 export const TachiNative = registerPlugin<TachiNativePlugin>('TachiNative');

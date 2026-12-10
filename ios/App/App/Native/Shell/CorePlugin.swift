@@ -55,6 +55,11 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "playVideo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "videoCaps", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setPrivacyCover", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadFiles", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "cancelDownload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "deleteDownload", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadsUsage", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadsDir", returnType: CAPPluginReturnPromise),
     ]
 
     /// Navigation guard for the app's web view (defense in depth: chapter HTML is sanitized and the CSP
@@ -94,18 +99,27 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// Browse › Galleries: plays an https stream that needs request headers in the native full-screen player
-    /// (GalleryVideo.swift). Resolves with { position, duration } in seconds when the player is closed.
+    /// (GalleryVideo.swift), or a saved download (a file:// inside GalleryDownloads, no headers). `retag`: an https
+    /// MP4 tagged 'hev1' is renamed to 'hvc1' on the way in (GalleryRetag.swift). Resolves with
+    /// { position, duration } in seconds when the player is closed.
     @objc func playVideo(_ call: CAPPluginCall) {
-        guard let raw = call.getString("url"), let url = URL(string: raw), url.scheme?.lowercased() == "https" else {
-            call.reject("An https video address is required", "INVALID_ARGS")
+        let url: URL
+        switch TachiNativePlugin.videoURL(call.getString("url")) {
+        case .success(let found):
+            url = found
+        case .failure(let problem):
+            call.reject(problem.message, problem.code)
             return
         }
         var headers: [String: String] = [:]
-        for (key, value) in call.getObject("headers") ?? [:] {
-            if let text = value as? String { headers[key] = text }
+        if !url.isFileURL {
+            for (key, value) in call.getObject("headers") ?? [:] {
+                if let text = value as? String { headers[key] = text }
+            }
         }
         let startAt = call.getDouble("startAt") ?? 0
         let upscale = call.getBool("upscale", true)
+        let retag = !url.isFileURL && call.getBool("retag", false)
         let bridge = self.bridge
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
@@ -121,12 +135,121 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                     presenter = top
                 }
-                GalleryVideo.present(from: presenter, url: url, headers: headers, startAt: startAt, upscale: upscale, onProgress: { [weak self] position, duration in
+                let onProgress: (Double, Double) -> Void = { [weak self] position, duration in
                     self?.notifyListeners("galleryVideoProgress", data: ["position": position, "duration": duration])
-                }, onClose: { position, duration in
+                }
+                let onClose: (Double, Double) -> Void = { position, duration in
                     call.resolve(["position": position, "duration": duration])
-                })
+                }
+                GalleryVideo.present(from: presenter, url: url, headers: headers, startAt: startAt,
+                                     upscale: upscale, retag: retag, onProgress: onProgress, onClose: onClose)
             }
+        }
+    }
+
+    /// playVideo's address: https, or a file:// that is an existing file inside GalleryDownloads. The page builds
+    /// `file://<path>` without percent-encoding, so the raw path is tried too when the parsed one isn't found.
+    private static func videoURL(_ raw: String?) -> Result<URL, GalleryDownloadFailure> {
+        guard let raw, !raw.isEmpty else {
+            return .failure(GalleryDownloadFailure(message: "An https video address is required", code: "INVALID_ARGS"))
+        }
+        if raw.lowercased().hasPrefix("file://") {
+            var candidates: [URL] = []
+            if let parsed = URL(string: raw), parsed.isFileURL { candidates.append(parsed) }
+            candidates.append(URL(fileURLWithPath: String(raw.dropFirst(7))))
+            var outcome: Result<URL, GalleryDownloadFailure> = .failure(GalleryDownloadFailure(message: "The saved video is missing", code: "NOT_FOUND"))
+            for candidate in candidates {
+                outcome = GalleryDownloadStore.playableFile(candidate)
+                if case .success = outcome { return outcome }
+            }
+            return outcome
+        }
+        guard let url = URL(string: raw), url.scheme?.lowercased() == "https", url.host != nil else {
+            return .failure(GalleryDownloadFailure(message: "An https video address is required", code: "INVALID_ARGS"))
+        }
+        return .success(url)
+    }
+
+    /// Browse › Galleries: saves photos/videos inside the app only (GalleryDownloads.swift), one after another, into
+    /// Library/Application Support/GalleryDownloads/<id>/ (emptied first). Emits "galleryDownloadProgress"
+    /// { id, done, total, fraction } at most ~4 times a second; resolves { dir, files: [{ name, path, bytes }] }.
+    /// Any failure deletes the folder and rejects; a second call for a running id rejects BUSY.
+    @objc func downloadFiles(_ call: CAPPluginCall) {
+        guard let id = GalleryDownloadStore.cleanId(call.getString("id")) else {
+            call.reject("A download id is required", "INVALID_ARGS")
+            return
+        }
+        guard let list = call.getArray("files"), !list.isEmpty else {
+            call.reject("No files to download", "INVALID_ARGS")
+            return
+        }
+        var specs: [GalleryDownloadSpec] = []
+        var names = Set<String>()
+        for item in list {
+            guard let entry = item as? [String: Any], let raw = entry["url"] as? String, let url = URL(string: raw),
+                  url.scheme?.lowercased() == "https", url.host != nil else {
+                call.reject("Every file needs an https address", "INVALID_ARGS")
+                return
+            }
+            guard let name = entry["name"] as? String, GalleryDownloadStore.isPlainName(name), names.insert(name.lowercased()).inserted else {
+                call.reject("Every file needs its own plain file name (no slashes, no \"..\", at most 120 characters)", "INVALID_ARGS")
+                return
+            }
+            var headers: [String: String] = [:]
+            for (key, value) in entry["headers"] as? [String: Any] ?? [:] {
+                if let text = value as? String { headers[key] = text }
+            }
+            let retag = entry["retag"] as? Bool ?? false
+            specs.append(GalleryDownloadSpec(url: url, headers: GalleryVideo.safeHeaders(headers), name: name, retag: retag))
+        }
+        let events = PluginEvents(self)
+        GalleryDownloader.shared.start(id: id, specs: specs, progress: { done, total, fraction in
+            events.send("galleryDownloadProgress", ["id": id, "done": done, "total": total, "fraction": fraction])
+        }, completion: { result in
+            switch result {
+            case .success(let saved):
+                let files = saved.files.map { file -> [String: Any] in
+                    ["name": file.name, "path": file.path, "bytes": Int(file.bytes)]
+                }
+                call.resolve(["dir": saved.dir, "files": files])
+            case .failure(let problem):
+                call.reject(problem.message, problem.code)
+            }
+        })
+    }
+
+    /// Stops a running download (its downloadFiles call rejects CANCELLED) and deletes its folder.
+    @objc func cancelDownload(_ call: CAPPluginCall) {
+        guard let id = GalleryDownloadStore.cleanId(call.getString("id")) else {
+            call.reject("A download id is required", "INVALID_ARGS")
+            return
+        }
+        GalleryDownloader.shared.cancel(id: id) { call.resolve() }
+    }
+
+    /// Deletes a saved download's folder (a running download for that id is cancelled first).
+    @objc func deleteDownload(_ call: CAPPluginCall) {
+        guard let id = GalleryDownloadStore.cleanId(call.getString("id")) else {
+            call.reject("A download id is required", "INVALID_ARGS")
+            return
+        }
+        GalleryDownloader.shared.cancel(id: id) { call.resolve() }
+    }
+
+    /// Total size of GalleryDownloads in bytes.
+    @objc func downloadsUsage(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .utility).async {
+            call.resolve(["bytes": Int(GalleryDownloadStore.usage())])
+        }
+    }
+
+    /// The absolute path of GalleryDownloads (created when missing).
+    @objc func downloadsDir(_ call: CAPPluginCall) {
+        do {
+            let dir = try GalleryDownloadStore.root()
+            call.resolve(["dir": dir.path])
+        } catch {
+            call.reject("The downloads folder is unavailable (\(error.localizedDescription))", "UNAVAILABLE")
         }
     }
 
@@ -150,5 +273,19 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
     /// reloaded; src/ui/native/recovery.ts then restores the screen it was on). Read once.
     @objc func consumeRecovery(_ call: CAPPluginCall) {
         call.resolve(["terminations": WebContentRecoveryState.consume()])
+    }
+}
+
+/// Sends plugin events from background queues (the downloader's @Sendable progress callback) without capturing
+/// the plugin itself. Capacitor's notifyListeners may be called from any thread.
+final class PluginEvents: @unchecked Sendable {
+    private weak var plugin: CAPPlugin?
+
+    init(_ plugin: CAPPlugin) {
+        self.plugin = plugin
+    }
+
+    func send(_ event: String, _ data: [String: Any]) {
+        plugin?.notifyListeners(event, data: data)
     }
 }

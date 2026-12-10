@@ -11,6 +11,7 @@
  *
  * Everything an adapter returns is untrusted: text goes through esc(), and the core only passes http(s) URLs.
  */
+import { Capacitor } from '@capacitor/core';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import type { GroupKind, MediaFilterSupport, MediaFilters, MediaGroupRef, MediaPage, MediaPhoto, MediaPost, MediaPostDetail, MediaStream, PostFilter } from '../../core/media/contract.ts';
 import { openFilterSheet } from './filter-sheet.tsx';
@@ -87,6 +88,54 @@ interface SavedEntry {
   sourceId: string;
   post: MediaPost;
   at: number;
+}
+
+interface DownloadEntry {
+  sourceId: string;
+  post: MediaPost;
+  at: number;
+  id: string;
+  files: { name: string; kind: 'photo' | 'video'; bytes: number }[];
+}
+
+/** Screens showing Downloads redraw when one finishes or is removed. */
+const downloadWatchers = new Set<() => void>();
+
+/** Streams only the native player can play: ones needing request headers, or HEVC re-tagged on the fly. */
+function needsNative(s: MediaStream): boolean {
+  return s.retag === true || (!!s.headers && Object.keys(s.headers).length > 0);
+}
+
+/** The app's downloads folder (asked once; its absolute path can change between app updates, so never stored). */
+let downloadsRoot: Promise<string> | null = null;
+function downloadsDir(): Promise<string> {
+  if (downloadsRoot) return downloadsRoot;
+  const next = TachiNative.downloadsDir()
+    .then((r: { dir: string }) => r.dir.replace(/\/+$/, ''))
+    .catch((err: unknown) => {
+      downloadsRoot = null;
+      throw err;
+    });
+  downloadsRoot = next;
+  return next;
+}
+
+/** A downloaded file as the page can load it (Capacitor's local file URL). */
+async function localFile(id: string, name: string): Promise<{ path: string; src: string }> {
+  const path = `${await downloadsDir()}/${id}/${name}`;
+  return { path, src: Capacitor.convertFileSrc(`file://${path}`) };
+}
+
+function fileExt(url: string, fallback: string): string {
+  const m = /\.([a-z0-9]{2,4})(?:[?#]|$)/i.exec(new URL(url, 'https://x/').pathname);
+  const e = m?.[1]?.toLowerCase();
+  return e && ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'mp4', 'm4v', 'mov'].includes(e) ? e : fallback;
+}
+
+function bytesLabel(n: number): string {
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1)} GB`;
+  if (n >= 1e6) return `${Math.round(n / 1e6)} MB`;
+  return `${Math.max(1, Math.round(n / 1e3))} KB`;
 }
 
 /** Screens showing the Saved list redraw when a post is saved or unsaved anywhere. */
@@ -252,6 +301,16 @@ const CSS = `
 .tn-m-srcicon{position:relative;display:inline-flex;width:42px;height:42px;border-radius:10px;overflow:hidden;background:var(--fill-3);align-items:center;justify-content:center;color:var(--tint);flex:none}
 .tn-m-srcicon img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}
 .tn-m-srcicon img.is-in{opacity:1}
+.tn-m-hrow{display:flex;align-items:center;gap:12px;width:100%;padding:8px 0;text-align:left}
+.tn-m-hrow:active{opacity:.6}
+.tn-m-hcov{position:relative;flex:none;width:52px;height:70px;border-radius:8px;overflow:hidden;background:var(--fill-3)}
+.tn-m-hcov img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}
+.tn-m-hcov img.is-in{opacity:1}
+.tn-m-hcov i{position:absolute;left:0;bottom:0;height:3px;background:var(--tint)}
+.tn-m-htext{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.tn-m-htitle{font-size:var(--fs-body,17px);line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.tn-m-hsub{font-size:var(--fs-footnote,13px);color:var(--label-2)}
+.tn-m-hdel{flex:none;display:flex;width:40px;height:40px;align-items:center;justify-content:center;color:var(--label-2)}
 .tn-m-errbox{margin-top:12px}
 .tn-m-errbox .acts{display:flex;gap:8px;align-items:center}
 .tn-m-errbox .acts .btn{flex:1;margin:0}
@@ -566,7 +625,7 @@ function tapOk(): boolean {
 }
 
 /** Follows or watch progress changed: open source screens refresh their shelves and resume bars. */
-const MEDIA_STATE_CHANGED = 'tn-media-state-changed';
+export const MEDIA_STATE_CHANGED = 'tn-media-state-changed';
 function stateChanged(): void {
   window.dispatchEvent(new Event(MEDIA_STATE_CHANGED));
 }
@@ -659,8 +718,10 @@ export function renderGalleries(list: HTMLElement): void {
   ];
   const shortcuts = tiles.length ? `<div class="discover-grid is-${tiles.length}">${tiles.join('')}</div>` : '';
   const add = `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-add data-testid="gallery-add"><span class="tn-m-srcicon" aria-hidden="true">${icon('plus', 20)}</span><span class="src-text"><span class="src-name ellipsis">${sources.length ? 'Add Gallery Source' : 'Add a Gallery Source'}</span><span class="src-sub ellipsis">A photo &amp; video source file from Files</span></span></button></div>`;
+  const libRow = (attr: string, testId: string, ic: string, name: string, sub: string, subAttr = ''): string =>
+    `<div class="src-row"><button type="button" class="src-main tap tap-row" ${attr} data-testid="${testId}"><span class="tn-m-srcicon" aria-hidden="true">${icon(ic, 20)}</span><span class="src-text"><span class="src-name ellipsis">${name}</span><span class="src-sub ellipsis" ${subAttr}>${sub}</span></span></button></div>`;
   const savedRow = sources.length
-    ? `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-saved data-testid="gallery-saved"><span class="tn-m-srcicon" aria-hidden="true">${icon('bookmark.fill', 20)}</span><span class="src-text"><span class="src-name ellipsis">Saved</span><span class="src-sub ellipsis" data-saved-count>Your bookmarks from every source</span></span></button></div>`
+    ? `<h3 class="list-header">Library</h3>${libRow('data-media-saved', 'gallery-saved', 'bookmark.fill', 'Saved', 'Your bookmarks from every source', 'data-saved-count')}${libRow('data-media-history', 'gallery-history', 'clock.fill', 'History', 'Everything you opened, every source')}${libRow('data-media-downloads', 'gallery-downloads', 'arrow.down.circle.fill', 'Downloads', 'Kept in this app only, offline')}`
     : '';
   if (!sourcesFailed) block.innerHTML = `${shortcuts}${savedRow}<h3 class="list-header">Sources</h3>${rows}${add}`;
   if (savedRow) countSaved(block);
@@ -683,6 +744,14 @@ export function renderGalleries(list: HTMLElement): void {
       }
       if (t.closest('[data-media-genres]')) {
         if (tapOk()) openGenres();
+        return;
+      }
+      if (t.closest('[data-media-history]')) {
+        if (tapOk()) openHistory();
+        return;
+      }
+      if (t.closest('[data-media-downloads]')) {
+        if (tapOk()) openDownloads();
         return;
       }
       if (t.closest('[data-media-saved]')) {
@@ -1077,7 +1146,7 @@ function openPeek(source: MediaSourceInfo, post: MediaPost): Peek {
       const v = d.videos[0];
       if (v) {
         const s = await callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref });
-        if (closed || (s.headers && Object.keys(s.headers).length)) return; // needs the native player: cover stays
+        if (closed || (needsNative(s))) return; // needs the native player: cover stays
         video = document.createElement('video');
         video.muted = true;
         video.playsInline = true;
@@ -1498,7 +1567,7 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
   };
 
   const drawFollow = (): void => {
-    p.right.innerHTML = `<button type="button" data-act="follow" aria-pressed="${following}" aria-label="${following ? 'Unfollow' : 'Follow'}">${icon(following ? 'heart.fill' : 'heart', 22)}</button>`;
+    p.right.innerHTML = `<button type="button" data-act="hide" aria-label="More">${icon('ellipsis.circle', 22)}</button><button type="button" data-act="follow" aria-pressed="${following}" aria-label="${following ? 'Unfollow' : 'Follow'}">${icon(following ? 'heart.fill' : 'heart', 22)}</button>`;
   };
   drawFollow();
   void callCore<FollowEntry[]>('media.follows')
@@ -1509,6 +1578,10 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
     })
     .catch(() => undefined);
   p.right.addEventListener('click', (ev) => {
+    if ((ev.target as Element).closest('[data-act="hide"]')) {
+      void hideGroup(source.id, group).then((hid) => hid && p.close());
+      return;
+    }
     if (!(ev.target as Element).closest('[data-act="follow"]')) return;
     touched = true;
     following = !following;
@@ -1619,7 +1692,91 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     saveBtn.setAttribute('aria-pressed', String(isSaved));
   };
   drawSave();
-  p.right.append(saveBtn);
+  // Download into the app (header, right of Save): progress in the button; tap again while running = cancel.
+  const dlBtn = document.createElement('button');
+  dlBtn.type = 'button';
+  dlBtn.dataset.testid = 'post-download';
+  let dlState: 'none' | 'running' | 'done' = 'none';
+  let dlId = '';
+  const drawDl = (pct?: number): void => {
+    dlBtn.innerHTML = dlState === 'running' ? `<span style="font-size:13px;font-weight:600;min-width:34px;text-align:center">${pct === undefined ? '…' : `${Math.round(pct * 100)}%`}</span>` : icon(dlState === 'done' ? 'checkmark.circle.fill' : 'arrow.down.circle', 22);
+    dlBtn.setAttribute('aria-label', dlState === 'done' ? 'Downloaded' : dlState === 'running' ? 'Downloading, tap to cancel' : 'Download');
+  };
+  drawDl();
+  p.right.append(dlBtn, saveBtn);
+  void callCore<DownloadEntry[]>('media.downloads')
+    .then((list) => {
+      const hit = list.find((x) => x.sourceId === source.id && x.post.id === post.id);
+      if (hit && dlState === 'none') {
+        dlState = 'done';
+        dlId = hit.id;
+        drawDl();
+      }
+    })
+    .catch(() => undefined);
+  dlBtn.addEventListener('click', () => void download());
+  const download = async (): Promise<void> => {
+    if (dlState === 'running') {
+      await TachiNative.cancelDownload({ id: dlId }).catch(() => undefined);
+      return;
+    }
+    if (dlState === 'done') {
+      const pick = await actionSheet({ title: 'Downloaded', message: 'Kept in this app only.', actions: [{ title: 'Remove Download', destructive: true }], cancel: 'Cancel' });
+      if (pick !== 0) return;
+      await TachiNative.deleteDownload({ id: dlId }).catch(() => undefined);
+      await callCore('media.downloadRemove', { id: dlId }).catch(() => undefined);
+      dlState = 'none';
+      drawDl();
+      for (const w of downloadWatchers) w();
+      toast('Download removed');
+      return;
+    }
+    const d = detail;
+    if (!d) {
+      toast('Wait for the post to load');
+      return;
+    }
+    dlId = `${source.id}_${post.id}`.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 100);
+    dlState = 'running';
+    drawDl();
+    const headers: Record<string, string> = source.imageHeaders ?? {};
+    const files: { url: string; headers: Record<string, string>; name: string; kind: 'photo' | 'video'; retag?: boolean }[] = [];
+    let skipped = 0;
+    try {
+      for (let i = 0; i < d.videos.length; i++) {
+        const v = d.videos[i];
+        if (!v) continue;
+        const s = await callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref });
+        if (s.type === 'hls') {
+          skipped++; // a stream in pieces: the native downloader takes whole files only
+          continue;
+        }
+        files.push({ url: s.url, headers: s.headers ?? {}, name: `v${String(i + 1).padStart(2, '0')}.${fileExt(s.url, 'mp4')}`, kind: 'video', ...(s.retag ? { retag: true } : {}) });
+      }
+      d.photos.forEach((ph, i) => files.push({ url: ph.url, headers, name: `p${String(i + 1).padStart(3, '0')}.${fileExt(ph.url, 'jpg')}`, kind: 'photo' }));
+      if (!files.length) throw new Error(skipped ? 'This video streams in pieces and can’t be downloaded yet.' : 'Nothing to download in this post.');
+      const sub = TachiNative.addListener('galleryDownloadProgress', (e) => {
+        if (e.id === dlId && dlState === 'running') drawDl(e.fraction);
+      }).catch(() => null);
+      let res: { files: { name: string; bytes: number }[] };
+      try {
+        res = await TachiNative.downloadFiles({ id: dlId, files: files.map(({ url, headers: h, name, retag }) => ({ url, headers: h, name, ...(retag ? { retag } : {}) })) });
+      } finally {
+        void sub.then((h) => h?.remove());
+      }
+      const kinds = new Map(files.map((f) => [f.name, f.kind]));
+      const keep: MediaPost = { ...post, ...(d.durationSec !== undefined ? { durationSec: d.durationSec } : {}), ...(post.cover || !d.cover ? {} : { cover: d.cover }), ...(d.photos.length ? { photoCount: d.photos.length } : {}) };
+      await callCore('media.downloadAdd', { sourceId: source.id, post: keep, id: dlId, files: res.files.map((f) => ({ name: f.name, bytes: f.bytes, kind: kinds.get(f.name) ?? 'photo' })) });
+      dlState = 'done';
+      drawDl();
+      for (const w of downloadWatchers) w();
+      toast(skipped ? `Downloaded (${skipped} streamed video${skipped === 1 ? '' : 's'} skipped)` : 'Downloaded');
+    } catch (err) {
+      dlState = 'none';
+      drawDl();
+      if (!/cancel/i.test(errText(err))) toast(/not implemented|unimplemented/i.test(errText(err)) ? 'Update the app to download.' : errText(err), true);
+    }
+  };
   saveBtn.addEventListener('click', () => {
     const on = !isSaved;
     isSaved = on; // optimistic
@@ -1729,7 +1886,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         old.pause();
         old.remove();
       }
-      if (s.headers && Object.keys(s.headers).length) {
+      if (needsNative(s)) {
         nativeVideo(box, msg, s, index, autoplay, startAt ?? (index === 0 ? resumeAt(detail.position, detail.duration) : 0));
         return;
       }
@@ -1890,7 +2047,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       // While it plays, the native player reports its position every few seconds (a kill mid-video keeps it).
       const sub = TachiNative.addListener('galleryVideoProgress', record).catch(() => null);
       void upscaleOn()
-        .then((upscale) => TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: from, upscale }))
+        .then((upscale) => TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: from, upscale, ...(s.retag ? { retag: true } : {}) }))
         .then((r) => {
           from = resumeAt(r.position, r.duration);
           record(r);
@@ -2286,8 +2443,16 @@ export function openGenre(genre: GenreEntry): Panel {
       } catch {
         // menu still offers Merge
       }
-      const actions = [{ title: 'Merge Into Another Genre…' }, ...(mergedIn.length ? [{ title: `Split Merged Genres (${mergedIn.length})` }] : [])];
+      const actions = [{ title: 'Merge Into Another Genre…' }, ...(mergedIn.length ? [{ title: `Split Merged Genres (${mergedIn.length})` }] : []), { title: 'Hide This Genre', destructive: true }];
       const choice = await actionSheet({ title: genre.name, ...(genre.aka?.length ? { message: `Also: ${genre.aka.join(', ')}` } : {}), actions, cancel: 'Cancel' });
+      if (choice === actions.length - 1) {
+        const first = genre.sources[0];
+        if (await hideGroup(first?.sourceId ?? '', { kind: 'genre', id: first?.group.id ?? genre.key, name: genre.name }, true)) {
+          window.dispatchEvent(new CustomEvent(GENRES_CHANGED, { detail: {} }));
+          p.close();
+        }
+        return;
+      }
       if (choice === 0) {
         if (tapOk()) openGenres(genre);
       } else if (choice === 1) {
@@ -2326,7 +2491,8 @@ export function openGenre(genre: GenreEntry): Panel {
           .map((m) => `<button type="button" class="tn-m-chip" data-member="${esc(m.key)}">${esc(m.name)}${m.sources.length > 1 ? ` <span style="opacity:.6">· ${m.sources.length}</span>` : ''}</button>`)
           .join('')}</div>`
       : '';
-    p.body.innerHTML = `${chips}${memberHtml}${withIt
+    const gwatch = withIt.length ? `<button type="button" class="tn-m-wbtn" data-gwatch aria-label="Watch videos, swipe feed">${icon('play.fill', 14)}Watch</button>` : '';
+    p.body.innerHTML = `<div style="display:flex;align-items:flex-end;gap:8px"><div style="flex:1;min-width:0">${chips}</div>${gwatch}</div>${memberHtml}${withIt
       .map(
         (x, i) =>
           `<section data-row="${i}"><div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0">${esc(x.source.name)}<button type="button" class="link" data-all="${i}">See All</button></div><div class="tn-m-shelf">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div></section>`,
@@ -2365,6 +2531,16 @@ export function openGenre(genre: GenreEntry): Panel {
     const m = mb && genre.members?.find((x) => x.key === mb.dataset.member);
     if (m) {
       if (tapOk()) openGenre(m);
+      return;
+    }
+    if ((ev.target as Element).closest('[data-gwatch]')) {
+      if (!tapOk()) return;
+      const list = sources ?? [];
+      const parts = genre.sources
+        .map((x) => ({ x, source: list.find((s) => s.id === x.sourceId) }))
+        .filter((y): y is { x: (typeof genre.sources)[number]; source: MediaSourceInfo } => !!y.source)
+        .map(({ x, source }) => ({ source, load: (page: number) => callCore<MediaPage<MediaPost>>('media.groupPosts', { sourceId: source.id, group: x.group, page, filter: 'video' }) }));
+      openMixedFeed(genre.name, parts);
       return;
     }
     const f = (ev.target as Element).closest<HTMLElement>('[data-filter]');
@@ -2429,6 +2605,238 @@ function seekTaps(onSingle: (target: Element) => void, videoOf: (target: Element
 /** A feed slide; `src` is set when one feed mixes sources (ERO → Watch). */
 type FeedPost = MediaPost & { videoIndex?: number; src?: MediaSourceInfo };
 
+/**
+ * Hide a person/series (on this source) or a genre (everywhere): asks first, then their posts and pages are left
+ * out of every list. Undo in ERO › Settings › Hidden. Resolves true when hidden.
+ */
+async function hideGroup(sourceId: string, g: MediaGroupRef, skipMenu = false): Promise<boolean> {
+  const what = g.kind === 'genre' ? 'genre' : g.kind === 'person' ? 'person' : 'series';
+  if (!skipMenu) {
+    const pick = await actionSheet({ title: g.name, actions: [{ title: `Hide This ${what === 'person' ? 'Person' : what === 'genre' ? 'Genre' : 'Series'}`, destructive: true }], cancel: 'Cancel' });
+    if (pick !== 0) return false;
+  }
+  if (!(await confirmStep(`Hide ${g.name}?`, g.kind === 'genre' ? 'Posts with this genre are left out on every source. Undo in ERO › Settings › Hidden.' : 'Their posts and page are left out on this source. Undo in ERO › Settings › Hidden.', 'Hide'))) return false;
+  try {
+    await callCore('media.hide', { sourceId, group: { kind: g.kind, id: g.id, name: g.name }, on: true });
+    toast(`Hidden: ${g.name}`);
+    stateChanged();
+    return true;
+  } catch (err) {
+    toast(errText(err), true);
+    return false;
+  }
+}
+
+/** ERO › Settings › Hidden: what I've hidden, with Unhide. */
+export function openHidden(): Panel {
+  ensureStyle();
+  const p = mediaPanel('Hidden', 'media-hidden');
+  let list: { kind: GroupKind; name: string; sourceId?: string; id?: string }[] = [];
+  const draw = async (): Promise<void> => {
+    const prefs = await callCore<{ hidden: typeof list }>('media.prefs').catch(() => ({ hidden: [] as typeof list }));
+    list = prefs.hidden;
+    const names = new Map((sources ?? []).map((s) => [s.id, s.name]));
+    p.body.innerHTML = list.length
+      ? `<div class="sec" style="padding-left:0">${list.length} hidden</div><div class="card">${list
+          .map(
+            (h, i) =>
+              `<div class="row"><span style="flex:1;min-width:0"><span style="display:block" class="ellipsis">${esc(h.name)}</span><span style="display:block;font-size:var(--fs-footnote,13px);color:var(--label-2)">${h.kind === 'genre' ? 'Genre · every source' : `${h.kind === 'person' ? 'Person' : 'Series'} · ${esc(names.get(h.sourceId ?? '') ?? 'removed source')}`}</span></span><button type="button" class="link" data-unhide="${i}">Unhide</button></div>`,
+          )
+          .join('')}</div>`
+      : emptyHtml('Nothing Hidden', 'Hide a person or genre from its page (the ⋯ button). Their posts are left out of every list.');
+  };
+  p.body.addEventListener('click', (ev) => {
+    const b = (ev.target as Element).closest<HTMLElement>('[data-unhide]');
+    const h = b ? list[Number(b.dataset.unhide)] : undefined;
+    if (!h) return;
+    void callCore('media.hide', { sourceId: h.sourceId ?? '', group: { kind: h.kind, id: h.id ?? h.name, name: h.name }, on: false })
+      .then(() => {
+        toast(`Showing ${h.name} again`);
+        stateChanged();
+        if (h.kind === 'genre') window.dispatchEvent(new CustomEvent(GENRES_CHANGED, { detail: {} }));
+        void draw();
+      })
+      .catch((err: unknown) => toast(errText(err), true));
+  });
+  void draw();
+  return p;
+}
+
+/** "Today", "Yesterday", a weekday this week, else a date: the day headers of History. */
+function dayLabel(at: number, now = Date.now()): string {
+  const day = (t: number): number => Math.floor((t - new Date(t).getTimezoneOffset() * 60_000) / 86_400_000);
+  const d = day(now) - day(at);
+  if (d <= 0) return 'Today';
+  if (d === 1) return 'Yesterday';
+  if (d < 7) return new Date(at).toLocaleDateString(undefined, { weekday: 'long' });
+  return new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: new Date(at).getFullYear() === new Date(now).getFullYear() ? undefined : 'numeric' });
+}
+
+/** ERO → History: everything opened, every source, newest first, by day; resume videos where they stopped. */
+export function openHistory(): Panel {
+  ensureStyle();
+  const p = mediaPanel('History', 'media-history');
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.textContent = 'Clear';
+  clear.dataset.testid = 'history-clear';
+  p.right.append(clear);
+  let rows: HistoryEntry[] = [];
+  const byId = (): Map<string, MediaSourceInfo> => new Map((sources ?? []).map((s) => [s.id, s]));
+  const draw = async (): Promise<void> => {
+    try {
+      const srcs = byId();
+      rows = (await callCore<HistoryEntry[]>('media.history')).filter((h) => srcs.has(h.sourceId));
+      clear.hidden = rows.length === 0;
+      if (!rows.length) {
+        p.body.innerHTML = emptyHtml('No History', 'Posts and videos you open show up here, from every source. Kept on this phone only.');
+        return;
+      }
+      let html = '';
+      let last = '';
+      rows.forEach((h, i) => {
+        const label = dayLabel(h.at);
+        if (label !== last) {
+          html += `<div class="sec" style="padding-left:0">${esc(label)}</div>`;
+          last = label;
+        }
+        const s = srcs.get(h.sourceId) as MediaSourceInfo;
+        const at = resumeAt(h.position, h.duration);
+        const frac = at > 0 && h.duration ? Math.min(1, at / h.duration) : 0;
+        const left = at > 0 && h.duration ? ` · ${formatDuration(Math.max(0, h.duration - at))} left` : '';
+        const time = new Date(h.at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+        html += `<div style="display:flex;align-items:center"><button type="button" class="tn-m-hrow" data-hidx="${i}"><span class="tn-m-hcov">${img(h.post.cover, '', relayOf(s))}${frac ? `<i style="width:${Math.round(frac * 100)}%"></i>` : ''}</span><span class="tn-m-htext"><span class="tn-m-htitle">${esc(h.post.title || 'Untitled')}</span><span class="tn-m-hsub">${esc(s.name)} · ${time}${h.post.hasVideo ? left : ''}</span></span></button><button type="button" class="tn-m-hdel" data-hdel="${i}" aria-label="Remove from History">${icon('trash', 18)}</button></div>`;
+      });
+      p.body.innerHTML = html;
+      fadeIn(p.body);
+    } catch (err) {
+      p.body.innerHTML = errBox(err, '', true);
+      p.body.querySelector('[data-retry]')?.addEventListener('click', () => void draw());
+    }
+  };
+  clear.addEventListener('click', () => {
+    void actionSheet({ title: 'Clear all history?', message: 'Every source. This can’t be undone.', actions: [{ title: 'Clear History', destructive: true }], cancel: 'Cancel' }).then(async (picked) => {
+      if (picked !== 0) return;
+      await callCore('media.history.clear', {}).catch(() => undefined);
+      stateChanged();
+      void draw();
+    });
+  });
+  p.body.addEventListener('click', (ev) => {
+    const t = ev.target as Element;
+    const del = t.closest<HTMLElement>('[data-hdel]');
+    if (del) {
+      const h = rows[Number(del.dataset.hdel)];
+      if (!h) return;
+      void callCore('media.history.clear', { sourceId: h.sourceId, postId: h.post.id })
+        .then(() => {
+          stateChanged();
+          void draw();
+        })
+        .catch((err: unknown) => toast(errText(err), true));
+      return;
+    }
+    const row = t.closest<HTMLElement>('[data-hidx]');
+    const h = row ? rows[Number(row.dataset.hidx)] : undefined;
+    const s = h ? byId().get(h.sourceId) : undefined;
+    if (!h || !s || !tapOk()) return;
+    const at = resumeAt(h.position, h.duration);
+    openPost(s, { ...h.post }, h.post.hasVideo ? { autoplay: true, ...(at > 0 ? { startAt: at } : {}) } : {});
+  });
+  p.body.innerHTML = `<div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div>`;
+  void draw();
+  return p;
+}
+
+/** ERO → Downloads: posts saved into the app's own storage (offline; never in Photos, Files or phone search). */
+export function openDownloads(): Panel {
+  ensureStyle();
+  const p = mediaPanel('Downloads', 'media-downloads');
+  let list: DownloadEntry[] = [];
+  const draw = async (): Promise<void> => {
+    try {
+      list = await callCore<DownloadEntry[]>('media.downloads');
+      const usage = await TachiNative.downloadsUsage().catch(() => ({ bytes: list.reduce((a, x) => a + x.files.reduce((b, f) => b + f.bytes, 0), 0) }));
+      if (!list.length) {
+        p.body.innerHTML = emptyHtml('No Downloads', 'Tap the download button on a post to keep it in this app, offline. Downloads stay inside the app only: never in Photos, Files or phone search.');
+        return;
+      }
+      const tiles = await Promise.all(
+        list.map(async (x, i) => {
+          const firstPhoto = x.files.find((f) => f.kind === 'photo');
+          const cover = firstPhoto ? (await localFile(x.id, firstPhoto.name).catch(() => null))?.src : undefined;
+          const post: MediaPost = { ...x.post, ...(cover ? { cover } : {}) };
+          return postTile(post).replace('data-post=', `data-didx="${i}" data-x=`);
+        }),
+      );
+      p.body.innerHTML = `<p class="note" style="padding-left:0">${list.length} post${list.length === 1 ? '' : 's'} · ${bytesLabel(usage.bytes)} on this phone</p><div class="tn-m-grid">${tiles.join('')}</div>`;
+      fadeIn(p.body);
+    } catch (err) {
+      p.body.innerHTML = errBox(err, '', true);
+      p.body.querySelector('[data-retry]')?.addEventListener('click', () => void draw());
+    }
+  };
+  const watcher = (): void => void draw();
+  downloadWatchers.add(watcher);
+  p.onClose(() => downloadWatchers.delete(watcher));
+  p.body.addEventListener('click', (ev) => {
+    const t = (ev.target as Element).closest<HTMLElement>('[data-didx]');
+    const x = t ? list[Number(t.dataset.didx)] : undefined;
+    if (x && tapOk()) openLocalPost(x);
+  });
+  p.body.innerHTML = `<div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div>`;
+  void draw();
+  return p;
+}
+
+/** A downloaded post, played from the phone: its videos (native player, sharpened like any other) and photos. */
+function openLocalPost(x: DownloadEntry): Panel {
+  const p = mediaPanel(x.post.title || 'Download', 'media-local-post');
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.innerHTML = icon('trash', 20);
+  del.setAttribute('aria-label', 'Remove download');
+  p.right.append(del);
+  const vids = x.files.filter((f) => f.kind === 'video');
+  const photos = x.files.filter((f) => f.kind === 'photo');
+  let photoSrc: string[] = [];
+  void (async () => {
+    const vidSrc = await Promise.all(vids.map((f) => localFile(x.id, f.name)));
+    const ph = await Promise.all(photos.map((f) => localFile(x.id, f.name)));
+    photoSrc = ph.map((f) => f.src);
+    const size = x.files.reduce((a, f) => a + f.bytes, 0);
+    p.body.innerHTML = `<h2 class="tn-m-title">${esc(x.post.title)}</h2><div class="tn-m-pmeta">${bytesLabel(size)} · on this phone</div>${
+      vids.length
+        ? `<div class="sec" style="padding-left:0">${vids.length} Video${vids.length === 1 ? '' : 's'}</div><div class="card">${vidSrc
+            .map((f, i) => `<button type="button" class="row" data-lplay="${esc(f.path)}">${icon('play.fill', 18)}<span style="flex:1">Video ${i + 1}</span><span style="color:var(--label-2)">${bytesLabel(vids[i]?.bytes ?? 0)}</span></button>`)
+            .join('')}</div>`
+        : ''
+    }${photos.length ? `<div class="sec" style="padding-left:0">${photos.length} Photo${photos.length === 1 ? '' : 's'}</div><div class="tn-m-grid g3">${photoSrc.map((src, i) => `<button type="button" class="tn-m-ph" data-lph="${i}"><img src="${esc(src)}" alt="" loading="lazy" decoding="async" data-fade></button>`).join('')}</div>` : ''}`;
+    fadeIn(p.body);
+  })().catch((err: unknown) => (p.body.innerHTML = errBox(err, '', true)));
+  p.body.addEventListener('click', (ev) => {
+    const t = ev.target as Element;
+    const play = t.closest<HTMLElement>('[data-lplay]');
+    if (play) {
+      void upscaleOn().then((upscale) => TachiNative.playVideo({ url: `file://${play.dataset.lplay ?? ''}`, headers: {}, startAt: 0, upscale })).catch((err: unknown) => toast(errText(err), true));
+      return;
+    }
+    const ph = t.closest<HTMLElement>('[data-lph]');
+    if (ph) openViewer(photoSrc.map((url) => ({ url })), Number(ph.dataset.lph));
+  });
+  del.addEventListener('click', () => {
+    void confirmStep('Remove Download?', 'The files are deleted from this phone.', 'Remove').then(async (ok) => {
+      if (!ok) return;
+      await TachiNative.deleteDownload({ id: x.id }).catch(() => undefined);
+      await callCore('media.downloadRemove', { id: x.id }).catch(() => undefined);
+      for (const w of downloadWatchers) w();
+      toast('Download removed');
+      p.close();
+    });
+  });
+  return p;
+}
+
 /** ERO → Saved: my saved posts from every source, newest first (All / Videos / Photos; a video opens the swipe feed). */
 export function openSaved(): Panel {
   ensureStyle();
@@ -2484,14 +2892,21 @@ export function openSaved(): Panel {
 
 /** ERO → Watch: the newest videos of every source, one swipe feed (sources interleaved, a failing source skipped). */
 function openWatchAll(sources: MediaSourceInfo[]): Panel | null {
-  const first = sources[0];
+  return openMixedFeed('Watch', sources.map((s) => ({ source: s, load: (page) => callCore<MediaPage<MediaPost>>('media.latest', { sourceId: s.id, page, filter: 'video' }) })));
+}
+
+/** One swipe feed over several sources' lists: their videos interleaved page by page; a failing source is skipped. */
+function openMixedFeed(title: string, parts: { source: MediaSourceInfo; load: FeedLoader }[]): Panel | null {
+  const first = parts[0]?.source;
   if (!first) return null;
   const done = new Set<string>();
-  return openFeed(first, 'Watch', async (page) => {
+  const sources = parts.map((x) => x.source);
+  const loaders = new Map(parts.map((x) => [x.source.id, x.load]));
+  return openFeed(first, title, async (page) => {
     const live = sources.filter((s) => !done.has(s.id));
     const pages = await Promise.all(
       live.map((s) =>
-        callCore<MediaPage<MediaPost>>('media.latest', { sourceId: s.id, page, filter: 'video' })
+        (loaders.get(s.id) as FeedLoader)(page)
           .then((r) => ({ s, r }))
           .catch(() => ({ s, r: null as MediaPage<MediaPost> | null })),
       ),
@@ -2522,6 +2937,27 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   let active = -1;
   let closed = false;
   let muted = localStorage.getItem(FEED_MUTE_KEY) === '1';
+  // Where I was in this feed last time (same list = same source + title), for a week; restored as pages load.
+  const placeKey = `tachinovel.v2.feedPlace:${source.id}:${title}`;
+  let restoreId: string | null = null;
+  if (!start) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(placeKey) ?? 'null') as { id?: string; at?: number } | null;
+      if (saved?.id && saved.at && Date.now() - saved.at < 7 * 86_400_000) restoreId = saved.id;
+    } catch {
+      // nothing saved
+    }
+  }
+  // Videos pick up where I stopped (watch history, every screen), and loop or move on when they end (ERO setting).
+  const resumeMap = new Map<string, number>();
+  let endMode: 'loop' | 'next' = 'next';
+  void Promise.all([callCore<HistoryEntry[]>('media.history').catch(() => [] as HistoryEntry[]), callCore<{ feedEnd: 'loop' | 'next' }>('media.prefs').catch(() => ({ feedEnd: 'next' as const }))]).then(([hist, prefs]) => {
+    endMode = prefs.feedEnd;
+    for (const h of hist) {
+      const at = resumeAt(h.position, h.duration);
+      if (at > 0) resumeMap.set(`${h.sourceId}|${h.post.id}`, at);
+    }
+  });
   const drawMute = (): void => {
     muteBtn.innerHTML = icon(muted ? 'speaker.slash.fill' : 'speaker.wave.2.fill', 18);
     muteBtn.setAttribute('aria-label', muted ? 'Sound off' : 'Sound on');
@@ -2563,6 +2999,15 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       for (let k = start; k < posts.length; k++) {
         const el = slideOf(k);
         if (el) io.observe(el);
+      }
+      if (restoreId) {
+        const at = posts.findIndex((x) => x.id === restoreId);
+        if (at >= 0) {
+          restoreId = null;
+          const to = at;
+          requestAnimationFrame(() => (feed.scrollTop = to * feed.clientHeight));
+        } else if (page > 6 || !hasNext) restoreId = null;
+        else setTimeout(() => void more(), 0);
       }
       if (posts.length === 0) {
         feed.innerHTML = `<div class="tn-m-sempty">${emptyHtml('No Videos', `Nothing to watch here${hasNext ? ' yet' : ''}.`)}</div>`;
@@ -2645,7 +3090,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     try {
       const s = await streamOf(i);
       if (closed || active !== i || !el.isConnected) return;
-      if (s.headers && Object.keys(s.headers).length) {
+      if (needsNative(s)) {
         // Needs request headers: only the native player can send them (one tap, full screen).
         showState(el, `<button type="button" class="btn" style="width:auto;margin:0" data-snative="${i}">${icon('play.fill', 16)} Play</button>`);
         return;
@@ -2655,6 +3100,14 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       v.setAttribute('playsinline', '');
       v.muted = muted;
       v.preload = 'auto';
+      v.loop = endMode === 'loop';
+      const resume = resumeMap.get(`${srcOf(posts[i]).id}|${posts[i]?.id ?? ''}`);
+      if (resume) {
+        const vv = v;
+        vv.addEventListener('loadedmetadata', () => {
+          if (vv.currentTime < 1 && Number.isFinite(vv.duration) && resume < vv.duration - 3) vv.currentTime = resume;
+        }, { once: true });
+      }
       v.addEventListener('playing', () => {
         showState(el, '');
         el.querySelector('img')?.classList.add('is-hidden');
@@ -2735,7 +3188,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     const nat = t.closest<HTMLElement>('[data-snative]');
     if (nat) {
       const i = Number(nat.dataset.snative);
-      void Promise.all([streamOf(i), upscaleOn()]).then(([s, upscale]) => TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: 0, upscale })).catch((err: unknown) => toast(errText(err), true));
+      void Promise.all([streamOf(i), upscaleOn()]).then(([s, upscale]) => TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: 0, upscale, ...(s.retag ? { retag: true } : {}) })).catch((err: unknown) => toast(errText(err), true));
       return;
     }
     if (t.closest('button, a')) return;
@@ -2769,6 +3222,14 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     closed = true;
     io.disconnect();
     document.removeEventListener('visibilitychange', onHide);
+    const here = posts[active];
+    if (here) {
+      try {
+        localStorage.setItem(placeKey, JSON.stringify({ id: here.id, at: Date.now() }));
+      } catch {
+        // storage full: no place memory
+      }
+    }
     for (const el of feed.querySelectorAll<HTMLElement>('[data-slide]')) unload(Number(el.dataset.slide));
   });
   if (start && start.posts.length) {
@@ -2818,13 +3279,30 @@ function rememberSearch(q: string): void {
   }
 }
 
+/** Sorts a loaded row by what the app knows (unknown values last); relevance/views/rating keep the site's order. */
+function sortLoaded(items: MediaPost[], sort: MediaFilters['sort']): MediaPost[] {
+  const by = (v: (p: MediaPost) => number | undefined, desc: boolean): MediaPost[] =>
+    [...items].sort((a, b) => {
+      const x = v(a);
+      const y = v(b);
+      if (x === undefined || y === undefined) return x === undefined ? (y === undefined ? 0 : 1) : -1;
+      return desc ? y - x : x - y;
+    });
+  if (sort === 'longest') return by((p) => p.durationSec, true);
+  if (sort === 'shortest') return by((p) => p.durationSec, false);
+  if (sort === 'quality') return by((p) => p.height, true);
+  if (sort === 'newest') return by((p) => (p.date ? Date.parse(p.date) || undefined : undefined), true);
+  return items;
+}
+
 /** What the filter sheet offers across every source: anything at least one source can do. */
 function allSections(list: MediaSourceInfo[]): FilterSections {
   const per = list.map((s) => sectionsFor(s.filters, seenOf(s.id), true));
-  const sorts = MEDIA_SORT_ORDER.filter((k) => per.some((x) => x.sorts.includes(k)));
+  // Search All sorts each row itself (lengths, qualities and dates it has), so every sort is offered there.
+  const sorts = MEDIA_SORT_ORDER.filter((k) => k !== 'views' && k !== 'rating' ? true : per.some((x) => x.sorts.includes(k)));
   return { sorts, length: per.some((x) => x.length), quality: per.some((x) => x.quality), within: per.some((x) => x.within), type: true };
 }
-const MEDIA_SORT_ORDER = ['relevance', 'newest', 'views', 'rating', 'longest'] as const;
+const MEDIA_SORT_ORDER = ['relevance', 'newest', 'views', 'rating', 'longest', 'shortest', 'quality'] as const;
 
 /**
  * A length or quality filter on a source that can't apply it and whose post lacks the fact: hidden here, so a
@@ -2873,7 +3351,7 @@ export function openGallerySearch(initial = ''): Panel {
 
   const list = (): MediaSourceInfo[] => sources ?? [];
   void genresForSearch();
-  p.body.innerHTML = `<div class="tn-m-search"><div class="search tn-m-sfield" role="search"><div class="search-box">${icon('magnifyingglass', 16, 'search-icon')}<input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search every gallery source" placeholder="Search every gallery source" data-search></div></div>${filterButton(filters)}</div>${filterSummary(filters)}<div data-results></div>`;
+  p.body.innerHTML = `<div class="tn-m-search"><div class="search tn-m-sfield" role="search"><div class="search-box">${icon('magnifyingglass', 16, 'search-icon')}<input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search every gallery source" placeholder="Search every gallery source" data-search></div></div>${filterButton(filters)}<button type="button" class="tn-m-wbtn" data-swatch aria-label="Watch the videos found, swipe feed">${icon('play.fill', 14)}Watch</button></div>${filterSummary(filters)}<div data-results></div>`;
   const input = p.body.querySelector<HTMLInputElement>('[data-search]') as HTMLInputElement;
   const results = p.body.querySelector<HTMLElement>('[data-results]') as HTMLElement;
 
@@ -2981,10 +3459,13 @@ export function openGallerySearch(initial = ''): Panel {
           .then((res) => {
             if (gen !== mine) return;
             noteMeta(s.id, res.items);
-            const items = rankByMatch(
-              res.items.filter((x) => strictPass(x, f, sec, s.filters)),
-              query,
-              (x) => `${x.title} ${(x.groups ?? []).map((g) => g.name).join(' ')}`,
+            const items = sortLoaded(
+              rankByMatch(
+                res.items.filter((x) => strictPass(x, f, sec, s.filters)),
+                query,
+                (x) => `${x.title} ${(x.groups ?? []).map((g) => g.name).join(' ')}`,
+              ),
+              f.sort,
             );
             if (!items.length) {
               section.remove();
@@ -3106,6 +3587,22 @@ export function openGallerySearch(initial = ''): Panel {
       return;
     }
     if (t.closest('[data-fclear]')) setFilters({});
+    if (t.closest('[data-swatch]')) {
+      const q = input.value.trim();
+      if (!q) {
+        toast('Search for something first');
+        return;
+      }
+      if (!tapOk()) return;
+      const f = fitTo(filters, allSections(list()));
+      openMixedFeed(
+        `“${q}”`,
+        list().map((s) => ({
+          source: s,
+          load: (page: number) => callCore<MediaPage<MediaPost>>('media.search', { sourceId: s.id, query: q, page, filters: { ...fitTo(f, { ...sectionsFor(s.filters, seenOf(s.id), true), type: true }), type: 'video' } }),
+        })),
+      );
+    }
   });
   const setFilters = (next: MediaFilters): void => {
     if (JSON.stringify(next) === JSON.stringify(filters)) return;

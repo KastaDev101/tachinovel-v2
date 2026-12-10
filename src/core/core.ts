@@ -27,7 +27,7 @@ import { createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { type CheckResult, Ota } from './ota/ota.ts';
 import type { GroupKind, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
-import { type FollowEntry, type GenreEntry, type HistoryEntry, type MediaHostLib, type MediaPrefs, type SavedEntry, MediaService, type MediaSourceInfo } from './media/service.ts';
+import { type FollowEntry, type GenreEntry, type HistoryEntry, type MediaHostLib, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, MediaService, type MediaSourceInfo } from './media/service.ts';
 
 /** v2-only methods (not in v1's BridgeMethods). Same envelope format. */
 export interface V2Methods {
@@ -95,6 +95,9 @@ export interface V2Methods {
   /** A post's photos and videos (also records it in history); `position` = saved video resume point. */
   'media.post': { args: { sourceId: string; postId: string; peek?: boolean }; result: MediaPostDetail & { position?: number; duration?: number; following: string[]; saved: boolean } };
   'media.saved': { args: void; result: SavedEntry[] };
+  'media.downloads': { args: void; result: DownloadEntry[] };
+  'media.downloadAdd': { args: { sourceId: string; post: MediaPost; id: string; files: { name: string; kind: 'photo' | 'video'; bytes: number }[] }; result: DownloadEntry };
+  'media.downloadRemove': { args: { id: string }; result: { removed: boolean } };
   'media.save': { args: { sourceId: string; post: MediaPost; on: boolean }; result: { saved: boolean } };
   'media.video': { args: { sourceId: string; ref: string }; result: MediaStream };
   'media.progress': { args: { sourceId: string; postId: string; position: number; duration?: number }; result: void };
@@ -104,6 +107,7 @@ export interface V2Methods {
   'media.verify': { args: { sourceId: string }; result: { passed: boolean } };
   'media.image': { args: { sourceId: string; url: string }; result: { type: string; base64: string } };
   'media.prefs': { args: void; result: MediaPrefs };
+  'media.hide': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: HiddenEntry[] };
   'media.setPrefs': { args: Partial<MediaPrefs>; result: MediaPrefs };
   'media.durations': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
   'media.genres': { args: { refresh?: boolean } | undefined; result: { genres: GenreEntry[]; categories: GenreEntry[]; sources: string[]; failed: string[] } };
@@ -401,8 +405,12 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.history.clear': (args) => (personal(), media.clearHistory(typeof args?.sourceId === 'string' ? args.sourceId : undefined, typeof args?.postId === 'string' ? args.postId : undefined)),
     'media.follows': () => (personal(), media.follows()),
     'media.saved': () => (personal(), media.saved()),
+    'media.downloads': () => (personal(), media.downloads()),
+    'media.downloadAdd': (args) => (personal(), media.downloadAdd(sid(args), args.post, args.id, args.files)),
+    'media.downloadRemove': (args) => (personal(), media.downloadRemove(args.id)),
     'media.save': (args) => (personal(), media.save(sid(args), args.post, args.on)),
     'media.prefs': () => (personal(), media.prefs()),
+    'media.hide': (args) => (personal(), media.hide(typeof args.sourceId === 'string' ? args.sourceId : '', args.group, args.on)),
     'media.setPrefs': (args) => (personal(), media.setPrefs(args)),
     'media.durations': (args) => (personal(), media.durationsOf(sid(args), args.ids)),
     'media.genres': (args) => (personal(), media.genres(args?.refresh === true)),

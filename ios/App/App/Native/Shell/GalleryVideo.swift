@@ -2,7 +2,8 @@
 //  GalleryVideo.swift — the native full-screen player for Browse › Galleries videos whose stream only plays
 //  with a request header (a Referer) that the web view's <video> element can't send. JS side:
 //  TachiNative.playVideo (src/ui/native/prelude.ts) from src/ui/media/media-ui.ts; streams without headers
-//  keep playing inline in the page.
+//  keep playing inline in the page. Also plays saved downloads (file:// inside GalleryDownloads, checked by
+//  CorePlugin) and HEVC MP4s tagged 'hev1' through RetagLoader (retag; GalleryRetag.swift).
 //
 
 import AVFoundation
@@ -16,6 +17,9 @@ final class GalleryVideoController: AVPlayerViewController {
     var onProgress: ((Double, Double) -> Void)?
     /// Sharpens 720p-and-below videos while this player is up (SuperRes.swift); nil when off or unavailable.
     var superRes: (any SuperResHandle)?
+    /// The 'hev1' → 'hvc1' resource loader (GalleryRetag.swift) when retagging: AVAssetResourceLoader holds its
+    /// delegate weakly, so the player keeps it here; stopped when the player closes.
+    var retagLoader: RetagLoader?
     private var timeObserver: Any?
     private var resignObserver: NSObjectProtocol?
 
@@ -41,7 +45,8 @@ final class GalleryVideoController: AVPlayerViewController {
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 5, preferredTimescale: 600), queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reportProgress() }
         }
-        resignObserver = NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+        let resign = UIApplication.willResignActiveNotification
+        resignObserver = NotificationCenter.default.addObserver(forName: resign, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.reportProgress() }
         }
     }
@@ -75,6 +80,8 @@ final class GalleryVideoController: AVPlayerViewController {
         superRes = nil
         let (position, duration) = where_()
         player?.pause()
+        retagLoader?.stop()
+        retagLoader = nil
         report(position, duration)
     }
 }
@@ -89,16 +96,31 @@ enum GalleryVideo {
         }
     }
 
+    /// `url` is https, or a file:// already checked to be inside GalleryDownloads (played with no headers).
+    /// `retag`: an https MP4 tagged 'hev1' goes through RetagLoader (not for HLS playlists or files).
     @MainActor
-    static func present(from presenter: UIViewController, url: URL, headers: [String: String], startAt: Double, upscale: Bool = true,
+    static func present(from presenter: UIViewController, url: URL, headers: [String: String], startAt: Double,
+                        upscale: Bool = true, retag: Bool = false,
                         onProgress: @escaping (Double, Double) -> Void,
                         onClose: @escaping (Double, Double) -> Void) {
-        // Cookies a passed site check left (BrowserFetcher copies them into the shared jar) go along too.
-        var options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": safeHeaders(headers)]
-        if let cookies = HTTPCookieStorage.shared.cookies(for: url), !cookies.isEmpty {
-            options[AVURLAssetHTTPCookiesKey] = cookies
+        let asset: AVURLAsset
+        var loader: RetagLoader?
+        if url.isFileURL {
+            asset = AVURLAsset(url: url)
+        } else if retag, url.pathExtension.lowercased() != "m3u8", let custom = RetagLoader.assetURL(for: url) {
+            // Cookies come from the shared jar in the loader's own URLSession.
+            let made = RetagLoader(source: url, headers: safeHeaders(headers))
+            asset = AVURLAsset(url: custom)
+            asset.resourceLoader.setDelegate(made, queue: made.queue)
+            loader = made
+        } else {
+            // Cookies a passed site check left (BrowserFetcher copies them into the shared jar) go along too.
+            var options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": safeHeaders(headers)]
+            if let cookies = HTTPCookieStorage.shared.cookies(for: url), !cookies.isEmpty {
+                options[AVURLAssetHTTPCookiesKey] = cookies
+            }
+            asset = AVURLAsset(url: url, options: options)
         }
-        let asset = AVURLAsset(url: url, options: options)
         let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
         if startAt > 0 {
             player.seek(to: CMTime(seconds: startAt, preferredTimescale: 600))
@@ -114,6 +136,7 @@ enum GalleryVideo {
         controller.modalPresentationStyle = .fullScreen
         controller.onClose = onClose
         controller.onProgress = onProgress
+        controller.retagLoader = loader
         if upscale { controller.superRes = SuperRes.attach(to: controller, player: player) }
         presenter.present(controller, animated: true) {
             player.play()

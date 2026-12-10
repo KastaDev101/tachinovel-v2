@@ -61,7 +61,7 @@ const BUDGETS_KB: Record<string, number> = {
   // download screens next.
   // 825 → 850 (2026-12-09): Browse › Galleries (media/media-ui.ts: grids, preview, player, photo viewer, ~25 KB).
   // 850 → 880 (2026-12-09): Galleries filters sheet, universal search, genre merge/split, Sign In (~11 KB).
-  'index.html': 900, // 2026-12-09: + ERO tab, genre categories, own video controls, no-share guard
+  'index.html': 960, // 2026-12-09: + ERO tab, genre categories, own video controls, no-share guard; + history, downloads, hide, reels (910 KB)
   'core/core.js': 900,
   'core/lib/declarative-host.js': 700,
   'core/lib/plugin-host.js': 1200,

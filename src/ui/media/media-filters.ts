@@ -10,6 +10,8 @@ export const SORT_LABELS: Record<MediaSort, string> = {
   views: 'Most Viewed',
   rating: 'Top Rated',
   longest: 'Longest',
+  shortest: 'Shortest',
+  quality: 'Highest Quality',
 };
 
 /** Length buckets: [label, minMinutes, maxMinutes]. */
@@ -48,7 +50,8 @@ export interface FilterSections {
 export function sectionsFor(support: MediaFilterSupport | undefined, seen: { length: boolean; height: boolean }, searching: boolean): FilterSections {
   const sorts = (support?.sorts ?? []).filter((s) => searching || s !== 'relevance');
   return {
-    sorts: sorts.length > 0 ? sorts : seen.length ? ['longest'] : [],
+    // The app's own sorts work on any source whose lengths / qualities it knows.
+    sorts: [...sorts, ...(seen.length && !sorts.includes('longest') ? (['longest'] as MediaSort[]) : []), ...(seen.length ? (['shortest'] as MediaSort[]) : []), ...(support?.quality === true || seen.height ? (['quality'] as MediaSort[]) : [])],
     // Every source: the core learns lengths a list doesn't show from the post pages.
     length: true,
     quality: support?.quality === true || seen.height,

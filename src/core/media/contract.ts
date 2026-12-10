@@ -27,8 +27,10 @@ export const DEFAULT_KINDS: readonly GroupKind[] = ['person', 'series'];
 export type PostFilter = 'all' | 'video' | 'photo';
 
 /** Order of a post list. relevance = the site's best match (searches); newest first; views, rating = most popular. */
-export type MediaSort = 'relevance' | 'newest' | 'views' | 'rating' | 'longest';
-export const MEDIA_SORTS: readonly MediaSort[] = ['relevance', 'newest', 'views', 'rating', 'longest'];
+export type MediaSort = 'relevance' | 'newest' | 'views' | 'rating' | 'longest' | 'shortest' | 'quality';
+export const MEDIA_SORTS: readonly MediaSort[] = ['relevance', 'newest', 'views', 'rating', 'longest', 'shortest', 'quality'];
+/** Sorts the app does itself on what it has loaded (by known length / height); never sent to a source. */
+export const APP_SORTS: readonly MediaSort[] = ['shortest', 'quality'];
 /** Posted within the last day/week/month/year. */
 export type MediaWithin = 'day' | 'week' | 'month' | 'year';
 export const MEDIA_WITHIN: readonly MediaWithin[] = ['day', 'week', 'month', 'year'];
@@ -121,6 +123,8 @@ export interface MediaStream {
   poster?: string;
   /** Request headers the stream needs (unused by the WebView player; kept for a native player). */
   headers?: Record<string, string>;
+  /** An MP4 whose HEVC track is tagged 'hev1': only the native player can play it (it re-tags it to 'hvc1'). */
+  retag?: boolean;
 }
 
 export interface MediaPage<T> {
