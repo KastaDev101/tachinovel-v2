@@ -121,6 +121,8 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         let upscale = call.getBool("upscale", true)
         let retag = !url.isFileURL && call.getBool("retag", false)
         let bridge = self.bridge
+        let sentHeaders = headers
+        nonisolated(unsafe) weak var plugin = self
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 guard var presenter = bridge?.viewController else {
@@ -135,13 +137,13 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     }
                     presenter = top
                 }
-                let onProgress: (Double, Double) -> Void = { [weak self] position, duration in
-                    self?.notifyListeners("galleryVideoProgress", data: ["position": position, "duration": duration])
+                let onProgress: (Double, Double) -> Void = { position, duration in
+                    plugin?.notifyListeners("galleryVideoProgress", data: ["position": position, "duration": duration])
                 }
                 let onClose: (Double, Double) -> Void = { position, duration in
                     call.resolve(["position": position, "duration": duration])
                 }
-                GalleryVideo.present(from: presenter, url: url, headers: headers, startAt: startAt,
+                GalleryVideo.present(from: presenter, url: url, headers: sentHeaders, startAt: startAt,
                                      upscale: upscale, retag: retag, onProgress: onProgress, onClose: onClose)
             }
         }

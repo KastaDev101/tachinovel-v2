@@ -98,8 +98,10 @@ describe('Pronounce a name from the reader (PC shell)', () => {
     const fits = await shell.page.evaluate(() => {
       const bar = document.querySelector('[data-testid="reader-quote-bar"]');
       const r = bar?.getBoundingClientRect();
-      const tops = [...(bar?.querySelectorAll('.rd-quote-btn') ?? [])].map((b) => Math.round(b.getBoundingClientRect().top));
-      return !!r && r.left >= 0 && r.right <= innerWidth && tops.length === 3 && new Set(tops).size === 1;
+      // Sharing is off app-wide (no-share.ts hides v1's Share quote), so the bar holds Copy and Pronounce, side by side.
+      const tops = [...(bar?.querySelectorAll('.rd-quote-btn:not([hidden])') ?? [])].map((b) => Math.round(b.getBoundingClientRect().top));
+      const shareHidden = bar?.querySelector('[data-testid="reader-quote-share"]')?.hasAttribute('hidden') ?? true;
+      return !!r && r.left >= 0 && r.right <= innerWidth && shareHidden && tops.length === 2 && new Set(tops).size === 1;
     });
     expect(fits).toBe(true);
     // A whole sentence isn't a name: no Pronounce.

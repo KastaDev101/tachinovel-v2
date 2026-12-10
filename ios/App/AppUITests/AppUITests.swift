@@ -452,11 +452,11 @@ extension AppUITests {
             try require(novel, "the restored sample novel (run after testRestoreReadAndListen)", timeout: 15)
         }
         try documentPicker()
-        try step("share sheet") {
+        try step("no share button") {
             try toMoreRoot()
             try tapTab("Library", until: novel)
             try tap(novel, "\"Alpha Story…\"", timeout: 30, until: element(beginning: "Resume"))
-            try shareSheet()
+            try noShareButton()
         }
         try step("reader settings") { try readerSettings() }
         try step("listen and the car player") { try listenControls() }
@@ -503,17 +503,11 @@ extension AppUITests {
         }
     }
 
-    /// Novel page › Share › close it: Close, or a tap outside (iOS 26 shows a popover without Close).
-    private func shareSheet() throws {
-        try tapOnce(element(label: "Share"), "\"Share\"", timeout: 20)
-        let sheet = app.otherElements["ActivityListView"]
-        requireSystem(sheet, "the share sheet", timeout: 20)
-        shot("12-share-sheet")
-        let close = app.buttons["Close"]
-        let outside = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
-        if close.exists { tapSystem(close, "the share sheet's Close") } else { outside.tap() }
-        XCTAssertTrue(waitUntilGone(sheet, timeout: 15), "the share sheet should close")
-        try require(element(beginning: "Resume"), "the novel page after the share sheet", timeout: 15)
+    /// The owner's rule: the app has no Share button anywhere (the novel page used to have one).
+    private func noShareButton() throws {
+        try require(element(beginning: "Resume"), "the novel page", timeout: 15)
+        shot("12-novel-page-no-share")
+        XCTAssertFalse(element(label: "Share").exists, "the novel page must not offer Share")
     }
 
     /// Into the reader at chapter 1 from the novel page, or from the tab bar after a page reload.
