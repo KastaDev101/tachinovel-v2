@@ -11,6 +11,8 @@ import { activeCount, type FilterSections, LENGTHS, QUALITIES, SORT_LABELS, WITH
 interface Props {
   initial: MediaFilters;
   sections: FilterSections;
+  /** What "no sort picked" means here (e.g. Most Popular), shown as the first sort choice. */
+  defaultLabel: string;
   onDone: (f: MediaFilters | null) => void;
 }
 
@@ -95,7 +97,7 @@ function FilterSheet(props: Props) {
         {s.sorts.length > 0 && (
           <Chips
             label="Sort By"
-            options={[['Default', undefined] as const, ...s.sorts.map((k) => [SORT_LABELS[k], k] as const)]}
+            options={[[props.defaultLabel, undefined] as const, ...s.sorts.map((k) => [SORT_LABELS[k], k] as const)]}
             value={f.sort}
             onPick={(v) => set({ sort: v })}
           />
@@ -108,7 +110,7 @@ function FilterSheet(props: Props) {
 }
 
 /** Opens the sheet; resolves with the new filters, or null if nothing should change. */
-export function openFilterSheet(initial: MediaFilters, sections: FilterSections): Promise<MediaFilters | null> {
+export function openFilterSheet(initial: MediaFilters, sections: FilterSections, defaultLabel = 'Default'): Promise<MediaFilters | null> {
   return new Promise((resolve) => {
     const host = document.createElement('div');
     document.body.append(host);
@@ -116,6 +118,7 @@ export function openFilterSheet(initial: MediaFilters, sections: FilterSections)
       <FilterSheet
         initial={initial}
         sections={sections}
+        defaultLabel={defaultLabel}
         onDone={(f) => {
           render(null, host);
           host.remove();

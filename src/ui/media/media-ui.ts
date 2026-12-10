@@ -629,6 +629,9 @@ export const MEDIA_STATE_CHANGED = 'tn-media-state-changed';
 
 /** ERO setting: lists and searches with no sort picked show the most popular first (core does the ordering). */
 let listOrder: 'popular' | 'match' = 'popular';
+function defaultOrderLabel(): string {
+  return listOrder === 'popular' ? 'Most Popular' : 'Site Order';
+}
 export function setListOrder(v: 'popular' | 'match'): void {
   listOrder = v;
 }
@@ -1489,7 +1492,8 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
     }
     if (t.closest('[data-filters]')) {
       if (!tapOk()) return;
-      void openFilterSheet(fitTo(filters, sections()), sections()).then((next) => {
+      const ownOrder = tab !== 'latest' || !!source.latestLabel;
+      void openFilterSheet(fitTo(filters, sections()), sections(), ownOrder && !query ? 'Default' : defaultOrderLabel()).then((next) => {
         if (!next || !p.body.isConnected) return;
         setFilters(next);
       });
@@ -1645,7 +1649,7 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
     const t = ev.target as Element;
     if (t.closest('[data-filters]')) {
       if (!tapOk()) return;
-      void openFilterSheet(fitTo(filters, sections()), sections()).then((next) => {
+      void openFilterSheet(fitTo(filters, sections()), sections(), defaultOrderLabel()).then((next) => {
         if (!next || !p.body.isConnected || JSON.stringify(next) === JSON.stringify(fitTo(filters, sections()))) return;
         filters = next;
         saveFilters(source.id, filters);
@@ -3586,7 +3590,7 @@ export function openGallerySearch(initial = ''): Panel {
     if (t.closest('[data-filters]')) {
       if (!tapOk()) return;
       const sec = allSections(list());
-      void openFilterSheet(fitTo(filters, sec), sec).then((next) => {
+      void openFilterSheet(fitTo(filters, sec), sec, defaultOrderLabel()).then((next) => {
         if (!next || !p.body.isConnected) return;
         setFilters(next);
       });
