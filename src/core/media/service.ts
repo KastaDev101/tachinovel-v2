@@ -127,6 +127,7 @@ const hideKey = (name: string): string => name.trim().toLowerCase();
 const MAX_DURATIONS = 5000;
 /** Post pages read per list page to learn lengths (3 at a time) while a length filter is on. */
 const DURATION_LOOKUPS = 24;
+const LENGTHS_PER_CALL = 12;
 /** ~15 MB images at most (base64). */
 const MAX_IMAGE_BASE64 = 20_000_000;
 
@@ -917,6 +918,41 @@ export class MediaService {
       res = { ...res, items: res.items.filter((x) => !(x.groups ?? []).some(hid)) };
     }
     return applyFilters(res, f, this.d.now());
+  }
+
+  /**
+   * Lengths of videos a list showed none for (tiles on screen ask): remembered ones at once, the rest read from
+   * their post pages (at most LENGTHS_PER_CALL a call, 3 at a time) and remembered in media/durations.json.
+   */
+  async lengths(sourceId: string, ids: unknown): Promise<Record<string, number>> {
+    const list = (Array.isArray(ids) ? ids : []).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length < 300).slice(0, LENGTHS_PER_CALL);
+    const a = await this.adapter(sourceId);
+    const known = await this.knownDurations();
+    const out: Record<string, number> = {};
+    const todo: string[] = [];
+    for (const id of list) {
+      const d = known.get(`${sourceId}|${id}`);
+      if (d !== undefined) out[id] = d;
+      else todo.push(id);
+    }
+    let i = 0;
+    const worker = async (): Promise<void> => {
+      while (i < todo.length) {
+        const id = todo[i++] as string;
+        try {
+          const d = cleanDetail(await a.post(id)).durationSec;
+          if (d !== undefined) {
+            out[id] = d;
+            this.rememberDuration(sourceId, id, d);
+          }
+        } catch (err) {
+          this.d.log('warn', `media: length of ${sourceId} post not found: ${String(err)}`);
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    if (this.durationsDirty) await this.saveDurations();
+    return out;
   }
 
   /** Hide or unhide a person/series (this source) or a genre (every source). */

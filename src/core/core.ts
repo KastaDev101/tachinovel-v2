@@ -95,6 +95,7 @@ export interface V2Methods {
   /** A post's photos and videos (also records it in history); `position` = saved video resume point. */
   'media.post': { args: { sourceId: string; postId: string; peek?: boolean }; result: MediaPostDetail & { position?: number; duration?: number; following: string[]; saved: boolean } };
   'media.saved': { args: void; result: SavedEntry[] };
+  'media.lengths': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
   'media.downloads': { args: void; result: DownloadEntry[] };
   'media.downloadAdd': { args: { sourceId: string; post: MediaPost; id: string; files: { name: string; kind: 'photo' | 'video'; bytes: number }[] }; result: DownloadEntry };
   'media.downloadRemove': { args: { id: string }; result: { removed: boolean } };
@@ -405,6 +406,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.history.clear': (args) => (personal(), media.clearHistory(typeof args?.sourceId === 'string' ? args.sourceId : undefined, typeof args?.postId === 'string' ? args.postId : undefined)),
     'media.follows': () => (personal(), media.follows()),
     'media.saved': () => (personal(), media.saved()),
+    'media.lengths': (args) => (personal(), media.lengths(sid(args), args.ids)),
     'media.downloads': () => (personal(), media.downloads()),
     'media.downloadAdd': (args) => (personal(), media.downloadAdd(sid(args), args.post, args.id, args.files)),
     'media.downloadRemove': (args) => (personal(), media.downloadRemove(args.id)),

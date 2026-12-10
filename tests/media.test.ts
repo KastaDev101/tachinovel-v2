@@ -473,6 +473,12 @@ describe('Galleries inside the personal core', () => {
     await core.call('media.setPrefs', { searchOrder: 'popular' });
   });
 
+  it('answers tile length requests from remembered lengths (and skips bad ids)', async () => {
+    await core.call('media.latest', { sourceId: 'test-media', page: 1, filter: 'all' });
+    const got = await core.call<Record<string, number>>('media.lengths', { sourceId: 'test-media', ids: ['1', '2', '', 42] });
+    expect(got).toMatchObject({ '1': 300, '2': 600 });
+  });
+
   it('hides a person everywhere on that source, and shows it again', async () => {
     await core.call('media.hide', { sourceId: 'test-media', group: { kind: 'person', id: 'p1', name: 'Ann' }, on: true });
     const hidden = await core.call<{ items: unknown[] }>('media.latest', { sourceId: 'test-media', page: 1, filter: 'all' });

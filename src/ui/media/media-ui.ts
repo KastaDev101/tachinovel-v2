@@ -173,7 +173,7 @@ const CSS = `
 .tn-m-tile.tn-m-tile:active,.tn-m-tile.tn-m-tile.is-held{transform:scale(.96)}
 .tn-m-tile.tn-m-tile img,.tn-m-av img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s;-webkit-user-drag:none;pointer-events:none}
 .tn-m-tile.tn-m-tile img.is-in,.tn-m-av img.is-in,.tn-m-ph.tn-m-ph img.is-in{opacity:1}
-.tn-m-cap{position:absolute;left:0;right:0;bottom:0;padding:28px 10px 0;border-bottom:9px solid transparent;background:linear-gradient(transparent,rgba(0,0,0,.78));color:#fff;
+.tn-m-cap{position:absolute;left:0;right:0;bottom:0;padding:28px 10px 0;border-bottom:9px solid transparent;background:linear-gradient(transparent,rgba(0,0,0,.78));background-origin:border-box;color:#fff;
   font-size:var(--fs-footnote);line-height:1.25;text-align:left;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tn-m-badge{position:absolute;top:8px;left:8px;display:flex;align-items:center;gap:4px;padding:3px 8px;border-radius:10px;
   background:rgba(0,0,0,.55);color:#fff;font-size:12px;font-weight:600;-webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px)}
@@ -184,14 +184,16 @@ const CSS = `
 .tn-m-gcard.tn-m-gcard:active .tn-m-av{transform:scale(.96)}
 .tn-m-gname{font-size:var(--fs-footnote);line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .tn-m-gcount{font-size:12px;color:var(--label-2);margin-top:-4px}
-.tn-m-chips{display:flex;gap:8px;overflow-x:auto;padding:12px 0 2px;margin:0 -16px;padding-left:16px;padding-right:16px;scrollbar-width:none}
+.tn-m-gcard[data-k="person"] .tn-m-av{border-radius:50%}
+.tn-m-grid:has(>.tn-m-gcard){row-gap:20px}
+.tn-m-chips{display:flex;gap:8px;overflow-x:auto;padding:12px 0 2px;margin:0 -16px;padding-left:16px;padding-right:16px;scroll-padding-inline:16px;scrollbar-width:none}
 .tn-m-chips::-webkit-scrollbar{display:none}
 .tn-m-chip.tn-m-chip{flex:none;min-height:34px;padding:0 14px;border-radius:17px;background:var(--bg-grouped-2);color:var(--label);font-size:var(--fs-subhead,15px);white-space:nowrap}
 .tn-m-chip.tn-m-chip{transition:opacity .15s,transform .15s var(--ease-ios)}
 .tn-m-chip.tn-m-chip:active{opacity:.6;transform:scale(.96)}
 .tn-m-chipn{margin-left:6px;color:var(--label-2);font-size:var(--fs-footnote,13px)}
 .tn-m-chip.tn-m-chip.on{background:var(--tint);color:var(--on-tint);font-weight:600}
-.tn-m-shelf{display:flex;gap:10px;overflow-x:auto;margin:0 -16px;padding:4px 16px 2px;scrollbar-width:none;scroll-snap-type:x proximity}
+.tn-m-shelf{display:flex;gap:10px;overflow-x:auto;margin:0 -16px;padding:4px 16px 2px;scroll-padding-inline:16px;scrollbar-width:none;scroll-snap-type:x proximity}
 .tn-m-shelf::-webkit-scrollbar{display:none}
 .tn-m-shelf>*{flex:none;scroll-snap-align:start}
 .tn-m-shelf>.tn-m-tile.tn-m-tile{width:31%}
@@ -201,7 +203,8 @@ const CSS = `
 .tn-m-search .tn-m-sfield{flex:1;min-width:0}
 .tn-m-meta{position:absolute;top:8px;right:8px;display:flex;align-items:center;gap:4px;padding:3px 7px;border-radius:9px;background:rgba(0,0,0,.62);color:#fff;
   font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none}
-.tn-m-meta b{font-weight:800;color:#ffd60a}
+.tn-m-meta b{font-weight:700;color:rgba(255,255,255,.78)}
+.tn-m-meta b+span::before{content:'';display:inline-block;width:3px;height:3px;border-radius:50%;background:rgba(255,255,255,.6);margin:0 5px 2px 0;vertical-align:middle}
 .tn-m-fbtn.tn-m-fbtn{position:relative;flex:none;display:flex;align-items:center;justify-content:center;width:40px;height:36px;border-radius:10px;background:var(--fill-3);color:var(--tint)}
 .tn-m-fbtn.tn-m-fbtn:active{opacity:.6}
 .tn-m-fbtn.tn-m-fbtn.on{background:var(--tint);color:var(--on-tint)}
@@ -241,11 +244,12 @@ const CSS = `
 .tn-m-fbar span{flex:1;min-width:0;text-align:center;font-weight:600;font-size:15px}
 .tn-m-fbar button{width:38px;height:38px;border-radius:19px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.35)}
 .tn-m-sempty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;color:#fff}
-.tn-m-wbtn.tn-m-wbtn{flex:none;display:flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 12px;border-radius:10px;background:var(--fill-3);color:var(--tint);font-weight:600;font-size:15px}
+.tn-m-wbtn.tn-m-wbtn{flex:none;display:flex;align-items:center;justify-content:center;gap:6px;height:34px;padding:0 14px;border-radius:17px;background:var(--tint);color:var(--on-tint);font-weight:600;font-size:15px}
 .tn-m-wbtn.tn-m-wbtn:active{opacity:.6}
 .tn-m-more{display:flex;justify-content:center;padding:18px 0 4px;color:var(--label-2);font-size:var(--fs-footnote);min-height:24px}
-.tn-m-empty{padding:48px 24px;text-align:center;color:var(--label-2)}
-.tn-m-empty b{display:block;color:var(--label);font-size:var(--fs-headline,17px);margin-bottom:6px}
+.tn-m-empty{padding:64px 28px 48px;text-align:center;color:var(--label-2);font-size:var(--fs-subhead,15px);line-height:1.35;text-wrap:balance}
+.tn-m-empty .tn-m-eic{display:flex;justify-content:center;margin-bottom:14px;color:var(--label-3)}
+.tn-m-empty b{display:block;color:var(--label);font-size:22px;font-weight:700;margin-bottom:8px}
 .tn-m-cats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
 .tn-m-cat.tn-m-cat{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:12px;border-radius:12px;background:var(--fill-secondary,rgba(120,120,128,.16));color:var(--label);text-align:left}
 .tn-m-cat b{font-size:15px;font-weight:600}
@@ -378,6 +382,80 @@ function setImage(el: HTMLImageElement, url: string, sourceId: string | undefine
       if (el.isConnected) el.remove();
     });
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Video lengths a list didn't show: tiles on screen ask the core (post pages, remembered), a few at a time per source.
+const noLengths = new Set<string>(); // sources whose post pages never had a length (asked twice): stop asking
+const lengthMiss = new Map<string, number>();
+const lengthQueue = new Map<string, Set<string>>();
+const lengthBusy = new Set<string>();
+let lengthIO: IntersectionObserver | null = null;
+function lengthTiles(sourceId: string, id: string): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>(`.tn-m-tile[data-lsid="${window.CSS.escape(sourceId)}"][data-post="${window.CSS.escape(id)}"]`)];
+}
+function showLength(tile: HTMLElement, sec: number): void {
+  tile.removeAttribute('data-lsid');
+  let meta = tile.querySelector<HTMLElement>('.tn-m-meta');
+  if (!meta) {
+    meta = document.createElement('span');
+    meta.className = 'tn-m-meta';
+    tile.querySelector('img')?.after(meta);
+  }
+  if (!meta.textContent?.includes(':')) {
+    const t = document.createElement('span');
+    t.textContent = formatDuration(sec);
+    meta.append(t);
+  }
+  // The length pill now says "video": drop the bare play pill (kept when it carries a photo count).
+  const pill = tile.querySelector('.tn-m-badge');
+  if (pill && !/\d/.test(pill.textContent ?? '')) pill.remove();
+}
+function pumpLengths(sourceId: string): void {
+  const q = lengthQueue.get(sourceId);
+  if (!q?.size || lengthBusy.has(sourceId) || noLengths.has(sourceId)) return;
+  const ids = [...q].slice(0, 12);
+  for (const id of ids) q.delete(id);
+  lengthBusy.add(sourceId);
+  void callCore<Record<string, number>>('media.lengths', { sourceId, ids })
+    .then((got) => {
+      const n = Object.keys(got).length;
+      lengthMiss.set(sourceId, n ? 0 : (lengthMiss.get(sourceId) ?? 0) + 1);
+      if ((lengthMiss.get(sourceId) ?? 0) >= 2) noLengths.add(sourceId);
+      for (const [id, sec] of Object.entries(got)) for (const t of lengthTiles(sourceId, id)) showLength(t, sec);
+      for (const id of ids) if (!(id in got)) for (const t of lengthTiles(sourceId, id)) t.removeAttribute('data-lsid');
+    })
+    .catch(() => noLengths.add(sourceId))
+    .finally(() => {
+      lengthBusy.delete(sourceId);
+      setTimeout(() => pumpLengths(sourceId), 50);
+    });
+}
+function watchLengths(root: ParentNode): void {
+  lengthIO ??= new IntersectionObserver(
+    (entries) => {
+      const touched = new Set<string>();
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        const el = e.target as HTMLElement;
+        lengthIO?.unobserve(el);
+        const sid = el.dataset.lsid;
+        const id = el.dataset.post;
+        if (!sid || !id) continue;
+        let q = lengthQueue.get(sid);
+        if (!q) lengthQueue.set(sid, (q = new Set()));
+        q.add(id);
+        touched.add(sid);
+      }
+      for (const sid of touched) pumpLengths(sid);
+    },
+    { rootMargin: '200px' },
+  );
+  for (const el of root.querySelectorAll<HTMLElement>('.tn-m-tile[data-lsid]')) lengthIO.observe(el);
+}
+// Every tile that appears anywhere (grids, shelves, pages loaded later) is watched.
+new MutationObserver((records) => {
+  for (const r of records) for (const n of r.addedNodes) if (n instanceof HTMLElement) watchLengths(n.matches('.tn-m-tile[data-lsid]') ? (n.parentElement ?? n) : n);
+}).observe(document.documentElement, { childList: true, subtree: true });
 
 let relayIO: IntersectionObserver | null = null;
 function watchRelayed(root: HTMLElement): void {
@@ -540,8 +618,19 @@ function img(url: string | undefined, alt = '', relay?: string): string {
   return `<img src="${esc(url)}" alt="${esc(alt)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-fade>`;
 }
 
+const EMPTY_ICONS: Record<string, string> = {
+  'No Matches': 'line.3.horizontal.decrease.circle',
+  'No Results': 'magnifyingglass',
+  'Search Everything': 'magnifyingglass',
+  'No Genres': 'square.grid.2x2',
+  'Nothing Hidden': 'eye.slash',
+  'No History': 'clock',
+  'No Downloads': 'arrow.down.circle',
+  'No Videos': 'play.rectangle',
+  'Nothing Saved': 'bookmark',
+};
 function emptyHtml(title: string, message: string): string {
-  return `<div class="tn-m-empty"><b>${esc(title)}</b>${esc(message)}</div>`;
+  return `<div class="tn-m-empty"><span class="tn-m-eic" aria-hidden="true">${icon(EMPTY_ICONS[title] ?? 'photo.on.rectangle', 46)}</span><b>${esc(title)}</b>${esc(message)}</div>`;
 }
 
 /** A bot check (Cloudflare and the like) stopped the request: Kasta passes it once in the check screen. */
@@ -803,18 +892,24 @@ interface PostGridCtx {
   resume?: Map<string, number>;
 }
 
-function postTile(p: MediaPost, resume?: number, relay?: string): string {
-  const badge = p.hasVideo
-    ? `<span class="tn-m-badge">${icon('play.fill', 11)}${p.photoCount ? ` ${p.photoCount}` : ''}</span>`
-    : `<span class="tn-m-badge">${icon('photo.on.rectangle', 12)}${p.photoCount ? ` ${p.photoCount}` : ''}</span>`;
+function postTile(p: MediaPost, resume?: number, source?: MediaSourceInfo): string {
+  const relay = source ? relayOf(source) : undefined;
+  // A video the list shows no length for: the tile asks the core for it once it comes on screen (lengthWatch).
+  const needLen = source && p.hasVideo && p.durationSec === undefined && !noLengths.has(source.id) ? ` data-lsid="${esc(source.id)}"` : '';
   const q = qualityLabel(p.height);
-  const meta = q || p.durationSec !== undefined ? `<span class="tn-m-meta">${q ? `<b>${q}</b>` : ''}${p.durationSec !== undefined ? formatDuration(p.durationSec) : ''}</span>` : '';
+  // Videos: the length (and quality) pill says "video" already; the play pill shows only when neither is known.
+  const meta = q || p.durationSec !== undefined ? `<span class="tn-m-meta">${q ? `<b>${q}</b>` : ''}${p.durationSec !== undefined ? `<span>${formatDuration(p.durationSec)}</span>` : ''}</span>` : '';
+  const badge = p.hasVideo
+    ? meta && !p.photoCount
+      ? ''
+      : `<span class="tn-m-badge">${icon('play.fill', 11)}${p.photoCount ? ` ${p.photoCount}` : ''}</span>`
+    : `<span class="tn-m-badge">${icon('photo.on.rectangle', 12)}${p.photoCount ? ` ${p.photoCount}` : ''}</span>`;
   const spoken = `${p.durationSec !== undefined ? `, ${Math.max(1, Math.round(p.durationSec / 60))} minutes` : ''}${q ? `, ${q}` : ''}`;
-  return `<button type="button" class="tn-m-tile" data-post="${esc(p.id)}" aria-label="${esc(p.title)}${p.hasVideo ? ', video' : ''}${spoken}">${img(p.cover, '', relay)}${badge}${meta}<span class="tn-m-cap">${esc(p.title)}</span>${resume ? `<span class="tn-m-resume" style="width:${Math.round(Math.min(1, resume) * 100)}%"></span>` : ''}</button>`;
+  return `<button type="button" class="tn-m-tile" data-post="${esc(p.id)}"${needLen} aria-label="${esc(p.title)}${p.hasVideo ? ', video' : ''}${spoken}">${img(p.cover, '', relay)}${badge}${meta}<span class="tn-m-cap">${esc(p.title)}</span>${resume ? `<span class="tn-m-resume" style="width:${Math.round(Math.min(1, resume) * 100)}%"></span>` : ''}</button>`;
 }
 
 function groupCard(g: GroupCard, relay?: string): string {
-  return `<button type="button" class="tn-m-gcard" data-group="${esc(g.kind)}|${esc(g.id)}" aria-label="${esc(g.name)}"><span class="tn-m-av">${img(g.cover, '', relay)}</span><span class="tn-m-gname">${esc(g.name)}</span>${g.count !== undefined ? `<span class="tn-m-gcount">${g.count}</span>` : ''}</button>`;
+  return `<button type="button" class="tn-m-gcard" data-k="${esc(g.kind)}" data-group="${esc(g.kind)}|${esc(g.id)}" aria-label="${esc(g.name)}"><span class="tn-m-av">${img(g.cover, '', relay)}</span><span class="tn-m-gname">${esc(g.name)}</span>${g.count !== undefined ? `<span class="tn-m-gcount">${g.count} ${g.count === 1 ? 'post' : 'posts'}</span>` : ''}</button>`;
 }
 
 /** Infinite paging into `grid`: loads page 1 now and the next page when the sentinel nears the screen. */
@@ -1381,7 +1476,7 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
         p.body,
         list,
         load,
-        (items) => (noteMeta(source.id, items), items.map((x) => (posts.set(x.id, x), postTile(x, resume.get(x.id), relayOf(source)))).join('')),
+        (items) => (noteMeta(source.id, items), items.map((x) => (posts.set(x.id, x), postTile(x, resume.get(x.id), source))).join('')),
         () =>
           activeCount(fitTo(filters, sections())) > 0
             ? emptyHtml('No Matches', `Nothing on ${source.name} fits these filters${query ? ` for "${query}"` : ''}. Try fewer filters.`)
@@ -1425,7 +1520,7 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
             posts.set(post.id, post);
             const frac = h.duration && h.position ? h.position / h.duration : 0;
             resume.set(post.id, frac);
-            return postTile(post, frac, relayOf(source));
+            return postTile(post, frac, source);
           })
           .join('')}</div>`;
       }
@@ -1443,7 +1538,7 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
           .map((h) => {
             const post: MediaPost = { ...h.post };
             posts.set(post.id, post);
-            return postTile(post, undefined, relayOf(source));
+            return postTile(post, undefined, source);
           })
           .join('')}</div>`;
       }
@@ -1633,7 +1728,7 @@ export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
       p.body,
       p.body.querySelector('[data-list]') as HTMLElement,
       groupLoad(),
-      (items) => (noteMeta(source.id, items), items.map((x) => (posts.set(x.id, x), postTile(x, undefined, relayOf(source)))).join('')),
+      (items) => (noteMeta(source.id, items), items.map((x) => (posts.set(x.id, x), postTile(x, undefined, source))).join('')),
       () =>
         activeCount(fitTo(filters, sections())) > 0
           ? emptyHtml('No Matches', `Nothing from ${group.name} fits these filters. Try fewer filters.`)
@@ -2508,7 +2603,7 @@ export function openGenre(genre: GenreEntry): Panel {
     p.body.innerHTML = `<div style="display:flex;align-items:flex-end;gap:8px"><div style="flex:1;min-width:0">${chips}</div>${gwatch}</div>${memberHtml}${withIt
       .map(
         (x, i) =>
-          `<section data-row="${i}"><div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0">${esc(x.source.name)}<button type="button" class="link" data-all="${i}">See All</button></div><div class="tn-m-shelf">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div></section>`,
+          `<section data-row="${i}"><div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0;padding-right:0">${esc(x.source.name)}<button type="button" class="link" data-all="${i}">See All</button></div><div class="tn-m-shelf">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div></section>`,
       )
       .join('')}${without.length ? `<p class="note" style="padding-left:0;margin-top:18px">Not on ${esc(without.map((s) => s.name).join(', '))}.</p>` : ''}`;
     withIt.forEach((x, i) => {
@@ -2528,7 +2623,7 @@ export function openGenre(genre: GenreEntry): Panel {
         .then((res) => {
           if (gen !== mine) return;
           shelf.innerHTML = res.items.length
-            ? res.items.map((post) => (posts.set(post.id, post), postTile(post, undefined, relayOf(x.source)))).join('')
+            ? res.items.map((post) => (posts.set(post.id, post), postTile(post, undefined, x.source))).join('')
             : `<p class="note" style="padding-left:0">None here${filter === 'all' ? '' : ' of this kind'}.</p>`;
           fadeIn(shelf);
         })
@@ -2771,7 +2866,7 @@ export function openDownloads(): Panel {
       list = await callCore<DownloadEntry[]>('media.downloads');
       const usage = await TachiNative.downloadsUsage().catch(() => ({ bytes: list.reduce((a, x) => a + x.files.reduce((b, f) => b + f.bytes, 0), 0) }));
       if (!list.length) {
-        p.body.innerHTML = emptyHtml('No Downloads', 'Tap the download button on a post to keep it in this app, offline. Downloads stay inside the app only: never in Photos, Files or phone search.');
+        p.body.innerHTML = emptyHtml('No Downloads', 'Tap ↓ on a post to keep it for offline viewing. Downloads stay private to this app.');
         return;
       }
       const tiles = await Promise.all(
@@ -2868,7 +2963,7 @@ export function openSaved(): Panel {
         .filter((x) => byId.has(x.sourceId) && (kind === 'all' || (kind === 'video') === x.post.hasVideo))
         .map((x) => ({ source: byId.get(x.sourceId) as MediaSourceInfo, post: x.post }));
       host.innerHTML = shown.length
-        ? `<div class="tn-m-grid">${shown.map(({ source, post }, i) => postTile(post, undefined, relayOf(source)).replace('data-post=', `data-sidx="${i}" data-x=`)).join('')}</div>`
+        ? `<div class="tn-m-grid">${shown.map(({ source, post }, i) => postTile(post, undefined, source).replace('data-post=', `data-sidx="${i}" data-x=`)).join('')}</div>`
         : emptyHtml(kind === 'all' ? 'Nothing Saved Yet' : 'Nothing Here', 'Tap the bookmark on a post to keep it here. Saved posts stay inside this app only.');
       fadeIn(host);
     } catch (err) {
@@ -3364,14 +3459,14 @@ export function openGallerySearch(initial = ''): Panel {
 
   const list = (): MediaSourceInfo[] => sources ?? [];
   void genresForSearch();
-  p.body.innerHTML = `<div class="tn-m-search"><div class="search tn-m-sfield" role="search"><div class="search-box">${icon('magnifyingglass', 16, 'search-icon')}<input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search every gallery source" placeholder="Search every gallery source" data-search></div></div>${filterButton(filters)}<button type="button" class="tn-m-wbtn" data-swatch aria-label="Watch the videos found, swipe feed">${icon('play.fill', 14)}Watch</button></div>${filterSummary(filters)}<div data-results></div>`;
+  p.body.innerHTML = `<div class="tn-m-search"><div class="search tn-m-sfield" role="search"><div class="search-box">${icon('magnifyingglass', 16, 'search-icon')}<input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search all galleries" placeholder="Search all galleries" data-search></div></div>${filterButton(filters)}<button type="button" class="tn-m-wbtn" data-swatch aria-label="Watch the videos found, swipe feed">${icon('play.fill', 14)}Watch</button></div>${filterSummary(filters)}<div data-results></div>`;
   const input = p.body.querySelector<HTMLInputElement>('[data-search]') as HTMLInputElement;
   const results = p.body.querySelector<HTMLElement>('[data-results]') as HTMLElement;
 
   const idle = (): void => {
     const recent = recentSearches();
     results.innerHTML = recent.length
-      ? `<div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0">Recent<button type="button" class="link" data-clear-recent>Clear</button></div><div class="tn-m-chips tn-m-fchips">${recent.map((q) => `<button type="button" class="tn-m-chip" data-recent="${esc(q)}">${esc(q)}</button>`).join('')}</div>`
+      ? `<div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0;padding-right:0">Recent<button type="button" class="link" data-clear-recent>Clear</button></div><div class="tn-m-chips tn-m-fchips">${recent.map((q) => `<button type="button" class="tn-m-chip" data-recent="${esc(q)}">${esc(q)}</button>`).join('')}</div>`
       : emptyHtml('Search Everything', `One search across ${list().length} gallery source${list().length === 1 ? '' : 's'}: people, posts and videos. Filters apply to all of them.`);
   };
 
@@ -3389,7 +3484,7 @@ export function openGallerySearch(initial = ''): Panel {
     results.innerHTML = `<section data-ctx></section>${people.length ? '<section data-people hidden><div class="sec" style="padding-left:0">People</div><div class="tn-m-shelf" data-pshelf></div></section>' : ''}${srcs
       .map(
         (s, i) =>
-          `<section data-row="${i}"><div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0"><span class="ellipsis">${esc(s.name)}</span><button type="button" class="link" data-all="${i}">See All</button></div><div class="tn-m-shelf">${'<span class="tn-m-tile skel"></span>'.repeat(3)}</div></section>`,
+          `<section data-row="${i}"><div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0;padding-right:0"><span class="ellipsis">${esc(s.name)}</span><button type="button" class="link" data-all="${i}">See All</button></div><div class="tn-m-shelf">${'<span class="tn-m-tile skel"></span>'.repeat(3)}</div></section>`,
       )
       .join('')}<p class="note" data-none hidden style="padding-left:0;margin-top:18px"></p>`;
     const none: string[] = [];
@@ -3415,7 +3510,7 @@ export function openGallerySearch(initial = ''): Panel {
           shelf.innerHTML = rankByMatch([...cards.entries()], query, ([, c]) => c.g.name)
             .map(
               ([k, { source, g }]) =>
-                `<button type="button" class="tn-m-gcard" data-pcard="${esc(k)}" aria-label="${esc(g.name)} on ${esc(source.name)}"><span class="tn-m-av">${img(g.cover, '', relayOf(source))}</span><span class="tn-m-gname">${esc(g.name)}</span><span class="tn-m-gcount">${esc(source.name)}</span></button>`,
+                `<button type="button" class="tn-m-gcard" data-k="${esc(g.kind)}" data-pcard="${esc(k)}" aria-label="${esc(g.name)} on ${esc(source.name)}"><span class="tn-m-av">${img(g.cover, '', relayOf(source))}</span><span class="tn-m-gname">${esc(g.name)}</span><span class="tn-m-gcount">${esc(source.name)}</span></button>`,
             )
             .join('');
           fadeIn(shelf);
@@ -3482,7 +3577,7 @@ export function openGallerySearch(initial = ''): Panel {
               noteNone(s.name);
               return;
             }
-            shelf.innerHTML = items.map((post) => (posts.set(post.id, post), postTile(post, undefined, relayOf(s)))).join('');
+            shelf.innerHTML = items.map((post) => (posts.set(post.id, post), postTile(post, undefined, s))).join('');
             fadeIn(shelf);
           })
           .catch((err: unknown) => {
@@ -3542,12 +3637,12 @@ export function openGallerySearch(initial = ''): Panel {
     }
     if (ctxFollows.length) {
       html += `<div class="sec" style="padding-left:0">Following</div><div class="tn-m-shelf">${ctxFollows
-        .map(({ source, g }, i) => `<button type="button" class="tn-m-gcard" data-fcard="${i}" aria-label="${esc(g.name)} on ${esc(source.name)}"><span class="tn-m-av">${img(g.cover, '', relayOf(source))}</span><span class="tn-m-gname">${esc(g.name)}</span><span class="tn-m-gcount">${esc(source.name)}</span></button>`)
+        .map(({ source, g }, i) => `<button type="button" class="tn-m-gcard" data-k="${esc(g.kind)}" data-fcard="${i}" aria-label="${esc(g.name)} on ${esc(source.name)}"><span class="tn-m-av">${img(g.cover, '', relayOf(source))}</span><span class="tn-m-gname">${esc(g.name)}</span><span class="tn-m-gcount">${esc(source.name)}</span></button>`)
         .join('')}</div>`;
     }
     if (ctxSeen.length) {
       html += `<div class="sec" style="padding-left:0">You Opened</div><div class="tn-m-shelf">${ctxSeen
-        .map(({ source, post }, i) => postTile(post, undefined, relayOf(source)).replace('data-post=', `data-hpost="${i}" data-x=`))
+        .map(({ source, post }, i) => postTile(post, undefined, source).replace('data-post=', `data-hpost="${i}" data-x=`))
         .join('')}</div>`;
     }
     box.innerHTML = html;
