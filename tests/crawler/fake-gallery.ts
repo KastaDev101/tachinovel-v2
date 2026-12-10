@@ -61,10 +61,12 @@ export function galleryAdapter(id: string, name: string, variant: number): strin
     const p = { id: 'p' + i, title: (i === 7 ? 'AI generated ' : '') + titles[(i + V) % titles.length] + ' ' + i, cover: SITE + '/c/' + ((i + V) % 9) + '.png', hasVideo: video,
       date: new Date(NOW - i * DAY * 2).toISOString(), views: ((i * 7919 + V * 31) % 997) * 113, rating: 40 + ((i * 37 + V) % 60),
       groups: [{ kind: 'person', id: 'a' + (i % 8), name: people[i % 8] }, { kind: 'genre', id: 'g' + (i % 6), name: genres[i % 6] }] };
+    if (V === 0 && i % 5 === 2) p.accountSaved = true;
     if (video) { if (V === 0 && i % 4 !== 1) p.durationSec = 45 + ((i * 53) % 1500); p.height = [480, 720, 1080, 2160][i % 4]; }
     else p.photoCount = 8 + (i % 20);
     return p;
   };
+  const bookmarkCalls = [];
   const all = Array.from({ length: TOTAL }, (_, k) => mk(k + 1));
   const pageOf = (list, page) => ({ items: list.slice((page - 1) * 12, page * 12), hasNext: page * 12 < list.length });
   const byFilter = (list, f) => list.filter((p) => f === 'video' ? p.hasVideo : f === 'photo' ? !p.hasVideo : true);
@@ -94,6 +96,7 @@ export function galleryAdapter(id: string, name: string, variant: number): strin
       const videos = p.hasVideo ? Array.from({ length: n % 2 ? 3 : 1 }, (_, k) => ({ ref: 'v' + n + '-' + k, title: 'Clip ' + (k + 1), durationSec: 30 + k * 47 })) : [];
       return { ...p, durationSec: p.hasVideo && V === 0 ? 45 + ((n * 53) % 1500) : undefined, photos, videos, url: SITE + '/post/' + pid };
     },
+    ...(V === 0 ? { async bookmark(pid, on) { bookmarkCalls.push(pid + ':' + (on ? 'on' : 'off')); const p = all.find((x) => x.id === pid); if (p) p.accountSaved = !!on; } } : {}),
     async resolveVideo(ref) { return { url: SITE + '/v/' + (Number(String(ref).slice(1).split('-')[0]) % 3) + '.mp4', type: 'mp4' }; },
   }; } };`;
 }

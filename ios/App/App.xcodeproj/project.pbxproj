@@ -71,6 +71,7 @@
 		FDBD1A81B70ED0A68822EE3E /* SuperRes.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6456455D14092C7BC2CB42B /* SuperRes.swift */; };
 		DC2E4BE2375A50F7171E1BD4 /* GalleryDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 007AAA2F5231D3E443F37DB1 /* GalleryDownloads.swift */; };
 		D24D8267EE4489EE0F8D60EC /* GalleryRetag.swift in Sources */ = {isa = PBXBuildFile; fileRef = F864D9545C0175C586AC7C73 /* GalleryRetag.swift */; };
+		76E027793B5FA6DDF08094D9 /* GalleryVideoProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7ADF05097D5210D1991AAD8A /* GalleryVideoProxy.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -149,6 +150,7 @@
 		D6456455D14092C7BC2CB42B /* SuperRes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/SuperRes.swift"; sourceTree = "<group>"; };
 		007AAA2F5231D3E443F37DB1 /* GalleryDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryDownloads.swift"; sourceTree = "<group>"; };
 		F864D9545C0175C586AC7C73 /* GalleryRetag.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryRetag.swift"; sourceTree = "<group>"; };
+		7ADF05097D5210D1991AAD8A /* GalleryVideoProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryVideoProxy.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -264,6 +266,7 @@
 				D6456455D14092C7BC2CB42B /* SuperRes.swift */,
 				007AAA2F5231D3E443F37DB1 /* GalleryDownloads.swift */,
 				F864D9545C0175C586AC7C73 /* GalleryRetag.swift */,
+				7ADF05097D5210D1991AAD8A /* GalleryVideoProxy.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -445,6 +448,7 @@
 				FDBD1A81B70ED0A68822EE3E /* SuperRes.swift in Sources */,
 				DC2E4BE2375A50F7171E1BD4 /* GalleryDownloads.swift in Sources */,
 				D24D8267EE4489EE0F8D60EC /* GalleryRetag.swift in Sources */,
+				76E027793B5FA6DDF08094D9 /* GalleryVideoProxy.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

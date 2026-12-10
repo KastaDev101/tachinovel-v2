@@ -36,6 +36,8 @@ export interface MediaSourceInfo {
   latestLabel?: string;
   /** More post tabs (media.feed), in order. */
   feeds?: { id: string; name: string }[];
+  /** Posts can be bookmarked on the user's own site account too (media.accountBookmark). */
+  accountSave?: boolean;
   /** Live: the sign-in cookie is present (sources() only). */
   signedIn?: boolean;
   addedAt: number;
@@ -101,6 +103,8 @@ const GENRE_ALIASES = 'media/genre-aliases.json';
 const BUNDLED = 'media/bundled.json';
 /** Video lengths learned from post pages (sources whose lists don't show them), for the length filter. */
 const DURATIONS = 'media/durations.json';
+/** Photo counts of video posts, read from their post pages (decides Videos vs Both). */
+const PHOTO_COUNTS = 'media/photo-counts.json';
 /** Gallery settings (media/prefs.json). */
 const PREFS = 'media/prefs.json';
 export interface MediaPrefs {
@@ -109,7 +113,8 @@ export interface MediaPrefs {
   /** Sharpen 720p-and-below videos in the full-screen player (iOS 26+). On by default. */
   upscale: boolean;
   /** When a video in the swipe feed ends: play it again, or move on to the next one. */
-  feedEnd: 'loop' | 'next';
+  /** When a reel ends: replay it, go to the next one, or jump to a random one not watched yet. */
+  feedEnd: 'loop' | 'next' | 'shuffle';
   /** Lists and searches with no sort picked: most viewed first (default), or the site's own order. */
   searchOrder: 'popular' | 'match';
   /** People/series I never want to see (by source + id) and genres (by name, every source). */
@@ -160,6 +165,9 @@ export interface MediaState {
   saved?: SavedEntry[];
   /** Posts downloaded into the app (files in the app's own storage, never Photos/Files; native side). */
   downloads?: DownloadEntry[];
+  /** Per source: post ids already copied from the user's account bookmarks into Saved (never copied twice, so a
+   *  post removed from Saved stays removed). */
+  accountSynced?: Record<string, string[]>;
 }
 
 export interface DownloadEntry {
@@ -234,7 +242,7 @@ function page(v: unknown): number {
 }
 
 function filterOf(v: unknown): PostFilter {
-  return v === 'video' || v === 'photo' ? v : 'all';
+  return v === 'video' || v === 'photo' || v === 'both' ? v : 'all';
 }
 
 /** What the adapter says it filters on the site, cleaned (unknown values dropped). */
@@ -273,9 +281,26 @@ export function byPopularity(items: MediaPost[]): MediaPost[] {
 
 /** The filters a source sees: the app's own sorts (shortest, highest quality) stay in the app. */
 function forSite(f: MediaFilters): MediaFilters {
-  if (!f.sort || !APP_SORTS.includes(f.sort)) return f;
-  const { sort: _s, ...rest } = f;
+  // Sites know videos and photos only: "both" asks for videos, and the app keeps those that also have photos.
+  const g: MediaFilters = f.type === 'both' ? { ...f, type: 'video' } : f;
+  if (!g.sort || !APP_SORTS.includes(g.sort)) return g;
+  const { sort: _s, ...rest } = g;
   return rest;
+}
+
+/** The kind an adapter is asked for (sites know videos and photos only). */
+/** Short forms people type and the full word sites tag with; a search for one also searches the other. */
+const SHORT_FORMS: [string, string][] = [['cos', 'cosplay']];
+
+/** The query with its short forms written out ("cos girl" → "cosplay girl"), or null when it has none. */
+export function longForm(q: string): string | null {
+  let out = q;
+  for (const [s, l] of SHORT_FORMS) out = out.replace(new RegExp(String.raw`(^|[^\p{L}\p{N}])${s}(?![\p{L}\p{N}])`, 'giu'), `$1${l}`);
+  return out === q ? null : out;
+}
+
+function siteKind(k: PostFilter): PostFilter {
+  return k === 'both' ? 'video' : k;
 }
 
 export function filtersOf(v: unknown): MediaFilters {
@@ -290,7 +315,7 @@ export function filtersOf(v: unknown): MediaFilters {
     ...(maxM !== undefined && (minM === undefined || maxM >= minM) ? { maxMinutes: maxM } : {}),
     ...(h !== undefined ? { minHeight: h } : {}),
     ...(MEDIA_WITHIN.includes(o.within as MediaWithin) ? { within: o.within as MediaWithin } : {}),
-    ...(o.type === 'video' || o.type === 'photo' ? { type: o.type } : {}),
+    ...(o.type === 'video' || o.type === 'photo' || o.type === 'both' ? { type: o.type } : {}),
   };
 }
 
@@ -298,8 +323,11 @@ const WITHIN_MS: Record<MediaWithin, number> = { day: 86_400_000, week: 7 * 86_4
 
 /** Does a post fit the filters, as far as its known fields tell? (Unknown fields pass: the adapter filtered on the site.) */
 export function postPasses(p: MediaPost, f: MediaFilters, now: number): boolean {
-  if (f.type === 'video' && !p.hasVideo) return false;
-  if (f.type === 'photo' && p.hasVideo && !(p.photoCount && p.photoCount > 0)) return false;
+  // The four kinds don't overlap: a post with videos and photos is under Both, not Videos or Photos.
+  const both = p.hasVideo && (p.photoCount ?? 0) > 0;
+  if (f.type === 'video' && (!p.hasVideo || both)) return false;
+  if (f.type === 'photo' && p.hasVideo) return false;
+  if (f.type === 'both' && !both) return false;
   if (p.durationSec !== undefined && (f.minMinutes !== undefined || f.maxMinutes !== undefined)) {
     if (f.minMinutes !== undefined && p.durationSec < f.minMinutes * 60) return false;
     if (f.maxMinutes !== undefined && p.durationSec > f.maxMinutes * 60 + 59) return false;
@@ -348,6 +376,7 @@ export function cleanPost(p: unknown): MediaPost | null {
     ...(num(o.views, 0, 1e13) !== undefined ? { views: Math.round(num(o.views, 0, 1e13) ?? 0) } : {}),
     ...(num(o.rating, 0, 100) !== undefined ? { rating: Math.round(num(o.rating, 0, 100) ?? 0) } : {}),
     groups: Array.isArray(o.groups) ? o.groups.flatMap((g) => cleanGroup(g) ?? []) : [],
+    ...(typeof o.accountSaved === 'boolean' ? { accountSaved: o.accountSaved } : {}),
   };
 }
 
@@ -476,6 +505,8 @@ export class MediaService {
   private bundledSync: Promise<number> | null = null;
   private durations: Map<string, number> | null = null;
   private durationsDirty = false;
+  private photoCounts: Map<string, number> | null = null;
+  private photoCountsDirty = false;
   private state: MediaState | null = null;
   private covers: Record<string, string> | null = null;
   private genreCache: Record<string, { at: number; version: string; items: { group: MediaGroupRef; count?: number }[] }> | null = null;
@@ -632,6 +663,7 @@ export class MediaService {
       ...(signInOf(adapter.signIn) ? { signIn: signInOf(adapter.signIn) } : {}),
       ...(typeof adapter.latestLabel === 'string' && adapter.latestLabel.trim() ? { latestLabel: adapter.latestLabel.trim().slice(0, 30) } : {}),
       ...(typeof adapter.feed === 'function' && feedsOf(adapter.feeds) ? { feeds: feedsOf(adapter.feeds) } : {}),
+      ...(typeof adapter.bookmark === 'function' ? { accountSave: true } : {}),
       addedAt: existing?.addedAt ?? this.d.now(),
     };
     const file = `media/sources/${adapter.id}.js`;
@@ -857,14 +889,14 @@ export class MediaService {
     const a = await this.adapter(sourceId);
     // A source whose main list is my account feed (latestLabel, e.g. Following) keeps its own order.
     const plan = a.latestLabel ? { site: forSite(f), popular: false } : await this.popularPlan(a, f);
-    const res = cleanPage(await a.latest(page(p), kind, plan.site), cleanPost);
+    const res = cleanPage(await a.latest(page(p), siteKind(kind), plan.site), cleanPost);
     return this.ordered(plan.popular, await this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }));
   }
 
   /** No sort picked and "most popular first" on: ask the site for its most viewed (else top rated) posts. */
   private async popularPlan(a: MediaAdapter, f: MediaFilters): Promise<{ site: MediaFilters; popular: boolean }> {
     const site = forSite(f);
-    if (f.sort || (await this.prefs()).searchOrder !== 'popular') return { site, popular: false };
+    if (f.sort || a.keepsOrder === true || (await this.prefs()).searchOrder !== 'popular') return { site, popular: false };
     const sorts = a.filters?.sorts ?? [];
     const pick = sorts.includes('views') ? 'views' : sorts.includes('rating') ? 'rating' : undefined;
     return { site: pick ? { ...site, sort: pick } : site, popular: true };
@@ -890,6 +922,38 @@ export class MediaService {
         if (d !== undefined) x.durationSec = d;
       }
     }
+    const counts = await this.knownPhotoCounts();
+    for (const x of res.items) {
+      if (!x.hasVideo) continue;
+      if (x.photoCount !== undefined) this.rememberPhotoCount(sourceId, x.id, x.photoCount);
+      else {
+        const c = counts.get(`${sourceId}|${x.id}`);
+        if (c !== undefined) x.photoCount = c;
+      }
+    }
+    if (f.type === 'both') {
+      // Lists rarely say whether a video post has photos too: read the post pages (remembered).
+      const todo = res.items.filter((x) => x.hasVideo && x.photoCount === undefined).slice(0, DURATION_LOOKUPS);
+      let j = 0;
+      const worker = async (): Promise<void> => {
+        while (j < todo.length) {
+          const x = todo[j++] as MediaPost;
+          try {
+            const d = cleanDetail(await a.post(x.id));
+            x.photoCount = d.photos.length;
+            this.rememberPhotoCount(sourceId, x.id, d.photos.length);
+            if (x.durationSec === undefined && d.durationSec !== undefined) {
+              x.durationSec = d.durationSec;
+              this.rememberDuration(sourceId, x.id, d.durationSec);
+            }
+          } catch (err) {
+            this.d.log('warn', `media: photos of ${sourceId} post not found: ${String(err)}`);
+          }
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+    }
+    if (this.photoCountsDirty) await this.savePhotoCounts();
     if (wantsLength) {
       const todo = res.items.filter((x) => x.hasVideo && x.durationSec === undefined).slice(0, DURATION_LOOKUPS);
       let i = 0;
@@ -972,6 +1036,79 @@ export class MediaService {
   }
 
 
+  /**
+   * Copies the user's account bookmarks (sources with bookmark() and a 'bookmarks' list) into Saved: newest
+   * first, each post once. Pages until a page brings nothing new (first run: up to 25 pages). A source that
+   * fails (signed out, offline) is skipped. At most once a minute unless `force`; one run at a time.
+   */
+  async syncAccountSaves(force: unknown): Promise<{ added: number }> {
+    if (this.syncRun) return this.syncRun;
+    if (force !== true && this.d.now() - this.syncAt < 60_000) return { added: 0 };
+    this.syncRun = (async () => {
+      let added = 0;
+      try {
+        for (const info of await this.sources()) {
+          if (!info.accountSave || !info.feeds?.some((f) => f.id === 'bookmarks') || info.signedIn === false) continue;
+          added += await this.syncSource(info.id).catch(() => 0);
+        }
+      } finally {
+        this.syncAt = this.d.now();
+        this.syncRun = undefined;
+      }
+      return { added };
+    })();
+    return this.syncRun;
+  }
+
+  private syncRun: Promise<{ added: number }> | undefined;
+  private syncAt = 0;
+
+  private async syncSource(sourceId: string): Promise<number> {
+    const a = await this.adapter(sourceId);
+    if (typeof a.feed !== 'function') return 0;
+    const s = await this.loadState();
+    const done = new Set(s.accountSynced?.[sourceId] ?? []);
+    const first = done.size === 0;
+    const fresh: MediaPost[] = [];
+    const seen = new Set<string>();
+    for (let pg = 1; pg <= (first ? 25 : 8); pg++) {
+      const res = cleanPage(await a.feed('bookmarks', pg, 'all', {}), cleanPost);
+      const news = res.items.filter((x) => !done.has(x.id) && !seen.has(x.id));
+      for (const x of news) {
+        seen.add(x.id);
+        fresh.push(x);
+      }
+      if (!res.hasNext || (!first && news.length === 0)) break;
+    }
+    if (!fresh.length) return 0;
+    const st = await this.loadState();
+    const have = new Set((st.saved ?? []).filter((x) => x.sourceId === sourceId).map((x) => x.post.id));
+    const now = this.d.now();
+    const adds: SavedEntry[] = fresh
+      .filter((p) => !have.has(p.id))
+      .map((p, i) => {
+        const keep: SavedEntry['post'] = { id: p.id, title: p.title, hasVideo: p.hasVideo };
+        if (p.cover) keep.cover = p.cover;
+        if (p.durationSec !== undefined) keep.durationSec = p.durationSec;
+        if (p.height !== undefined) keep.height = p.height;
+        if (p.photoCount !== undefined) keep.photoCount = p.photoCount;
+        return { sourceId, post: keep, at: now - i };
+      });
+    st.saved = [...adds, ...(st.saved ?? [])].sort((x, y) => y.at - x.at).slice(0, MAX_SAVED);
+    st.accountSynced = { ...(st.accountSynced ?? {}), [sourceId]: [...done, ...fresh.map((p) => p.id)].slice(-20_000) };
+    await this.saveState();
+    return adds.length;
+  }
+
+  /** Bookmarks or un-bookmarks a post on the user's own account on the source's site (sources with bookmark()). */
+  async accountBookmark(sourceId: string, postId: string, on: unknown): Promise<{ saved: boolean }> {
+    const a = await this.adapter(sourceId);
+    if (typeof a.bookmark !== 'function') throw invalid(`${a.name} has no account bookmarks`);
+    const want = on === true;
+    await a.bookmark(postId, want);
+    return { saved: want };
+  }
+
   /** Hide or unhide a person/series (this source) or a genre (every source). */
   async hide(sourceId: string, group: unknown, on: unknown): Promise<HiddenEntry[]> {
     const g = groupRef(group);
@@ -1004,7 +1141,7 @@ export class MediaService {
       this.prefsCache = {
         hideAi: raw?.hideAi !== false,
         upscale: raw?.upscale !== false,
-        feedEnd: raw?.feedEnd === 'loop' ? 'loop' : 'next',
+        feedEnd: raw?.feedEnd === 'loop' || raw?.feedEnd === 'shuffle' ? raw.feedEnd : 'next',
         searchOrder: raw?.searchOrder === 'match' ? 'match' : 'popular',
         hidden: Array.isArray(raw?.hidden) ? raw.hidden.filter((h) => h && typeof h.name === 'string' && GROUP_KINDS.includes(h.kind)).slice(0, 2000) : [],
       };
@@ -1016,7 +1153,7 @@ export class MediaService {
     const o = patch && typeof patch === 'object' ? (patch as Partial<MediaPrefs>) : {};
     if (typeof o.hideAi === 'boolean') p.hideAi = o.hideAi;
     if (typeof o.upscale === 'boolean') p.upscale = o.upscale;
-    if (o.feedEnd === 'loop' || o.feedEnd === 'next') p.feedEnd = o.feedEnd;
+    if (o.feedEnd === 'loop' || o.feedEnd === 'next' || o.feedEnd === 'shuffle') p.feedEnd = o.feedEnd;
     if (o.searchOrder === 'popular' || o.searchOrder === 'match') p.searchOrder = o.searchOrder;
     this.prefsCache = p;
     this.d.local.mkdirp('media');
@@ -1035,6 +1172,32 @@ export class MediaService {
     return this.lengths(sourceId, ids);
   }
 
+
+  private async knownPhotoCounts(): Promise<Map<string, number>> {
+    if (!this.photoCounts) {
+      const raw = await this.readJson<Record<string, number>>(this.d.local, PHOTO_COUNTS, {});
+      this.photoCounts = new Map(Object.entries(raw && typeof raw === 'object' ? raw : {}).filter((e): e is [string, number] => typeof e[1] === 'number'));
+    }
+    return this.photoCounts;
+  }
+
+  private rememberPhotoCount(sourceId: string, postId: string, n: number): void {
+    const m = this.photoCounts;
+    if (!m || !Number.isFinite(n) || n < 0) return;
+    const k = `${sourceId}|${postId}`;
+    if (m.get(k) === n) return;
+    m.delete(k);
+    m.set(k, n);
+    while (m.size > MAX_DURATIONS) m.delete(m.keys().next().value as string);
+    this.photoCountsDirty = true;
+  }
+
+  private async savePhotoCounts(): Promise<void> {
+    if (!this.photoCountsDirty || !this.photoCounts) return;
+    this.photoCountsDirty = false;
+    this.d.local.mkdirp('media');
+    await this.d.local.writeText(PHOTO_COUNTS, JSON.stringify(Object.fromEntries(this.photoCounts)));
+  }
 
   private async knownDurations(): Promise<Map<string, number>> {
     if (!this.durations) {
@@ -1068,7 +1231,7 @@ export class MediaService {
     if (typeof a.feed !== 'function' || !feedsOf(a.feeds)?.some((x) => x.id === feedId)) throw invalid(`${a.name} has no list called ${feedId}`);
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
-    const res = cleanPage(await a.feed(feedId, page(p), kind, forSite(f)), cleanPost);
+    const res = cleanPage(await a.feed(feedId, page(p), siteKind(kind), forSite(f)), cleanPost);
     return this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) });
   }
 
@@ -1078,7 +1241,20 @@ export class MediaService {
     // No sort picked and "most popular first" on: ask the site for its most viewed (or top rated) matches, and
     // order each page by views (then rating) where the site shows them.
     const plan = await this.popularPlan(a, f);
-    return this.ordered(plan.popular, await this.filtered(sourceId, a, cleanPage(await a.search(query.slice(0, 200), page(p), plan.site), cleanPost), f));
+    const q = query.slice(0, 200);
+    const long = longForm(q);
+    if (!long) return this.ordered(plan.popular, await this.filtered(sourceId, a, cleanPage(await a.search(q, page(p), plan.site), cleanPost), f));
+    // A short form ("cos") also searches its full word ("cosplay"): both pages merged, matches of either first.
+    const [mine, full] = await Promise.all([
+      a.search(q, page(p), plan.site).then((r) => cleanPage(r, cleanPost)).catch((): MediaPage<MediaPost> => ({ items: [], hasNext: false })),
+      a.search(long, page(p), plan.site).then((r) => cleanPage(r, cleanPost)),
+    ]);
+    const seen = new Set<string>();
+    const items = [...full.items, ...mine.items].filter((x) => !seen.has(x.id) && (seen.add(x.id), true));
+    const hits = new RegExp(String.raw`(^|[^\p{L}\p{N}])(${SHORT_FORMS.map(([s, l]) => `${s}|${l}`).join('|')})`, 'iu');
+    const text = (x: MediaPost): string => `${x.title} ${(x.groups ?? []).map((g) => g.name).join(' ')}`;
+    const ranked = [...items.filter((x) => hits.test(text(x))), ...items.filter((x) => !hits.test(text(x)))];
+    return this.ordered(plan.popular, await this.filtered(sourceId, a, { items: ranked, hasNext: mine.hasNext || full.hasNext }, f));
   }
 
   async groups(sourceId: string, kind: unknown, p: unknown, query: unknown): Promise<MediaPage<MediaGroupRef & { count?: number; cover?: string }>> {
@@ -1104,7 +1280,7 @@ export class MediaService {
     const kind = f.type ?? filterOf(filter);
     const a = await this.adapter(sourceId);
     const plan = await this.popularPlan(a, f);
-    const res = cleanPage(await a.groupPosts(g, page(p), kind, plan.site), cleanPost);
+    const res = cleanPage(await a.groupPosts(g, page(p), siteKind(kind), plan.site), cleanPost);
     const cover = res.items.find((x) => x.cover)?.cover;
     if (cover && page(p) === 1 && Object.keys(f).length === 0) await this.rememberCover(sourceId, g, cover);
     return this.ordered(plan.popular, await this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }));
@@ -1138,6 +1314,10 @@ export class MediaService {
     if (detail.durationSec !== undefined && (await this.knownDurations())) {
       this.rememberDuration(sourceId, postId, detail.durationSec);
       await this.saveDurations();
+    }
+    if (detail.videos.length && (await this.knownPhotoCounts())) {
+      this.rememberPhotoCount(sourceId, postId, detail.photos.length);
+      if (this.photoCountsDirty) await this.savePhotoCounts();
     }
     const s = await this.loadState();
     const h = s.history.find((x) => x.sourceId === sourceId && x.post.id === postId);

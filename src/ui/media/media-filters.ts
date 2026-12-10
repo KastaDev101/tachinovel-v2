@@ -82,6 +82,7 @@ export function summary(f: MediaFilters): string {
   const parts: string[] = [];
   if (f.type === 'video') parts.push('Videos');
   if (f.type === 'photo') parts.push('Photos');
+  if (f.type === 'both') parts.push('Videos + Photos');
   const q = QUALITIES.find(([, h]) => h !== undefined && h === f.minHeight);
   if (q) parts.push(q[0]);
   const len = lengthLabel(f);

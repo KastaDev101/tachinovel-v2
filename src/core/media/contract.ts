@@ -24,7 +24,8 @@ export const GROUP_KINDS: readonly GroupKind[] = ['person', 'series', 'genre'];
 export const DEFAULT_KINDS: readonly GroupKind[] = ['person', 'series'];
 
 /** Which posts a gallery shows. */
-export type PostFilter = 'all' | 'video' | 'photo';
+/** What a list shows: everything, video-only posts, photo-only posts, or posts with both videos and photos. */
+export type PostFilter = 'all' | 'video' | 'photo' | 'both';
 
 /** Order of a post list. relevance = the site's best match (searches); newest first; views, rating = most popular. */
 export type MediaSort = 'relevance' | 'newest' | 'views' | 'rating' | 'longest' | 'shortest' | 'quality';
@@ -94,6 +95,8 @@ export interface MediaPost {
   /** Likes or rating, 0-100 (percent), when the site shows one. */
   rating?: number;
   groups?: MediaGroupRef[];
+  /** Bookmarked on the user's own site account (sources with bookmark()), when the site says. */
+  accountSaved?: boolean;
 }
 
 export interface MediaPhoto {
@@ -158,6 +161,10 @@ export interface MediaAdapter {
   signIn?: { url: string; cookie: string };
   /** The name of the latest() tab (default Latest), e.g. Following when latest() is the user's own feed. */
   latestLabel?: string;
+  /** The site's own search order is best (personal ranking): the app never swaps in a most-popular sort. */
+  keepsOrder?: boolean;
+  /** Bookmarks (on) or un-bookmarks a post on the user's own site account. */
+  bookmark?(postId: string, on: boolean): Promise<void>;
   /** More post lists shown as their own tabs after latest (e.g. the user's bookmarks): id + tab name, at most 4. */
   feeds?: { id: string; name: string }[];
   /** One page of a declared feed (required when feeds is set). */

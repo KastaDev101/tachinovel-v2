@@ -100,6 +100,8 @@ export interface V2Methods {
   'media.downloadAdd': { args: { sourceId: string; post: MediaPost; id: string; files: { name: string; kind: 'photo' | 'video'; bytes: number }[] }; result: DownloadEntry };
   'media.downloadRemove': { args: { id: string }; result: { removed: boolean } };
   'media.save': { args: { sourceId: string; post: MediaPost; on: boolean }; result: { saved: boolean } };
+  'media.accountBookmark': { args: { sourceId: string; postId: string; on: boolean }; result: { saved: boolean } };
+  'media.syncAccountSaves': { args: { force?: boolean }; result: { added: number } };
   'media.video': { args: { sourceId: string; ref: string }; result: MediaStream };
   'media.progress': { args: { sourceId: string; postId: string; position: number; duration?: number }; result: void };
   'media.history': { args: void; result: HistoryEntry[] };
@@ -411,6 +413,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.downloadAdd': (args) => (personal(), media.downloadAdd(sid(args), args.post, args.id, args.files)),
     'media.downloadRemove': (args) => (personal(), media.downloadRemove(args.id)),
     'media.save': (args) => (personal(), media.save(sid(args), args.post, args.on)),
+    'media.syncAccountSaves': (args) => (personal(), media.syncAccountSaves(args.force === true)),
+    'media.accountBookmark': (args) => (personal(), media.accountBookmark(sid(args), text(args.postId, 'postId'), args.on)),
     'media.prefs': () => (personal(), media.prefs()),
     'media.hide': (args) => (personal(), media.hide(typeof args.sourceId === 'string' ? args.sourceId : '', args.group, args.on)),
     'media.setPrefs': (args) => (personal(), media.setPrefs(args)),

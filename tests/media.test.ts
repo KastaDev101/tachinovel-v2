@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MEDIA_FORMAT } from '../src/core/media/contract.ts';
 import { adapterProblems, base64ToBytes, createMediaAdapter, createMediaContext, evaluateMediaModule, limiter, MediaAdapterError, utf8Decode, utf8Encode } from '../src/core/media/host.ts';
 import { isBlockedHost, mediaUrl } from '../src/core/media/blocklist.ts';
-import { applyFilters, byPopularity, cleanDetail, cleanPost, cleanStream, filterSupportOf, filtersOf, genreKey, mergedKey, postPasses, signInOf, streamHeaders, tidyGenreName } from '../src/core/media/service.ts';
+import { applyFilters, byPopularity, cleanDetail, cleanPost, cleanStream, filterSupportOf, filtersOf, genreKey, longForm, mergedKey, postPasses, signInOf, streamHeaders, tidyGenreName } from '../src/core/media/service.ts';
 import { activeCount, fitTo, formatDuration, qualityLabel, sectionsFor, summary } from '../src/ui/media/media-filters.ts';
 import { clock, peekStart, resumeAt } from '../src/ui/media/media-time.ts';
 import { buildAll } from '../tools/build.ts';
@@ -237,6 +237,15 @@ describe('gallery filters', () => {
     expect(filtersOf(null)).toEqual({});
   });
 
+  it('writes out short forms for search ("cos" also searches "cosplay")', () => {
+    expect(longForm('cos')).toBe('cosplay');
+    expect(longForm('Cos girl')).toBe('cosplay girl');
+    expect(longForm('my cos')).toBe('my cosplay');
+    expect(longForm('cosplay')).toBeNull();
+    expect(longForm('cost')).toBeNull();
+    expect(longForm('cosmo')).toBeNull();
+  });
+
   it('drops posts outside length, quality, date and type; unknown facts pass', () => {
     expect(postPasses(p({ durationSec: 300 }), { minMinutes: 10 }, now)).toBe(false);
     expect(postPasses(p({ durationSec: 1300 }), { minMinutes: 10, maxMinutes: 20 }, now)).toBe(false);
@@ -246,7 +255,12 @@ describe('gallery filters', () => {
     expect(postPasses(p({ date: '2026-11-01' }), { within: 'week' }, now)).toBe(false);
     expect(postPasses(p({ hasVideo: false }), { type: 'video' }, now)).toBe(false);
     expect(postPasses(p({ hasVideo: true }), { type: 'photo' }, now)).toBe(false);
-    expect(postPasses(p({ hasVideo: true, photoCount: 12 }), { type: 'photo' }, now)).toBe(true);
+    // Videos, Photos and Both don't overlap: a post with videos and photos is only under Both.
+    expect(postPasses(p({ hasVideo: true, photoCount: 12 }), { type: 'photo' }, now)).toBe(false);
+    expect(postPasses(p({ hasVideo: true, photoCount: 12 }), { type: 'video' }, now)).toBe(false);
+    expect(postPasses(p({ hasVideo: true, photoCount: 12 }), { type: 'both' }, now)).toBe(true);
+    expect(postPasses(p({ hasVideo: true }), { type: 'both' }, now)).toBe(false);
+    expect(postPasses(p({ hasVideo: true }), { type: 'video' }, now)).toBe(true);
   });
 
   it('sorts a page by length when every post has one', () => {
@@ -448,6 +462,8 @@ describe('Galleries inside the personal core', () => {
     const prefs = await core.call<{ feedEnd: string }>('media.prefs');
     expect(prefs.feedEnd).toBe('next');
     expect((await core.call<{ feedEnd: string }>('media.setPrefs', { feedEnd: 'loop' })).feedEnd).toBe('loop');
+    expect((await core.call<{ feedEnd: string }>('media.setPrefs', { feedEnd: 'shuffle' })).feedEnd).toBe('shuffle');
+    expect((await core.call<{ feedEnd: string }>('media.setPrefs', { feedEnd: 'bogus' })).feedEnd).toBe('shuffle');
     await core.call('media.setPrefs', { feedEnd: 'next' });
     const files = [{ name: 'v01.mp4', kind: 'video', bytes: 1000 }, { name: '../x', kind: 'photo', bytes: 1 }];
     await core.call('media.downloadAdd', { sourceId: 'test-media', post: { id: '7', title: 'Seven', hasVideo: true }, id: 'test-media_7', files });

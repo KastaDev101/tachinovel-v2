@@ -79,6 +79,7 @@ function FilterSheet(props: Props) {
               ['All', undefined],
               ['Videos', 'video'],
               ['Photos', 'photo'],
+              ['Both', 'both'],
             ]}
             value={f.type === 'all' ? undefined : f.type}
             onPick={(v) => set({ type: v as MediaFilters['type'] })}

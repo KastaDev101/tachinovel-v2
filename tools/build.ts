@@ -161,7 +161,7 @@ export async function buildUi(info: BuildInfo, opts: BuildOptions, packages?: Se
     'font-src data:',
     "connect-src 'none'",
     // Browse › Galleries plays https video (HLS/MP4) in <video> (personal flavor only); the store flavor plays none.
-    opts.flavor === 'personal' ? 'media-src https: blob:' : "media-src 'none'",
+    opts.flavor === 'personal' ? 'media-src https: blob: tnvid:' : "media-src 'none'",
     "frame-src 'none'",
     "object-src 'none'",
     "base-uri 'none'",

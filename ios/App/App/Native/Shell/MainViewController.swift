@@ -79,6 +79,15 @@ class MainViewController: CAPBridgeViewController {
         builder.remove(menu: .share)
     }
 
+    /// Kept for the web view's lifetime: the page's <video> streams header-needing MP4s through it (GalleryVideoProxy.swift).
+    private static let videoProxy = GalleryVideoProxy()
+
+    override open func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
+        let config = super.webViewConfiguration(for: instanceConfiguration)
+        config.setURLSchemeHandler(Self.videoProxy, forURLScheme: GalleryVideoProxy.scheme)
+        return config
+    }
+
     override open func router() -> Router {
         TachiRouter()
     }

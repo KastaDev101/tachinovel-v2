@@ -42,8 +42,11 @@ function dist(a: string, b: string, cap: number): number {
 }
 
 /** One typed word against one text word: 1 exact, 0.8 prefix (3+ letters), 0.6 one typo (5+ letters), else 0. */
+/** Short forms that count as their full word ("cos" finds "cosplay" as a full match); same list as the core's. */
+const SHORT_FORMS: Record<string, string> = { cos: 'cosplay' };
+
 function wordScore(q: string, w: string): number {
-  if (q === w) return 1;
+  if (q === w || SHORT_FORMS[q] === w) return 1;
   if (q.length >= 3 && w.startsWith(q)) return 0.8;
   if (q.length >= 5 && w.length >= 4 && dist(q, w, 1) <= 1) return 0.6;
   return 0;

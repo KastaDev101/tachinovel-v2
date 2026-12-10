@@ -93,6 +93,7 @@ await step('lengths-from-video', async () => {
   await wait(4000);
   const metas = await top().locator('.tn-m-grid .tn-m-tile[aria-label*=", video"]').evaluateAll((els) => els.filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; }).map((e) => e.querySelector('.tn-m-meta')?.textContent ?? ''));
   check('a source that never states lengths gets them from the video file', metas.length > 0 && metas.every((m) => /0:02/.test(m)), metas.join(' | '));
+  check('Gallery Two tiles have no account bookmark', (await top().locator('.tn-m-grid .tn-m-tile [data-xsave]').count()) === 0 && (await top().locator('.tn-m-grid .tn-m-tile [data-tsave]').count()) > 0);
   await back();
   await page.locator('[data-media-src="qa-gallery-one"]').click();
   await top().locator('.tn-m-tile[data-post]').first().waitFor({ timeout: 10_000 });
@@ -111,8 +112,21 @@ await step('chips-photos', async () => {
   await wait(1500);
   const labels = await top().locator('.tn-m-grid .tn-m-tile').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? ''));
   check('Photos chip shows only photos', labels.length > 0 && labels.every((l) => !l.includes(', video')), `${labels.length} tiles`);
+  await top().locator('[data-filter="both"]').click();
+  await wait(2500);
+  const both = await top().locator('.tn-m-grid .tn-m-tile').evaluateAll((els) => els.map((e) => ({ v: (e.getAttribute('aria-label') ?? '').includes(', video'), b: !!e.querySelector('.tn-m-bsep') })));
+  check('Both chip shows only posts with videos and photos', both.length > 0 && both.every((x) => x.v && x.b), `${both.length} tiles`);
+  const first = top().locator('.tn-m-grid .tn-m-tile').first();
+  if (await first.count()) {
+    await first.click();
+    await wait(1500);
+    check('a Both post opens its page, not the video feed', (await topId()) === 'media-post', (await topId()) ?? '');
+    await back();
+  }
   await top().locator('[data-filter="all"]').click();
   await wait(1200);
+  // After a Both post and back, the list keeps paging (it used to stall at page 1: the infinite-scroll check
+  // below covers it on this same list).
 });
 
 // 5. Filter sheet: Longest
@@ -137,8 +151,57 @@ await step('infinite-scroll', async () => {
   const before = (await tileIds()).length;
   await scrollTop(1e6); await wait(1500); await scrollTop(1e6); await wait(1500);
   const after = (await tileIds()).length;
-  check('scrolling to the end loads the next page', after > before, `${before} -> ${after}`);
+  const dbg = await top().evaluate((e) => { const b = e.querySelector('.body') as HTMLElement; return `body ${b.scrollTop}/${b.scrollHeight}/${b.clientHeight} sentinel=${!!e.querySelector('[data-more],.tn-m-more,.tn-sentinel')} active=${e.querySelector('.tn-m-chip.is-on,[data-filter].is-on,[data-filter][aria-pressed=true]')?.getAttribute('data-filter')} fsum=${e.querySelector('[data-fsum]')?.textContent ?? ''}`; });
+  check('scrolling to the end loads the next page', after > before, `${before} -> ${after} ${dbg}`);
   check('header gets its scrolled hairline', await top().evaluate((e) => e.classList.contains('is-scrolled')));
+  await scrollTop(0);
+});
+
+// 6b. Bookmark in a tile's corner
+await step('tile-save', async () => {
+  const id0 = await topId();
+  const n0 = (await env.core.call<unknown[]>('media.saved')).length;
+  const mark = top().locator('.tn-m-grid .tn-m-tile [data-tsave]').first();
+  await mark.scrollIntoViewIfNeeded();
+  await mark.click();
+  await wait(900);
+  const n1 = (await env.core.call<unknown[]>('media.saved')).length;
+  const key = await mark.getAttribute('data-tsave');
+  const pressed = await top().locator(`[data-tsave="${key}"]`).first().getAttribute('aria-pressed');
+  check('tile bookmark saves without opening the post', (await topId()) === id0 && pressed === 'true' && n1 === n0 + 1, `screen ${await topId()}, pressed ${pressed}, saved ${n0} -> ${n1}`);
+  await top().locator(`[data-tsave="${key}"]`).first().click();
+  await wait(900);
+  const n2 = (await env.core.call<unknown[]>('media.saved')).length;
+  const p2 = await top().locator(`[data-tsave="${key}"]`).first().getAttribute('aria-pressed');
+  check('tapping the tile bookmark again unsaves', (await topId()) === id0 && p2 === 'false' && n2 === n0, `pressed ${p2}, saved ${n2}`);
+  const dl = top().locator('.tn-m-grid .tn-m-tile [data-tdl]').first();
+  check('tiles have a download control', (await dl.count()) > 0);
+  if (await dl.count()) {
+    const tiles0 = (await tileIds()).length;
+    await dl.click();
+    await wait(900);
+    check('tapping a tile download control opens nothing and leaves the tile', (await topId()) === id0 && (await tileIds()).length === tiles0, `screen ${await topId()}, tiles ${tiles0} -> ${(await tileIds()).length}`);
+  }
+  await scrollTop(0);
+});
+
+// 6c. Account bookmark (Gallery One only)
+await step('tile-account-bookmark', async () => {
+  const id0 = await topId();
+  const mark = top().locator('.tn-m-grid .tn-m-tile [data-xsave]').first();
+  check('Gallery One tiles show the account bookmark', (await mark.count()) > 0);
+  if (await mark.count()) {
+    const key = await mark.getAttribute('data-xsave');
+    const p0 = await mark.getAttribute('aria-pressed');
+    await mark.scrollIntoViewIfNeeded();
+    await mark.click();
+    await wait(900);
+    const p1 = await top().locator(`[data-xsave="${key}"]`).first().getAttribute('aria-pressed');
+    check('tapping a tile account bookmark flips it and opens nothing', (await topId()) === id0 && p1 !== p0, `${p0} -> ${p1}, screen ${await topId()}`);
+    await top().locator(`[data-xsave="${key}"]`).first().click();
+    await wait(900);
+    check('tapping it again flips it back', (await top().locator(`[data-xsave="${key}"]`).first().getAttribute('aria-pressed')) === p0);
+  }
   await scrollTop(0);
 });
 
@@ -153,6 +216,13 @@ await step('source-search', async () => {
   await top().locator('[data-search]').press('Enter');
   await wait(1500);
   check('no-result search shows an empty state with an icon', (await top().locator('.tn-m-empty .tn-m-eic').count()) === 1);
+  await top().locator('[data-filter="video"]').click();
+  await top().locator('[data-search]').fill('night');
+  await top().locator('[data-search]').press('Enter');
+  await wait(2000);
+  const vids = await top().locator('.tn-m-grid .tn-m-tile').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label') ?? ''));
+  check('a search keeps the Videos chip', vids.length > 0 && vids.every((l) => l.includes(', video')), `${vids.length} tiles`);
+  await top().locator('[data-filter="all"]').click();
   await top().locator('[data-search]').fill('');
   await top().locator('[data-search]').press('Enter');
   await wait(1200);
@@ -254,14 +324,36 @@ await step('feed', async () => {
   await page.locator('[data-media-src="qa-gallery-one"]').click();
   await top().locator('.tn-m-tile[data-post]').first().waitFor({ timeout: 10_000 });
   await wait(700);
-  const vid = top().locator('.tn-m-grid .tn-m-tile[aria-label*=", video"]').first();
+  const vid = top().locator('.tn-m-grid .tn-m-tile[aria-label*=", video"]:not(:has(.tn-m-bsep))').first();
   await vid.click();
   await wait(2000);
   check('tapping a video opens the swipe feed', (await topId()) === 'media-feed');
   const btns = await top().locator('button').evaluateAll((els) => els.filter((e) => (e as HTMLElement).offsetParent !== null).map((e) => e.getAttribute('aria-label') ?? e.textContent?.trim() ?? ''));
-  check('feed shows only Close and Sound buttons (Try Again = video failed in this test browser)', btns.every((b) => /^(Close|Sound|Mute|Unmute|Try Again)/i.test(b)), btns.join(' | '));
+  check('feed shows only Close, Save, Bookmark and Sound buttons (Try Again = video failed in this test browser)', btns.every((b) => /^(Close|Save|Remove from Saved|Bookmark on|Remove .* bookmark|Sound|Mute|Unmute|Try Again)/i.test(b)), btns.join(' | '));
+  const sv = top().locator('[data-fsave]').first();
+  if (await sv.count()) {
+    const p0 = await sv.getAttribute('aria-pressed');
+    await sv.click(); await wait(600);
+    const p1 = await top().locator('[data-fsave]').first().getAttribute('aria-pressed');
+    await top().locator('[data-fsave]').first().click(); await wait(600);
+    const p2 = await top().locator('[data-fsave]').first().getAttribute('aria-pressed');
+    check('feed Save button toggles aria-pressed on and off', p0 !== 'true' && p1 === 'true' && p2 === 'false', `${p0} -> ${p1} -> ${p2}`);
+  } else check('feed has a Save button', false);
+  check('feed shows the account bookmark for a Gallery One video', (await top().locator('[data-fxsave]').count()) > 0);
   const slides = await top().locator('[data-slide]').count();
   check('feed has several videos', slides >= 2, `${slides}`);
+  const box = await top().locator('[data-slide]').first().boundingBox();
+  if (box) {
+    await page.mouse.click(box.x + 30, box.y + box.height * 0.3);
+    await wait(700);
+    const bare = await top().evaluate((e) => e.classList.contains('is-bare'));
+    const barOp = await top().locator('.tn-m-fbar').evaluate((e) => getComputedStyle(e).opacity);
+    check('a tap away from the middle hides every control', bare && Number(barOp) < 0.1, `bare=${bare} bar opacity ${barOp}`);
+    await page.mouse.click(box.x + 30, box.y + box.height * 0.3);
+    await wait(700);
+    check('a second tap brings them back', !(await top().evaluate((e) => e.classList.contains('is-bare'))));
+  }
+  check('feed has the timeline strip', (await top().locator('[data-slide] [data-scrub]').count()) >= 1);
   await top().locator('[data-feed]').evaluate((f) => { (f as HTMLElement).scrollTop = (f as HTMLElement).clientHeight; });
   await wait(1200);
 });
@@ -316,7 +408,7 @@ await step('history-video-post', async () => {
     await row.click();
     await wait(2500);
     const btns = await top().locator('.tn-m-pbar button, [data-player] button').evaluateAll((els) => els.filter((e) => !e.closest('.msg')).map((e) => e.getAttribute('aria-label') ?? e.textContent?.trim() ?? ''));
-    check('video player has only sound + full screen buttons', btns.length > 0 && btns.every((b) => /sound|mute|full ?screen/i.test(b)), btns.join(' | '));
+    check('video player has only sound, save, bookmark + full screen buttons', btns.length > 0 && btns.every((b) => /sound|mute|full ?screen|save|bookmark/i.test(b)), btns.join(' | '));
     await back();
   } else check('video post in history', false);
 });
@@ -333,8 +425,19 @@ await step('saved', async () => {
   await page.locator('[data-media-saved]').click();
   await wait(1500);
   check('Saved lists 2 posts', (await top().locator('.tn-m-tile').count()) === 2);
+  check('Saved has Download All', (await top().locator('[data-dlall]').count()) > 0);
 });
 await back();
+await step('cosplay', async () => {
+  check('ERO home has the Cosplay tile', (await page.locator('[data-testid="gallery-cos"]').count()) === 1);
+  await page.locator('[data-media-cos]').click();
+  await wait(3500);
+  const id = await topId();
+  const empty = (await top().locator('.tn-m-empty, .msg').count()) > 0;
+  check('Cosplay opens a mixed feed (or a clear empty state)', id === 'media-feed' || empty, `${id} slides=${await top().locator('[data-slide]').count()}`);
+  if (id === 'media-feed') await top().locator('[data-fclose]').click().catch(() => undefined);
+  await wait(800);
+});
 await step('downloads', async () => {
   await page.locator('[data-media-downloads]').click();
   await wait(1500);
