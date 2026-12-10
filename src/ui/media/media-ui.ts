@@ -626,6 +626,15 @@ function tapOk(): boolean {
 
 /** Follows or watch progress changed: open source screens refresh their shelves and resume bars. */
 export const MEDIA_STATE_CHANGED = 'tn-media-state-changed';
+
+/** ERO setting: lists and searches with no sort picked show the most popular first (core does the ordering). */
+let listOrder: 'popular' | 'match' = 'popular';
+export function setListOrder(v: 'popular' | 'match'): void {
+  listOrder = v;
+}
+void callCore<{ searchOrder: 'popular' | 'match' }>('media.prefs')
+  .then((pr) => (listOrder = pr.searchOrder))
+  .catch(() => undefined);
 function stateChanged(): void {
   window.dispatchEvent(new Event(MEDIA_STATE_CHANGED));
 }
@@ -1307,7 +1316,7 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
   });
 
   const tabs: [SourceTab, string][] = [
-    ['latest', source.latestLabel ?? 'Latest'],
+    ['latest', source.latestLabel ?? (listOrder === 'popular' ? 'Popular' : 'Latest')],
     ...(source.feeds ?? []).map((x): [SourceTab, string] => [`feed:${x.id}`, x.name]),
     ...(source.kinds ?? ['person', 'series']).map((k): [SourceTab, string] => [k, source.groupLabels[k] ?? k]),
   ];
@@ -3348,11 +3357,6 @@ export function openGallerySearch(initial = ''): Panel {
   let gen = 0;
   const run = limiter4();
   p.onClose(() => (gen = -1));
-  // ERO setting: with no sort picked, rows keep the core's most-popular order instead of text-match ranking.
-  let popularFirst = true;
-  void callCore<{ searchOrder: 'popular' | 'match' }>('media.prefs')
-    .then((pr) => (popularFirst = pr.searchOrder !== 'match'))
-    .catch(() => undefined);
 
   const list = (): MediaSourceInfo[] => sources ?? [];
   void genresForSearch();
@@ -3466,7 +3470,7 @@ export function openGallerySearch(initial = ''): Panel {
             noteMeta(s.id, res.items);
             const passed = res.items.filter((x) => strictPass(x, f, sec, s.filters));
             const items = sortLoaded(
-              popularFirst && !f.sort ? passed : rankByMatch(passed, query, (x) => `${x.title} ${(x.groups ?? []).map((g) => g.name).join(' ')}`),
+              listOrder === 'popular' && !f.sort ? passed : rankByMatch(passed, query, (x) => `${x.title} ${(x.groups ?? []).map((g) => g.name).join(' ')}`),
               f.sort,
             );
             if (!items.length) {

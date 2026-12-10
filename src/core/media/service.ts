@@ -109,7 +109,7 @@ export interface MediaPrefs {
   upscale: boolean;
   /** When a video in the swipe feed ends: play it again, or move on to the next one. */
   feedEnd: 'loop' | 'next';
-  /** Searches with no sort picked: most viewed first (default), or the site's best match. */
+  /** Lists and searches with no sort picked: most viewed first (default), or the site's own order. */
   searchOrder: 'popular' | 'match';
   /** People/series I never want to see (by source + id) and genres (by name, every source). */
   hidden: HiddenEntry[];
@@ -852,8 +852,24 @@ export class MediaService {
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
     const a = await this.adapter(sourceId);
-    const res = cleanPage(await a.latest(page(p), kind, forSite(f)), cleanPost);
-    return this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) });
+    // A source whose main list is my account feed (latestLabel, e.g. Following) keeps its own order.
+    const plan = a.latestLabel ? { site: forSite(f), popular: false } : await this.popularPlan(a, f);
+    const res = cleanPage(await a.latest(page(p), kind, plan.site), cleanPost);
+    return this.ordered(plan.popular, await this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }));
+  }
+
+  /** No sort picked and "most popular first" on: ask the site for its most viewed (else top rated) posts. */
+  private async popularPlan(a: MediaAdapter, f: MediaFilters): Promise<{ site: MediaFilters; popular: boolean }> {
+    const site = forSite(f);
+    if (f.sort || (await this.prefs()).searchOrder !== 'popular') return { site, popular: false };
+    const sorts = a.filters?.sorts ?? [];
+    const pick = sorts.includes('views') ? 'views' : sorts.includes('rating') ? 'rating' : undefined;
+    return { site: pick ? { ...site, sort: pick } : site, popular: true };
+  }
+
+  /** Orders a page by views, then rating, when most-popular-first applies. */
+  private ordered(popular: boolean, res: MediaPage<MediaPost>): MediaPage<MediaPost> {
+    return popular ? { ...res, items: byPopularity(res.items) } : res;
   }
 
   /**
@@ -1036,15 +1052,8 @@ export class MediaService {
     const a = await this.adapter(sourceId);
     // No sort picked and "most popular first" on: ask the site for its most viewed (or top rated) matches, and
     // order each page by views (then rating) where the site shows them.
-    const popular = !f.sort && (await this.prefs()).searchOrder === 'popular';
-    let site = forSite(f);
-    if (popular) {
-      const sorts = a.filters?.sorts ?? [];
-      const pick = sorts.includes('views') ? 'views' : sorts.includes('rating') ? 'rating' : undefined;
-      if (pick) site = { ...site, sort: pick };
-    }
-    const res = await this.filtered(sourceId, a, cleanPage(await a.search(query.slice(0, 200), page(p), site), cleanPost), f);
-    return popular ? { ...res, items: byPopularity(res.items) } : res;
+    const plan = await this.popularPlan(a, f);
+    return this.ordered(plan.popular, await this.filtered(sourceId, a, cleanPage(await a.search(query.slice(0, 200), page(p), plan.site), cleanPost), f));
   }
 
   async groups(sourceId: string, kind: unknown, p: unknown, query: unknown): Promise<MediaPage<MediaGroupRef & { count?: number; cover?: string }>> {
@@ -1069,10 +1078,11 @@ export class MediaService {
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
     const a = await this.adapter(sourceId);
-    const res = cleanPage(await a.groupPosts(g, page(p), kind, forSite(f)), cleanPost);
+    const plan = await this.popularPlan(a, f);
+    const res = cleanPage(await a.groupPosts(g, page(p), kind, plan.site), cleanPost);
     const cover = res.items.find((x) => x.cover)?.cover;
     if (cover && page(p) === 1 && Object.keys(f).length === 0) await this.rememberCover(sourceId, g, cover);
-    return this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) });
+    return this.ordered(plan.popular, await this.filtered(sourceId, a, res, { ...f, ...(kind !== 'all' ? { type: kind } : {}) }));
   }
 
   /** The source's sign-in page and cookie (null when it needs no account). */
