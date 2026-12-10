@@ -11,7 +11,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MEDIA_FORMAT } from '../src/core/media/contract.ts';
 import { adapterProblems, base64ToBytes, createMediaAdapter, createMediaContext, evaluateMediaModule, limiter, MediaAdapterError, utf8Decode, utf8Encode } from '../src/core/media/host.ts';
 import { isBlockedHost, mediaUrl } from '../src/core/media/blocklist.ts';
-import { applyFilters, cleanDetail, cleanPost, cleanStream, filterSupportOf, filtersOf, genreKey, mergedKey, postPasses, signInOf, streamHeaders, tidyGenreName } from '../src/core/media/service.ts';
+import { applyFilters, byPopularity, cleanDetail, cleanPost, cleanStream, filterSupportOf, filtersOf, genreKey, mergedKey, postPasses, signInOf, streamHeaders, tidyGenreName } from '../src/core/media/service.ts';
 import { activeCount, fitTo, formatDuration, qualityLabel, sectionsFor, summary } from '../src/ui/media/media-filters.ts';
 import { clock, peekStart, resumeAt } from '../src/ui/media/media-time.ts';
 import { buildAll } from '../tools/build.ts';
@@ -462,6 +462,15 @@ describe('Galleries inside the personal core', () => {
     expect(short.items.map((x) => x.id)).toEqual(['1', '2', '3']);
     const best = await core.call<Page>('media.latest', { sourceId: 'test-media', page: 1, filter: 'all', filters: { sort: 'quality' } });
     expect(best.items[0]?.id).toBe('3');
+  });
+
+  it('searches default to most popular first (views, then rating; unknowns keep their place)', async () => {
+    expect((await core.call<{ searchOrder: string }>('media.prefs')).searchOrder).toBe('popular');
+    const mk = (id: string, views?: number, rating?: number) => ({ id, title: id, hasVideo: true, ...(views !== undefined ? { views } : {}), ...(rating !== undefined ? { rating } : {}) });
+    expect(byPopularity([mk('a'), mk('b', 10), mk('c', 500), mk('d', 10, 90), mk('e')]).map((x) => x.id)).toEqual(['c', 'd', 'b', 'a', 'e']);
+    expect(byPopularity([mk('x'), mk('y')]).map((x) => x.id)).toEqual(['x', 'y']);
+    expect((await core.call<{ searchOrder: string }>('media.setPrefs', { searchOrder: 'match' })).searchOrder).toBe('match');
+    await core.call('media.setPrefs', { searchOrder: 'popular' });
   });
 
   it('hides a person everywhere on that source, and shows it again', async () => {

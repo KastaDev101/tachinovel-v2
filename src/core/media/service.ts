@@ -109,6 +109,8 @@ export interface MediaPrefs {
   upscale: boolean;
   /** When a video in the swipe feed ends: play it again, or move on to the next one. */
   feedEnd: 'loop' | 'next';
+  /** Searches with no sort picked: most viewed first (default), or the site's best match. */
+  searchOrder: 'popular' | 'match';
   /** People/series I never want to see (by source + id) and genres (by name, every source). */
   hidden: HiddenEntry[];
 }
@@ -253,6 +255,20 @@ function minutes(v: unknown): number | undefined {
 }
 
 /** The UI's filters, cleaned: unknown values dropped, numbers in range. */
+/** Most viewed first, then highest rated; posts showing neither keep their place after them (stable). */
+export function byPopularity(items: MediaPost[]): MediaPost[] {
+  const score = (p: MediaPost): [number, number] => [p.views ?? -1, p.rating ?? -1];
+  if (!items.some((p) => p.views !== undefined || p.rating !== undefined)) return items;
+  return items
+    .map((p, i) => ({ p, i }))
+    .sort((x, y) => {
+      const [va, ra] = score(x.p);
+      const [vb, rb] = score(y.p);
+      return vb - va || rb - ra || x.i - y.i;
+    })
+    .map((x) => x.p);
+}
+
 /** The filters a source sees: the app's own sorts (shortest, highest quality) stay in the app. */
 function forSite(f: MediaFilters): MediaFilters {
   if (!f.sort || !APP_SORTS.includes(f.sort)) return f;
@@ -920,6 +936,7 @@ export class MediaService {
         hideAi: raw?.hideAi !== false,
         upscale: raw?.upscale !== false,
         feedEnd: raw?.feedEnd === 'loop' ? 'loop' : 'next',
+        searchOrder: raw?.searchOrder === 'match' ? 'match' : 'popular',
         hidden: Array.isArray(raw?.hidden) ? raw.hidden.filter((h) => h && typeof h.name === 'string' && GROUP_KINDS.includes(h.kind)).slice(0, 2000) : [],
       };
     }
@@ -931,6 +948,7 @@ export class MediaService {
     if (typeof o.hideAi === 'boolean') p.hideAi = o.hideAi;
     if (typeof o.upscale === 'boolean') p.upscale = o.upscale;
     if (o.feedEnd === 'loop' || o.feedEnd === 'next') p.feedEnd = o.feedEnd;
+    if (o.searchOrder === 'popular' || o.searchOrder === 'match') p.searchOrder = o.searchOrder;
     this.prefsCache = p;
     this.d.local.mkdirp('media');
     await this.d.local.writeText(PREFS, JSON.stringify(p));
@@ -1016,7 +1034,17 @@ export class MediaService {
   async search(sourceId: string, query: string, p: unknown, filters?: unknown): Promise<MediaPage<MediaPost>> {
     const f = filtersOf(filters);
     const a = await this.adapter(sourceId);
-    return this.filtered(sourceId, a, cleanPage(await a.search(query.slice(0, 200), page(p), forSite(f)), cleanPost), f);
+    // No sort picked and "most popular first" on: ask the site for its most viewed (or top rated) matches, and
+    // order each page by views (then rating) where the site shows them.
+    const popular = !f.sort && (await this.prefs()).searchOrder === 'popular';
+    let site = forSite(f);
+    if (popular) {
+      const sorts = a.filters?.sorts ?? [];
+      const pick = sorts.includes('views') ? 'views' : sorts.includes('rating') ? 'rating' : undefined;
+      if (pick) site = { ...site, sort: pick };
+    }
+    const res = await this.filtered(sourceId, a, cleanPage(await a.search(query.slice(0, 200), page(p), site), cleanPost), f);
+    return popular ? { ...res, items: byPopularity(res.items) } : res;
   }
 
   async groups(sourceId: string, kind: unknown, p: unknown, query: unknown): Promise<MediaPage<MediaGroupRef & { count?: number; cover?: string }>> {

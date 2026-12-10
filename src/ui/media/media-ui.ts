@@ -3348,6 +3348,11 @@ export function openGallerySearch(initial = ''): Panel {
   let gen = 0;
   const run = limiter4();
   p.onClose(() => (gen = -1));
+  // ERO setting: with no sort picked, rows keep the core's most-popular order instead of text-match ranking.
+  let popularFirst = true;
+  void callCore<{ searchOrder: 'popular' | 'match' }>('media.prefs')
+    .then((pr) => (popularFirst = pr.searchOrder !== 'match'))
+    .catch(() => undefined);
 
   const list = (): MediaSourceInfo[] => sources ?? [];
   void genresForSearch();
@@ -3459,12 +3464,9 @@ export function openGallerySearch(initial = ''): Panel {
           .then((res) => {
             if (gen !== mine) return;
             noteMeta(s.id, res.items);
+            const passed = res.items.filter((x) => strictPass(x, f, sec, s.filters));
             const items = sortLoaded(
-              rankByMatch(
-                res.items.filter((x) => strictPass(x, f, sec, s.filters)),
-                query,
-                (x) => `${x.title} ${(x.groups ?? []).map((g) => g.name).join(' ')}`,
-              ),
+              popularFirst && !f.sort ? passed : rankByMatch(passed, query, (x) => `${x.title} ${(x.groups ?? []).map((g) => g.name).join(' ')}`),
               f.sort,
             );
             if (!items.length) {
