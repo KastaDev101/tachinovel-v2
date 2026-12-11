@@ -23,6 +23,7 @@ import { probeFacts, probeLength } from './probe.ts';
 import { mediaUrl } from './blocklist.ts';
 import { type ChallengeGate, RateGroup, type RateMemory } from './rate.ts';
 import type { HttpCache } from '../net/http-cache.ts';
+import { background, memoize, unmemo, type Memoized, type MemoNet, type MemoSpec } from '../net/memo.ts';
 import { bundledIdMatches, installBundled, readRetired } from '../bundled-install.ts';
 import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } from '../bundled-icons.ts';
 import { APP_SORTS, DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN, type MediaSortEntry } from './contract.ts';
@@ -371,7 +372,7 @@ export interface MediaHostLib {
 
 export interface MediaServiceDeps {
   /** The shared response cache and the per-host learned pacing (net/): every adapter GET goes through them. */
-  net?: { cache?: HttpCache; memory?: RateMemory; gate?: ChallengeGate };
+  net?: { cache?: HttpCache; memory?: RateMemory; gate?: ChallengeGate } & MemoNet;
   local: FileStore;
   synced: FileStore;
   loadLib(): Promise<MediaHostLib>;
@@ -456,6 +457,24 @@ const GUARDED = ['latest', 'search', 'groups', 'groupPosts', 'post', 'resolveVid
 export function postKey(sourceId: string, postId: string): string {
   return `${sourceId}|${postId}`;
 }
+
+/**
+ * Gallery site calls kept parsed (net/memo.ts): list pages fresh 2 min, shown up to 15 min old while the fresh one
+ * loads (a gallery list moves fast; 15 min old is not noticeable); the next page read ahead on Wi-Fi. Post pages
+ * fresh 5 min and never shown stale (their video addresses can carry expiring tokens).
+ */
+const LIST_MEMO: MemoSpec['opts'] = { freshMs: 120_000, staleMs: 15 * 60_000 };
+const nextAt = (i: number) => (args: unknown[], r: unknown): unknown[] | null => {
+  const p = args[i];
+  return typeof p === 'number' && (r as MediaPage<unknown> | null)?.hasNext === true ? args.map((x, j) => (j === i ? p + 1 : x)) : null;
+};
+export const MEDIA_MEMO: Record<string, MemoSpec> = {
+  latest: { opts: LIST_MEMO, next: nextAt(0) },
+  search: { opts: LIST_MEMO, next: nextAt(1) },
+  feed: { opts: LIST_MEMO, next: nextAt(1) },
+  groupPosts: { opts: LIST_MEMO, next: nextAt(1) },
+  post: { opts: { freshMs: 300_000, staleMs: 0 } },
+};
 
 function timeoutError(what: string): Error {
   return Object.assign(new Error(`${what} took too long to answer. Try again.`), { code: 'TIMEOUT', retryable: true });
@@ -1031,10 +1050,33 @@ export class MediaService {
 
   private build(lib: MediaHostLib, code: string, label: string): MediaAdapter {
     const rate = new RateGroup(() => this.d.now(), this.d.timer, this.d.net);
-    const a = this.guard(this.create(lib, code, label, rate));
-    rate.setHint((a as { rate?: unknown }).rate);
+    const g = this.guard(this.create(lib, code, label, rate));
+    rate.setHint((g as { rate?: unknown }).rate);
+    // Site calls through the parsed-result cache + read-ahead (net/memo.ts): list pages and post pages.
+    // The owner's calls jump each host's queue; read-ahead and list lookups (background(a)) wait while one runs (rate.ts).
+    const a = memoize(g, `media:${g.id}`, String(g.version), MEDIA_MEMO, this.d.net, () => rate.calm(), {
+      owner: (f) => rate.owner(f),
+      background: (f, h) => rate.background(f, h),
+      wrap: GUARDED,
+    });
     this.rates.set(a, rate);
     return a;
+  }
+
+  /**
+   * Idle prefetch asked by the screens (net/prefetch.ts: lowest priority, only while the source is idle, dropped when
+   * `scope` changes): 'posts' = the post pages of the tiles on screen (at most 4), so opening one is instant.
+   */
+  async prefetch(args: { sourceId: string; scope?: string; kind: 'posts'; ids?: unknown[] }): Promise<{ queued: number }> {
+    const a = (await this.adapter(str(args?.sourceId, 'sourceId'))) as MediaAdapter & Partial<Memoized>;
+    if (!a.ahead || !a.fresh) return { queued: 0 };
+    let queued = 0;
+    for (const id of (Array.isArray(args.ids) ? args.ids : []).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length < 400).slice(0, 4)) {
+      if (a.fresh('post', [id])) continue;
+      queued++;
+      void a.ahead(typeof args.scope === 'string' ? args.scope : `media:${args.sourceId}`, 'post', [id]);
+    }
+    return { queued };
   }
 
   /** Each adapter's request pacing (rate.ts). */
@@ -1831,7 +1873,8 @@ export class MediaService {
     }
     // A source whose posts keep giving no length (not even from the video) is left alone this session.
     if (!todo.length || (this.noLengths.get(sourceId) ?? 0) >= 6) return out;
-    const a = await this.adapter(sourceId);
+    // Background work: each post read waits while one of the owner's calls to this source runs (net/memo.ts).
+    const a = background(await this.adapter(sourceId));
     // An adapter whose lists carry every length it knows (lookupBudget 0) is never asked to open posts for them.
     todo.splice(lookupBudgetOf(a, LENGTHS_PER_CALL));
     let i = 0;
@@ -1872,7 +1915,7 @@ export class MediaService {
       else todo.push(id);
     }
     if (!todo.length) return out;
-    const a = await this.adapter(sourceId);
+    const a = background(await this.adapter(sourceId));
     todo.splice(lookupBudgetOf(a, LENGTHS_PER_CALL));
     let i = 0;
     const worker = async (): Promise<void> => {
@@ -1911,7 +1954,7 @@ export class MediaService {
       else todo.push(id);
     }
     if (todo.length && (this.noHeights.get(sourceId) ?? 0) < 6) {
-      const a = await this.adapter(sourceId);
+      const a = background(await this.adapter(sourceId));
       todo.splice(lookupBudgetOf(a, LENGTHS_PER_CALL));
       let i = 0;
       const worker = async (): Promise<void> => {
@@ -2054,7 +2097,8 @@ export class MediaService {
   private syncAt = 0;
 
   private async syncSource(sourceId: string): Promise<number> {
-    const a = await this.adapter(sourceId);
+    // Background: waits while one of the owner's calls to this source runs.
+    const a = background(await this.adapter(sourceId));
     if (typeof a.feed !== 'function') return 0;
     const s = await this.loadState();
     const done = new Set(s.accountSynced?.[sourceId] ?? []);
@@ -3255,11 +3299,24 @@ export class MediaService {
   }
 
   /** One page of a source's list behind a pill: its newest posts (Cosplay: its "cos" search), cleaned, unfiltered. */
+  /** `f` as one of the owner's calls to `a`'s source (rate.ts: its requests go first). */
+  private asOwner<R>(a: MediaAdapter, f: () => Promise<R>): Promise<R> {
+    const r = this.rates.get(a);
+    return r ? r.owner(f) : f();
+  }
+
+  /** `f` as background work on `a`'s source: it waits while one of the owner's calls runs there. */
+  private asBackground<R>(a: MediaAdapter, f: () => Promise<R>): Promise<R> {
+    const r = this.rates.get(a);
+    return r ? r.background(f) : f();
+  }
+
   private homeRaw(sourceId: string, a: MediaAdapter, t: HomeType, n: number): Promise<MediaPage<MediaPost>> {
     return this.homeCached(`${sourceId}|${t}|${n}`, async () => {
       if (t === 'cos') return this.rawSearch(a, 'cos', n, siteSorts(a, 'newest', 'search') ? { sort: 'newest' } : {});
       const site: MediaFilters = siteSorts(a, 'newest', 'latest') ? { sort: 'newest' } : {};
-      return cleanPage(await a.latest(n, siteKind(t === 'all' ? 'all' : t), site), cleanPost);
+      // The site as it is now (unmemo), still counted as the owner's call (it jumps the host's queue).
+      return cleanPage(await this.asOwner(a, () => unmemo(a).latest(n, siteKind(t === 'all' ? 'all' : t), site)), cleanPost);
     });
   }
 
@@ -3346,7 +3403,8 @@ export class MediaService {
     for (let k = 1; k <= HOME_COUNT_PAGES; k++) {
       let pg: MediaPage<MediaPost>;
       try {
-        pg = await this.homeCached(`${sourceId}|g|${g.kind}|${g.id}|${kind}|${k}`, async () => cleanPage(await a.groupPosts(g, k, siteKind(kind), site), cleanPost));
+        // homeCached keeps its own copy: the site as it is now underneath (unmemo), no read-ahead.
+        pg = await this.homeCached(`${sourceId}|g|${g.kind}|${g.id}|${kind}|${k}`, async () => cleanPage(await this.asBackground(a, () => unmemo(a).groupPosts(g, k, siteKind(kind), site)), cleanPost));
       } catch (err) {
         if (k === 1) throw err;
         break;

@@ -124,6 +124,17 @@ export const RATE_DEFAULTS = {
   maxGapMs: 5000,
   /** What a host taught is forgotten after this long. */
   memoryMs: 6 * 3600_000,
+  /**
+   * Starts the owner may make back to back on a host that never pushed back: a background start never leaves him
+   * waiting out the gap (he takes the next start at once; background then waits until it is paid back, so the
+   * host's pace over time is unchanged). A host that pushed back (429/503, a learned gap, a lowered allowance) gets 1.
+   */
+  ownerBurst: 2,
+  /**
+   * Extra requests the owner may have in flight beyond the allowance on a host that never pushed back, so background
+   * requests already running never make his tap wait for a free slot (never past maxConcurrent's ceiling of 6).
+   */
+  ownerSlots: 1,
 };
 
 /** Retry-After as milliseconds (seconds or an HTTP date); undefined when missing or unreadable. */
@@ -145,12 +156,20 @@ class HostRate {
   /** Requests a second this host allowed (from its last 429), and when that was learned. */
   ceilingRps: number | undefined;
   ceilingAt = 0;
-  private lastStart = Number.NEGATIVE_INFINITY;
+  /** Starts in hand (one comes back per gap, up to burst()); the owner needs 1, background a full hand. */
+  private tokens = Number.POSITIVE_INFINITY;
+  private tokensAt = 0;
   private okRun = 0;
   private gapRun = 0;
   /** Start times of the last second or so (the rate a 429 happened at). */
   private starts: number[] = [];
-  private queue: (() => void)[] = [];
+  /**
+   * Waiting starts, the owner's first (first come first within each): a request made while one of the owner's calls
+   * runs (RateGroup.owner) is his; one made while none runs is background work (read-ahead, lookups). A background
+   * start waits behind every owner request queued and does not start at all while one of the owner's runs here.
+   */
+  private queue: { go: () => void; bg: boolean }[] = [];
+  private userInFlight = 0;
   private wakeId: number | undefined;
   /** Highest number of requests ever in flight at once (tests). */
   peak = 0;
@@ -174,21 +193,25 @@ class HostRate {
   }
 
   run<T>(task: () => Promise<T>): Promise<T> {
+    const bg = !this.g.ownerActive();
     return new Promise<T>((resolve, reject) => {
-      this.queue.push(() => {
+      const go = (): void => {
         this.inFlight++;
+        if (!bg) this.userInFlight++;
         this.peak = Math.max(this.peak, this.inFlight);
         const now = this.g.now();
-        this.lastStart = now;
         this.starts.push(now);
         while (this.starts.length && now - (this.starts[0] ?? now) > 1000) this.starts.shift();
         task()
           .then(resolve, reject)
           .finally(() => {
             this.inFlight--;
+            if (!bg) this.userInFlight--;
             this.pump();
           });
-      });
+      };
+      const i = bg ? -1 : this.queue.findIndex((x) => x.bg);
+      this.queue.splice(i < 0 ? this.queue.length : i, 0, { go, bg });
       this.pump();
     });
   }
@@ -199,11 +222,38 @@ class HostRate {
     return Math.max(this.g.minGapMs, this.gapMs, ceiling);
   }
 
+  /** 1 on a host that pushed back (a learned gap or ceiling, strikes, a wait, a lowered allowance), else ownerBurst. */
+  private burst(): number {
+    const taught = this.gap() > this.g.minGapMs || this.strikes > 0 || this.pushback() || this.cur < Math.min(RATE_DEFAULTS.start, this.g.max);
+    return taught ? 1 : Math.max(1, RATE_DEFAULTS.ownerBurst);
+  }
+
+  /** Brings the starts in hand up to date; returns the hand's size. */
+  private refill(now: number): number {
+    const cap = this.burst();
+    const gap = this.gap();
+    this.tokens = gap <= 0 ? cap : Math.min(cap, this.tokens + (now - this.tokensAt) / gap);
+    this.tokensAt = now;
+    return cap;
+  }
+
   private pump(): void {
     const t = this.g.timer;
-    while (this.queue.length && this.inFlight < this.cur) {
+    while (this.queue.length) {
+      const head = this.queue[0];
+      // Background waits while any of the owner's requests runs here (the queue's head is background only when no
+      // owner request waits). The owner may go ownerSlots past the allowance while background requests hold it.
+      if (head?.bg && this.userInFlight > 0) return;
+      const extra = head?.bg || this.burst() < 2 ? 0 : Math.min(RATE_DEFAULTS.ownerSlots, this.inFlight - this.userInFlight);
+      if (this.inFlight >= Math.min(Math.max(this.cur, RATE_DEFAULTS.maxConcurrent), this.cur + extra)) return;
       const now = this.g.now();
-      const wait = t ? Math.max(this.backoffUntil - now, this.lastStart + this.gap() - now) : 0;
+      let wait = 0;
+      if (t) {
+        // Background needs a full hand, the owner one start: after a background start he still starts at once.
+        const hand = this.refill(now);
+        const need = head?.bg ? hand : 1;
+        wait = Math.max(this.backoffUntil - now, (need - this.tokens) * this.gap());
+      }
       if (wait > 0) {
         if (this.wakeId === undefined && t)
           this.wakeId = t.set(wait, () => {
@@ -212,7 +262,8 @@ class HostRate {
           });
         return;
       }
-      this.queue.shift()?.();
+      if (t) this.tokens -= 1;
+      this.queue.shift()?.go();
     }
   }
 
@@ -221,9 +272,19 @@ class HostRate {
     return this.backoffUntil > this.g.now() || this.queue.length >= Math.max(2, this.cur * 2) || !!this.g.gate?.blocked(this.key);
   }
 
-  /** Anything of the owner's running or waiting here, or the host pushing back (idle prefetch waits for none). */
+  /** Anything running or waiting here, or the host pushing back (idle prefetch waits for none). */
   busy(): boolean {
     return this.inFlight > 0 || this.queue.length > 0 || this.limited();
+  }
+
+  /** The site pushing back (a 429/503 wait) or a check blocking it. */
+  pushback(): boolean {
+    return this.backoffUntil > this.g.now() || !!this.g.gate?.blocked(this.key);
+  }
+
+  /** The owner's own requests running or waiting here (background work steps aside for them). */
+  userBusy(): boolean {
+    return this.userInFlight > 0 || this.queue.some((x) => !x.bg);
   }
 
   /** Consecutive pushbacks without Retry-After (each doubles the wait). */
@@ -397,6 +458,72 @@ export class RateGroup {
       r.slowDown(after, res.status === 429 || after === undefined);
       if (!mayRetry || after === undefined || after > RATE_DEFAULTS.retryAfterMaxMs || attempt >= RATE_DEFAULTS.retries) return res;
     }
+  }
+
+  private owners = 0;
+  private waiting: (() => void)[] = [];
+
+  /**
+   * One of the owner's own calls (a screen asked for it): while any runs, the requests made go ahead of background
+   * ones in each host's queue, and background calls wait to start.
+   */
+  owner<R>(f: () => Promise<R>): Promise<R> {
+    this.owners++;
+    let p: Promise<R>;
+    try {
+      p = f();
+    } catch (err) {
+      this.ownerDone();
+      throw err;
+    }
+    return p.finally(() => this.ownerDone());
+  }
+
+  private ownerDone(): void {
+    if (--this.owners > 0) return;
+    this.owners = 0;
+    for (const w of this.waiting.splice(0)) w();
+  }
+
+  /**
+   * A background call (read-ahead, list lookups): starts once none of the owner's calls runs. While it waits,
+   * `handle.up()` starts it at once as one of the owner's (he asked for the same thing meanwhile).
+   */
+  async background<R>(f: () => Promise<R>, handle?: { up?: () => void }): Promise<R> {
+    let up = false;
+    while (this.owners > 0 && !up)
+      await new Promise<void>((r) => {
+        this.waiting.push(r);
+        if (handle)
+          handle.up = () => {
+            up = true;
+            r();
+          };
+      });
+    if (handle) handle.up = undefined;
+    return up ? this.owner(f) : f();
+  }
+
+  /** One of the owner's calls running. */
+  ownerActive(): boolean {
+    return this.owners > 0;
+  }
+
+  /** The owner's own requests running or waiting on any host of this source. */
+  userBusy(): boolean {
+    if (this.owners > 0) return true;
+    for (const r of this.hosts.values()) if (r.userBusy()) return true;
+    return false;
+  }
+
+  /**
+   * None of the owner's calls or requests running or waiting, and no host pushing back or blocked: read-ahead may
+   * start (alongside list lookups; it steps aside for any owner call that comes later).
+   */
+  calm(): boolean {
+    if (this.owners > 0) return false;
+    for (const r of this.hosts.values()) if (r.userBusy() || r.pushback()) return false;
+    return true;
   }
 
   /** Nothing in flight or waiting on any host, no backoff, no check (net/prefetch.ts starts a job only then). */

@@ -104,6 +104,7 @@
 		8C8E78403FA8784DF180C706 /* LiveReloadSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91ACC601A44B777675B9D42D /* LiveReloadSync.swift */; };
 		4A40D2F424A36A0627CA8F79 /* LiveReloadPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ACE03F500899F6E1A33EAF7 /* LiveReloadPlugin.swift */; };
 		7BE79242C28AC60A5DD4C274 /* NativeHostAPI+Bundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4113E1E6B22D85E0808B4773 /* NativeHostAPI+Bundle.swift */; };
+		6D28041CA99CFFB65CAD41C4 /* TileImageScaler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FE2A6185AB99BC825544A2B /* TileImageScaler.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -215,6 +216,7 @@
 		91ACC601A44B777675B9D42D /* LiveReloadSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/LiveReloadSync.swift"; sourceTree = "<group>"; };
 		5ACE03F500899F6E1A33EAF7 /* LiveReloadPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/LiveReloadPlugin.swift"; sourceTree = "<group>"; };
 		4113E1E6B22D85E0808B4773 /* NativeHostAPI+Bundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/NativeHostAPI+Bundle.swift"; sourceTree = "<group>"; };
+		4FE2A6185AB99BC825544A2B /* TileImageScaler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/TileImageScaler.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -363,6 +365,7 @@
 				91ACC601A44B777675B9D42D /* LiveReloadSync.swift */,
 				5ACE03F500899F6E1A33EAF7 /* LiveReloadPlugin.swift */,
 				4113E1E6B22D85E0808B4773 /* NativeHostAPI+Bundle.swift */,
+				4FE2A6185AB99BC825544A2B /* TileImageScaler.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -577,6 +580,7 @@
 				8C8E78403FA8784DF180C706 /* LiveReloadSync.swift in Sources */,
 				4A40D2F424A36A0627CA8F79 /* LiveReloadPlugin.swift in Sources */,
 				7BE79242C28AC60A5DD4C274 /* NativeHostAPI+Bundle.swift in Sources */,
+				6D28041CA99CFFB65CAD41C4 /* TileImageScaler.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -16,7 +16,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { type Crop, type PageScan, scanImage, scanKey, scanned } from './crop.ts';
 import { mangaCall } from './data.ts';
-import { pageRelayUrl } from './page-src.ts';
+import { pageRelayUrl, relayFailed, relayLoaded } from './page-src.ts';
 import type { MangaPageImage } from './types.ts';
 import { readOnSite } from './verify.ts';
 
@@ -260,6 +260,7 @@ export function PageImg(props: {
       style={style}
       onLoad={(e) => {
         const el = e.currentTarget;
+        if (relayed && src === relayed) relayLoaded();
         const before = el.offsetHeight;
         el.classList.remove('is-unsized');
         imgEl.current = el;
@@ -269,6 +270,7 @@ export function PageImg(props: {
         runScan(el);
       }}
       onError={() => {
+        if (relayed && src === relayed) relayFailed();
         if (!tried.current && p.url) void viaCore();
         else setFailed(true);
       }}

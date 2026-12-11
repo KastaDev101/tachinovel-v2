@@ -15,6 +15,7 @@ import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
 import type { MediaHostDeps } from '../media/host.ts';
 import { type ChallengeGate, RateGroup, type RateMemory, type RateTimer } from '../media/rate.ts';
 import type { HttpCache } from '../net/http-cache.ts';
+import { memoize, unmemo, type Memoized, type MemoNet, type MemoSpec } from '../net/memo.ts';
 import { bundledIdMatches, installBundled, readRetired } from '../bundled-install.ts';
 import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } from '../bundled-icons.ts';
 import { AnimeDownloads } from './downloads.ts';
@@ -55,7 +56,7 @@ import {
 
 export interface AnimeServiceDeps {
   /** The shared response cache and the per-host learned pacing (net/): every adapter GET goes through them. */
-  net?: { cache?: HttpCache; memory?: RateMemory; gate?: ChallengeGate };
+  net?: { cache?: HttpCache; memory?: RateMemory; gate?: ChallengeGate } & MemoNet;
   local: FileStore;
   synced: FileStore;
   /** Evaluates an adapter file into a source (js/host.ts createJsAnimeSource with the bundle's HTML parser). */
@@ -81,6 +82,27 @@ export interface AnimeServiceDeps {
 interface SourceRow extends AnimeSourceInfo {
   file: string;
 }
+
+/**
+ * Anime site calls kept parsed (net/memo.ts): catalogue/search pages and home shelves fresh 2 min, shown up to a day
+ * old while the fresh one loads (next page read ahead on Wi-Fi, by its cursor); details and episode lists fresh
+ * 10 min / 2 min, shown up to a week / a day old. Streams are never kept (expiring addresses).
+ */
+const nextCursor = (i: number) => (args: unknown[], r: unknown): unknown[] | null => {
+  const p = r as { hasNext?: boolean; next?: unknown } | null;
+  return p?.hasNext === true && typeof p.next === 'string' && p.next ? args.map((x, j) => (j === i ? p.next : x)) : null;
+};
+const DAY = 24 * 3600_000;
+/** Other source calls counted as the owner's (they jump the host's queue). */
+const ANIME_OWNER_CALLS = ['sources', 'schedule', 'recent'] as const;
+
+export const ANIME_MEMO: Record<string, MemoSpec> = {
+  home: { opts: { freshMs: 120_000, staleMs: DAY } },
+  catalogue: { opts: { freshMs: 120_000, staleMs: DAY }, next: nextCursor(0) },
+  search: { opts: { freshMs: 120_000, staleMs: DAY }, next: nextCursor(1) },
+  details: { opts: { freshMs: 600_000, staleMs: 7 * DAY } },
+  episodes: { opts: { freshMs: 120_000, staleMs: DAY } },
+};
 
 const INDEX = 'anime/sources/index.json';
 const BUNDLED = 'anime/bundled.json';
@@ -397,9 +419,36 @@ export class AnimeService {
       label,
     );
     ns = src.info.id;
-    group = this.rate(src.info.id);
-    group.setHint(src.rate);
-    return src;
+    const g = (group = this.rate(src.info.id));
+    g.setHint(src.rate);
+    // Site calls through the parsed-result cache + read-ahead (net/memo.ts); never the streams (expiring addresses).
+    // The owner's calls jump each host's queue; read-ahead waits while one runs (media/rate.ts).
+    return memoize(src, `anime:${src.info.id}`, String(src.info.version), ANIME_MEMO, this.d.net, () => g.calm(), {
+      owner: (f) => g.owner(f),
+      background: (f, h) => g.background(f, h),
+      wrap: ANIME_OWNER_CALLS,
+    });
+  }
+
+  /**
+   * Idle prefetch asked by the screens (net/prefetch.ts: lowest priority, only while the source is idle, dropped when
+   * `scope` changes): 'series' = details + episode list of the tiles on screen (at most 4).
+   */
+  async prefetch(args: { sourceId: string; scope?: string; kind: 'series'; keys?: unknown[] }): Promise<{ queued: number }> {
+    const src = (await this.source(needString(args?.sourceId, 'sourceId'))) as AnimeSource & Partial<Memoized>;
+    if (!src.aheadAll || !src.fresh) return { queued: 0 };
+    const scope = typeof args.scope === 'string' ? args.scope : `anime:${args.sourceId}`;
+    let queued = 0;
+    // One job per series (details + episode list together): one prefetch slot each, so the next page still fits.
+    for (const key of (Array.isArray(args.keys) ? args.keys : []).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length < 400).slice(0, 4))
+      if (!src.fresh('details', [key]) || !src.fresh('episodes', [key])) {
+        queued++;
+        void src.aheadAll(scope, [
+          ['details', [key]],
+          ['episodes', [key]],
+        ]);
+      }
+    return { queued };
   }
 
   async source(id: string): Promise<AnimeSource> {
@@ -1147,7 +1196,9 @@ export class AnimeService {
     const now = this.d.now();
     if (u.feed) return this.noteEpisodes(u, await this.recentOf(u.sourceId, src), now);
     const e = u.entries[0] as AnimeLibraryEntry;
-    const eps = await this.browse(u.sourceId, () => src.episodes(e.key));
+    // The site as it is now (never a kept copy): this is the new-episode check.
+    // Background work: waits while one of the owner's calls to this source runs.
+    const eps = await this.browse(u.sourceId, () => this.rate(u.sourceId).background(() => unmemo(src).episodes(e.key)));
     const items = eps.map((ep): AnimeAiring => {
       const t = ep.airDate ? Date.parse(ep.airDate) : Number.NaN;
       return { key: e.key, title: e.title, ...(e.cover ? { cover: e.cover } : {}), episode: ep.number, at: Math.floor((Number.isFinite(t) ? Math.min(t, now) : now) / 1000), ids: e.ids };

@@ -117,8 +117,9 @@ describe('MangaService parsed-result cache + idle prefetch', () => {
     const n = gets.length;
     expect((await svc.list({ sourceId: 'test.demo', listing: 'popular' })).entries).toHaveLength(3);
     expect(gets.length).toBe(n);
-    // The tile on screen, prefetched: opening it afterwards reads nothing from the site.
-    expect((await svc.prefetch({ sourceId: 'test.demo', kind: 'series', items: [tower] })).queued).toBe(2);
+    // The tile on screen, prefetched as ONE job (details + chapter list): opening it afterwards reads nothing from the site.
+    expect((await svc.prefetch({ sourceId: 'test.demo', kind: 'series', items: [tower] })).queued).toBe(1);
+    expect(net.prefetch.waiting() + net.prefetch.stats.run).toBeLessThanOrEqual(1);
     for (let i = 0; i < 40 && net.prefetch.waiting() > 0; i++) await new Promise((r) => setTimeout(r, 50));
     await new Promise((r) => setTimeout(r, 100));
     const m = gets.length;

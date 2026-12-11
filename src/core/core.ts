@@ -122,6 +122,11 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'updates.sections.seen': { args: { section: UpdateSection }; result: void };
   /** App moved to background: flush debounced state now (native holds a background task assertion). */
   'app.background': { args: void; result: void };
+  /**
+   * How much idle read-ahead the phone allows (src/ui/net-policy.ts: 'none' = Low Data / Low Power Mode or in the
+   * background, 'light' = cellular, 'full' = Wi-Fi): the core reads the next list page ahead only on 'full'.
+   */
+  'net.policy': { args: { level: 'none' | 'light' | 'full' }; result: void };
   /** tachinovel://open?… deep link while running → v1's `app.deepLink` event (installed sources only). */
   'app.openLink': { args: { pluginId: string; novelPath: string; chapterPath?: string }; result: { delivered: boolean } };
   /** MetricKit payload JSON from MetricDiagnostics.swift: stored on the device and logged (diagnostics/metrickit.ts). */
@@ -234,6 +239,8 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'media.history.clear': { args: { sourceId?: string; postId?: string } | undefined; result: { removed: number } };
   'media.follows': { args: void; result: FollowEntry[] };
   'media.verify': { args: { sourceId: string }; result: { passed: boolean } };
+  /** Idle prefetch of the post pages of the tiles on screen (at most 4; net/prefetch.ts, lowest priority). */
+  'media.prefetch': { args: { sourceId: string; scope?: string; kind: 'posts'; ids: string[] }; result: { queued: number } };
   'media.image': { args: { sourceId: string; url: string }; result: { type: string; base64: string } };
   'media.prefs': { args: void; result: MediaPrefs };
   'media.hide': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: HiddenEntry[] };
@@ -375,7 +382,10 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     return { status: r.status, url: r.url, text: r.body, headers: r.headers };
   };
   // Every adapter GET (galleries, manhwa, anime) shares one response cache and one learned-pace memory (src/core/net).
+  // Read-ahead allowance, reported by the page (net.policy); until then only what a screen asks for.
+  let netLevel: 'none' | 'light' | 'full' = 'light';
   const net = {
+    level: () => netLevel,
     cache: new HttpCache({ now: () => platform.now(), store: platform.local, timer: host.timers, log: (level, message) => platform.log(level, message) }),
     memory: StoredRateMemory.start(platform.local, () => platform.now(), host.timers),
     gate: new ChallengeGate(() => platform.now()),
@@ -922,7 +932,14 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'updates.sections.seen': async (args) => {
       await sectionUpdates.seen(updateSection(args));
     },
+    'net.policy': (args) => {
+      const l = args?.level;
+      if (l === 'none' || l === 'light' || l === 'full') netLevel = l;
+      if (l === 'none') net.prefetch.cancel();
+      return Promise.resolve();
+    },
     'app.background': async () => {
+      net.prefetch.cancel();
       await app.flush();
       // Gallery sources write their batched state (rate budgets, caches); at most 2 s.
       await Promise.race([media.background(), platform.sleep(2000)]).catch(() => undefined);
@@ -999,6 +1016,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       if (host) await platform.clearCookies(host.replace(/^www\./, ''));
     },
     'media.groupCover': (args) => media.groupCover(sid(args), args.group),
+    'media.prefetch': (args) => media.prefetch(args),
     'media.post': (args) => media.post(sid(args), text(args.postId, 'postId'), args.peek === true),
     'media.feed': (args) => media.feed(sid(args), text(args.feedId, 'feedId'), args.page, args.filter, args.filters, args.lane),
     'media.video': (args) => media.video(sid(args), text(args.ref, 'ref')),
@@ -1106,6 +1124,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'anime.list': (args) => aw((a) => (sid(args), a.list(args))),
     'anime.schedule': (args) => aw((a) => a.schedule(sid(args), args.week)),
     'anime.details': (args) => aw((a) => a.details(sid(args), args.key)),
+    'anime.prefetch': (args) => aw((a) => a.prefetch(args)),
     'anime.episodes': (args) => aw((a) => a.episodes(sid(args), args.key)),
     'anime.streams': (args) => aw((a) => (sid(args), a.streams(args))),
     'anime.subtitle': (args) => aw((a) => a.subtitle(sid(args), args.url, args.headers)),

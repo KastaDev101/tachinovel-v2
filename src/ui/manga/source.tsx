@@ -127,12 +127,13 @@ export function MangaSourceScreen(props: { sourceId: string; query?: string; lis
     io.observe(el);
     return () => io.disconnect();
   }, [hasNext, busy, error, page, items]);
-  // The tiles on screen once scrolling has rested for a moment (Wi-Fi only): details + chapter list ready to open.
+  // The tiles on screen once scrolling has rested for a moment, or 300 ms after they are drawn (Wi-Fi only): details +
+  // chapter list ready to open.
   useEffect(() => {
     const root = scroller.current;
     if (!root || !items?.length) return;
     let t = 0;
-    const dwell = (): void => {
+    const dwell = (ms = 1200): void => {
       clearTimeout(t);
       t = window.setTimeout(() => {
         if (prefetchLevel() !== 'full') return;
@@ -145,13 +146,14 @@ export function MangaSourceScreen(props: { sourceId: string; query?: string; lis
           .slice(0, 4)
           .map((x) => x.dataset.key);
         if (keys.length) prefetch({ kind: 'series', keys });
-      }, 1200);
+      }, ms);
     };
-    dwell();
-    root.addEventListener('scroll', dwell, { passive: true });
+    const scrolled = (): void => dwell();
+    dwell(300);
+    root.addEventListener('scroll', scrolled, { passive: true });
     return () => {
       clearTimeout(t);
-      root.removeEventListener('scroll', dwell);
+      root.removeEventListener('scroll', scrolled);
     };
   }, [items, scope]);
 

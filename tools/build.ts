@@ -38,6 +38,7 @@ import { shellPatches } from './v1-shell.ts';
 import { immersivePatches } from './v1-immersive.ts';
 import { wordingPatches } from './v1-wording.ts';
 import { designCorePatches, designPatches } from './v1-design.ts';
+import { tileCoverPatches } from './v1-tile-covers.ts';
 
 export type Flavor = 'personal' | 'store';
 
@@ -261,7 +262,7 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
       phoneClientPlugin(),
       appShellPlugin(),
       shareInPlugin(sharedAll),
-      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...immersivePatches(), ...audioPatches(), ...tabPatches(), ...chapterViewPatches(), ...a11yPatches(), ...addToPatches(), ...novelDownloadsPatches(), ...designPatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
+      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...immersivePatches(), ...audioPatches(), ...tabPatches(), ...chapterViewPatches(), ...a11yPatches(), ...addToPatches(), ...novelDownloadsPatches(), ...designPatches(), ...tileCoverPatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
     ],
     jsx: 'automatic',
     jsxImportSource: 'preact',
@@ -285,8 +286,9 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
     `script-src 'sha256-${scriptHash}' 'strict-dynamic'`,
     "style-src 'unsafe-inline'",
     // capacitor://localhost serves local covers (covers/<file>, routed by TachiRouter.swift). Personal flavor: anime
-    // covers whose host wants headers load through the tnvid: relay (GalleryVideoProxy.swift).
-    opts.flavor === 'personal' ? "img-src 'self' data: blob: https: http: capacitor: tnvid:" : "img-src 'self' data: blob: https: http: capacitor:",
+    // covers whose host wants headers load through the tnvid: relay (GalleryVideoProxy.swift); manga pages and
+    // tile-sized covers through the tnimg: relay (MangaImageProxy.swift; without it WebKit refuses every tnimg load).
+    opts.flavor === 'personal' ? "img-src 'self' data: blob: https: http: capacitor: tnvid: tnimg:" : "img-src 'self' data: blob: https: http: capacitor:",
     'font-src data:',
     "connect-src 'none'",
     // Browse › Galleries plays https video (HLS/MP4) in <video> (personal flavor only), downloads via tnfile:

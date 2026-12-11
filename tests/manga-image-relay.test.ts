@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { IPHONE_SAFARI_UA } from '@v1/plugin-host/net.ts';
-import { pageRelayUrl } from '../src/ui/manga/page-src.ts';
+import { pageRelayUrl, RELAY_GIVE_UP, relayFailed, relayLoaded, resetRelay } from '../src/ui/manga/page-src.ts';
 import type { MangaPageImage } from '../src/ui/manga/types.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -52,7 +52,7 @@ describe('page-src: the relay address', () => {
     const src = readFileSync(path.join(root, 'src/ui/manga/page-img.tsx'), 'utf8');
     expect(src).toContain('pageRelayUrl(p)');
     expect(src).toMatch(/crossOrigin=\{relayed && src === relayed \? 'anonymous' : undefined\}/);
-    expect(src).toMatch(/onError=\{\(\) => \{\s*if \(!tried\.current && p\.url\) void viaCore\(\);/);
+    expect(src).toMatch(/onError=\{\(\) => \{\s*(?:if \(relayed && src === relayed\) relayFailed\(\);\s*)?if \(!tried\.current && p\.url\) void viaCore\(\);/);
   });
 });
 
@@ -99,5 +99,41 @@ describe('one user agent, and the verify sheet', () => {
     const sheetJs = /private static let checkShownJS =([\s\S]*?)\n\n/.exec(fetcher)?.[1] ?? '';
     expect(sheetJs).not.toContain('readyState');
     expect(fetcher).toMatch(/private func answer\(solved: Bool\) \{\s*guard !answered else \{ return \}/);
+  });
+});
+
+describe('relay on older builds and busy hosts (12-11 round 5)', () => {
+  const page: MangaPageImage = { index: 0, url: 'https://img.example.test/1.jpg' };
+
+  it('stops relaying for this launch after a few failures with no success (a build without it), never after one', () => {
+    resetRelay();
+    for (let i = 0; i < RELAY_GIVE_UP - 1; i++) relayFailed();
+    expect(pageRelayUrl(page, true)).not.toBeNull();
+    relayFailed();
+    expect(pageRelayUrl(page, true)).toBeNull();
+    // A relay that worked once keeps being used (a failed page then is the host, not the build).
+    resetRelay();
+    relayLoaded();
+    for (let i = 0; i < 10; i++) relayFailed();
+    expect(pageRelayUrl(page, true)).not.toBeNull();
+    resetRelay();
+  });
+
+  it('the reader books each relayed load as loaded or failed (falls back to the core either way)', () => {
+    const img = readFileSync(path.join(root, 'src/ui/manga/page-img.tsx'), 'utf8').replace(/\r\n/g, '\n');
+    expect(img).toContain('if (relayed && src === relayed) relayLoaded();');
+    expect(img).toContain('if (relayed && src === relayed) relayFailed();\n        if (!tried.current && p.url) void viaCore();');
+  });
+
+  it('a host answering 429/503 cools down: Retry-After (or 2 s doubling to 60 s), long waits fail over to the core', () => {
+    const proxy = swift('Shell/MangaImageProxy.swift');
+    expect(proxy).toContain('if status == 429 || status == 503 {');
+    expect(proxy).toContain('let wait = min(60, retryAfter ?? 2 * pow(2, Double(min(count, 6) - 1)))');
+    expect(proxy).toContain('if let until = coolUntil[host], until > Date() { return holdForCool(host, until: until) }');
+    expect(proxy).toContain('nonisolated static let maxHold: TimeInterval = 10');
+    expect(proxy).toContain('live.removeValue(forKey: job.key)?.didFailWithError(URLError(.resourceUnavailable))');
+    expect(proxy).toContain('if (200..<300).contains(status) { strikes[job.host] = nil }');
+    // State changes stay on the main thread.
+    expect(proxy).toContain('DispatchQueue.main.async { MainActor.assumeIsolated { self.cool(job.host, retryAfter: wait) } }');
   });
 });

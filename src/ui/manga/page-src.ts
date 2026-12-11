@@ -11,8 +11,27 @@
 import { Capacitor } from '@capacitor/core';
 import type { MangaPageImage } from './types.ts';
 
+/**
+ * This launch's relay record. A build whose page may not load tnimg: (or without the relay) fails every relayed page
+ * at once; after RELAY_GIVE_UP failures and no success the reader stops asking it (no failed load per page first).
+ */
+const relay = { ok: 0, failed: 0 };
+export const RELAY_GIVE_UP = 3;
+export function relayLoaded(): void {
+  relay.ok++;
+}
+export function relayFailed(): void {
+  relay.failed++;
+}
+/** Tests. */
+export function resetRelay(): void {
+  relay.ok = 0;
+  relay.failed = 0;
+}
+
 export function pageRelayUrl(p: MangaPageImage, native = Capacitor.isNativePlatform()): string | null {
   if (!native || p.local || p.text !== undefined || p.web || !/^https?:\/\//i.test(p.url)) return null;
+  if (relay.ok === 0 && relay.failed >= RELAY_GIVE_UP) return null;
   try {
     const h = btoa(JSON.stringify(p.headers ?? {}));
     return `tnimg://i?u=${encodeURIComponent(p.url)}&h=${encodeURIComponent(h)}`;

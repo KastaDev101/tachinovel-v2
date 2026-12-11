@@ -8,6 +8,7 @@
  */
 import './native/prelude.ts';
 import './native/v2-text.ts'; // v2 wording globals: before v1's modules evaluate
+import './tile-covers.ts'; // __TN_TILE__ for v1's cover component: before v1's UI evaluates
 import { installQaFolder } from './native/qa-folder.ts';
 import '@v1/ui/main.ts';
 import { HELP } from '@v1/ui/lib/help-data.ts';
@@ -27,6 +28,8 @@ import { runSmokeTour } from './native/smoke.ts';
 import { ensureNephis } from './native/voices-ui.ts';
 import { installV1Hooks } from './native/v1-hooks.ts';
 import { installGalleries } from './media/media-ui.ts';
+import { installNetPolicy } from './net-policy.ts';
+import { installTilePrefetch } from './tile-prefetch.ts';
 
 installCarHelp(HELP);
 installNarrationOverlay();
@@ -39,6 +42,8 @@ installLaunchActions(); // "Voice Speed Test" from the app icon's long-press men
 void installRecovery();
 installQaFolder();
 installNativeStorage();
+installNetPolicy(); // network / Low Data / Low Power -> how much the core reads ahead (net.policy)
+installTilePrefetch(); // gallery + anime tiles on screen read ahead after a moment's rest (Wi-Fi)
 runSmokeTour();
 // Web updates and Nephis model packs ("Open in TachiNovel" for .tnmodel files: the result opens Voice Models): personal
 // flavor only (compiled out of the store flavor).

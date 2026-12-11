@@ -608,6 +608,8 @@ export interface AnimeMethods {
   'anime.list': { args: { sourceId: string; query?: string; next?: string; filters?: AnimeFilters }; result: AnimePage<AnimeEntry> };
   'anime.schedule': { args: { sourceId: string; week?: number }; result: AnimeAiring[] };
   'anime.details': { args: { sourceId: string; key: string }; result: AnimeDetailsResult };
+  /** Idle prefetch of details + episode list of the tiles on screen (at most 4; core net/prefetch.ts, lowest priority). */
+  'anime.prefetch': { args: { sourceId: string; scope?: string; kind: 'series'; keys: string[] }; result: { queued: number } };
   'anime.episodes': { args: { sourceId: string; key: string }; result: AnimeEpisodeWithState[] };
   /** An episode's streams, subtitles and skip times (AniSkip by MAL id when the site has none). */
   'anime.streams': { args: { sourceId: string; key: string; episode: number; mal?: number; length?: number }; result: AnimeSources };

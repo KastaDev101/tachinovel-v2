@@ -9,6 +9,7 @@ import type { AnimeEntry, AnimeFormat, AnimeStatus, AnimeTitle } from '../../cor
 import { displayTitle } from '../../core/anime/playback.ts';
 import { animeReselect, type AnimeTab } from '../shell/sections.ts';
 import { animeDemo, animeLibraryKeys, animeSources } from './data.ts';
+import { tileBackground, tileBox, tileImageUrl, tileImagesOn } from '../tile-image.ts';
 
 export interface Async<T> {
   status: 'loading' | 'ready' | 'error';
@@ -102,17 +103,32 @@ export function animeImage(sourceId: string | undefined, url: string | undefined
   return `tnvid://v?u=${encodeURIComponent(url)}&h=${encodeURIComponent(btoa(JSON.stringify(h)))}`;
 }
 
+/**
+ * A poster's picture at its own pixel size on the phone (src/ui/tile-image.ts): posters a third of the screen wide,
+ * banners and stills up to its full width. A relayed source address (tnvid://, headers) stays as it is.
+ */
+function posterTile(src: string | undefined, cls: string | undefined): string | null {
+  const wide = cls !== undefined && /\b(is-wide|is-still|is-still-sm|an-hero-art)\b/.test(cls);
+  if (!tileImagesOn()) return null;
+  return tileImageUrl(src, wide ? tileBox(1, 9 / 16) : tileBox(3, 1.5), undefined, true, tileBackground(`an-poster ${cls ?? ''}`.trim()));
+}
+
 /** A cover picture with a placeholder (fixed 2:3 box, fades in, no layout shift). */
 export function Poster(props: { src?: string | undefined; alt?: string; eager?: boolean; class?: string; children?: ComponentChildren }): VNode {
   const [failed, setFailed] = useState(false);
+  // The tile-sized relay load first; if it fails, the plain address, then the placeholder.
+  const [plain, setPlain] = useState<string | undefined>(undefined);
+  const tile = plain === props.src ? null : posterTile(props.src, props.class);
+  const src = tile ?? props.src;
   return (
     <span class={`an-poster ${props.class ?? ''}`}>
       <span class="an-poster-ph" aria-hidden="true">
         <Icon name="tv" size={24} />
       </span>
-      {props.src && !failed && (
+      {src && !failed && (
         <img
-          src={props.src}
+          key={src}
+          src={src}
           alt={props.alt ?? ''}
           loading={props.eager ? 'eager' : 'lazy'}
           decoding="async"
@@ -121,7 +137,7 @@ export function Poster(props: { src?: string | undefined; alt?: string; eager?: 
           ref={(img) => {
             if (img?.complete && img.naturalWidth > 0) img.classList.add('is-loaded', 'no-fade');
           }}
-          onError={() => setFailed(true)}
+          onError={() => (tile ? setPlain(props.src) : setFailed(true))}
         />
       )}
       {props.children}

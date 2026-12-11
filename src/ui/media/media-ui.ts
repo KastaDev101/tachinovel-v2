@@ -34,6 +34,8 @@ import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownload
 import { decorateTile, type DownloadFileInfo, drawCard, ensureDownloadsStyle, headHtml, wireHead, wireLongPress } from './downloads-ui.ts';
 import { smoothMotionOn } from '../native/smooth-motion.ts';
 import { watchEroImmersive } from './ero-immersive.ts';
+import { prefetchLevel } from '../net-policy.ts';
+import { tileBackground, tileBox, tileImageUrl, tileImagesOn } from '../tile-image.ts';
 
 export { clock, peekStart, resumeAt, shortDate } from './media-time.ts';
 
@@ -1225,6 +1227,13 @@ function fadeIn(root: HTMLElement): void {
       img.addEventListener('load', () => img.classList.add('is-in'), { once: true });
       // data-fallback: a second address to try (a download's saved cover → the post's cover online).
       const onError = (): void => {
+        const viaCore = img.dataset.coreFallback;
+        if (viaCore && img.dataset.sid) {
+          // A tile-sized relay load failed: the core's relay with the source's headers (tileImg).
+          img.removeAttribute('data-core-fallback');
+          setImage(img, viaCore, img.dataset.sid);
+          return;
+        }
         const alt = img.dataset.fallback;
         if (alt && img.src !== alt) {
           img.removeAttribute('data-fallback');
@@ -1235,6 +1244,19 @@ function fadeIn(root: HTMLElement): void {
       img.addEventListener('error', onError, { once: true });
     }
   }
+}
+
+/**
+ * A grid tile's cover (3:4). On the phone: at tile size through the native relay with the source's headers
+ * (src/ui/tile-image.ts: no base64 through the core, first frame of a GIF, kept on disk); if that fails, the
+ * plain address (data-fallback) or, for a source whose pictures need headers, the core's relay (data-core-fallback).
+ * Elsewhere: img().
+ */
+function tileImg(url: string | undefined, source: MediaSourceInfo | undefined, relay: string | undefined): string {
+  const tile = tileImagesOn() ? tileImageUrl(url, tileBox(2, 4 / 3), source?.imageHeaders, true, tileBackground('tn-m-tile')) : null;
+  if (!tile || !url) return img(url, '', relay);
+  const back = relay ? ` data-core-fallback="${esc(url)}" data-sid="${esc(relay)}"` : ` data-fallback="${esc(url)}" referrerpolicy="no-referrer"`;
+  return `<img src="${esc(tile)}"${back} alt="" loading="lazy" decoding="async" data-fade>`;
 }
 
 function img(url: string | undefined, alt = '', relay?: string): string {
@@ -1606,7 +1628,7 @@ function postTile(p: MediaPost, resume?: number, source?: MediaSourceInfo): stri
       ? ''
       : `<span class="tn-m-badge">${icon('play.fill', 11)}</span>`;
   const spoken = `${len !== undefined ? `, ${Math.max(1, Math.round(len / 60))} minutes` : ''}${q ? `, ${q}` : ''}`;
-  return `<button type="button" class="tn-m-tile" data-post="${esc(p.id)}"${needLen}${needHeight} aria-label="${esc(p.title)}${p.hasVideo ? ', video' : ''}${spoken}">${img(p.cover, '', relay)}${badge}${meta}<span class="tn-m-cap">${esc(p.title)}</span>${save}${resume ? `<span class="tn-m-resume" style="width:${Math.round(Math.min(1, resume) * 100)}%"></span>` : ''}</button>`;
+  return `<button type="button" class="tn-m-tile" data-post="${esc(p.id)}"${needLen}${needHeight} aria-label="${esc(p.title)}${p.hasVideo ? ', video' : ''}${spoken}">${tileImg(p.cover, source, relay)}${badge}${meta}<span class="tn-m-cap">${esc(p.title)}</span>${save}${resume ? `<span class="tn-m-resume" style="width:${Math.round(Math.min(1, resume) * 100)}%"></span>` : ''}</button>`;
 }
 
 function groupCard(g: GroupCard, relay?: string): string {
@@ -5663,7 +5685,8 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       }
       warmFor = -1;
       void play(i + 1, true);
-      if (slowNet()) return;
+      // Cellular / Low Data / Low Power (net-policy.ts): only the next reel warms.
+      if (slowNet() || prefetchLevel() !== 'full') return;
       void play(i + 2, true);
       if (i > 0) void play(i - 1, true);
     };
@@ -5720,7 +5743,8 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       v.setAttribute('playsinline', '');
       v.muted = muted;
       // Far ahead (3+): the size and length only; nearer reels buffer.
-      v.preload = Math.abs(i - active) >= 3 && !posts[i]?.local ? 'metadata' : 'auto';
+      // Low Data / Low Power Mode: a warm-up reads the size and length only (its first frames load once it is on screen).
+      v.preload = (Math.abs(i - active) >= 3 || (warmOnly && prefetchLevel() === 'none')) && !posts[i]?.local ? 'metadata' : 'auto';
       // On a slow network the next reel goes before the thumbnails left in the grid under the feed.
       if (warmOnly && slowNet()) v.setAttribute('fetchpriority', 'high');
       v.loop = endMode === 'loop';

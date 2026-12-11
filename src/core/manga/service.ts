@@ -61,7 +61,7 @@ export const MANGA_CACHE: Record<'list' | 'details' | 'chapters' | 'pages', Resu
 
 export interface MangaServiceDeps {
   /** The shared response cache and the per-host learned pacing (net/): every adapter GET goes through them. */
-  net?: { cache?: HttpCache; memory?: RateMemory; gate?: ChallengeGate; results?: ResultCache; prefetch?: Prefetcher };
+  net?: { cache?: HttpCache; memory?: RateMemory; gate?: ChallengeGate; results?: ResultCache; prefetch?: Prefetcher; level?: () => 'none' | 'light' | 'full' };
   local: FileStore;
   synced: FileStore;
   loadLib(): Promise<MangaHostLib>;
@@ -638,18 +638,30 @@ export class MangaService {
    * A source call through the parsed-result cache (net/result-cache.ts; keyed by source, adapter version, call and
    * arguments): fresh = no site, no parsing; stale (where allowed) = shown at once and read again behind it.
    */
-  private memo<T>(src: MangaSource, call: string, args: unknown, opts: ResultOpts, fn: () => Promise<T>): Promise<T> {
+  private memo<T>(src: MangaSource, call: string, args: unknown, opts: ResultOpts, fn: () => Promise<T>, byOwner = true): Promise<T> {
     const r = this.d.net?.results;
-    return r ? r.get(ResultCache.key(`manga:${src.info.id}`, src.info.version, call, args), opts, fn) : fn();
+    // The owner's calls jump each host's queue; read-ahead waits while one runs (media/rate.ts).
+    const g = this.rate(src.info.id);
+    const run = (): Promise<T> => (byOwner ? g.owner(fn) : g.background(fn));
+    if (!r) return run();
+    const key = ResultCache.key(`manga:${src.info.id}`, src.info.version, call, args);
+    const p = r.get(key, opts, run);
+    // The owner asked himself: a read-ahead job still waiting for this is answered by his call (never runs twice).
+    if (byOwner) this.d.net?.prefetch?.claim(key, p);
+    return p;
   }
 
-  async list(args: { sourceId: string; listing?: string; query?: string; page?: number; filters?: MangaFilterValue[] }): Promise<MangaPageResult> {
+  /**
+   * A listing or search page. Answered for the owner on Wi-Fi (net.policy 'full'), the next page is read ahead at the
+   * listing's first idle moment (net/prefetch.ts), so scrolling on finds it in hand.
+   */
+  async list(args: { sourceId: string; listing?: string; query?: string; page?: number; filters?: MangaFilterValue[] }, byOwner = true): Promise<MangaPageResult> {
     const sourceId = needString(args?.sourceId, 'sourceId');
     const src = await this.source(sourceId);
     const page = typeof args.page === 'number' && args.page >= 1 ? Math.floor(args.page) : 1;
     const filters = Array.isArray(args.filters) ? args.filters : [];
     const q = typeof args.query === 'string' ? args.query.trim() : null;
-    return this.browse(sourceId, () => this.memo(src, 'list', { l: args.listing ?? null, q, page, filters }, MANGA_CACHE.list, async () => {
+    const res = await this.browse(sourceId, () => this.memo(src, 'list', { l: args.listing ?? null, q, page, filters }, MANGA_CACHE.list, async () => {
       if (typeof args.query === 'string' || filters.length > 0 || !args.listing) {
         if (typeof args.query !== 'string' && filters.length === 0) {
           const first = (await src.listings())[0];
@@ -660,7 +672,9 @@ export class MangaService {
       const id = args.listing;
       const listing = (await src.listings()).find((l) => l.id === id) ?? { id, name: id };
       return src.getMangaList(listing, page);
-    }));
+    }, byOwner));
+    if (byOwner && res.hasNextPage && this.d.net?.level?.() === 'full') void this.prefetch({ ...args, sourceId, page: page + 1, kind: 'list', scope: null }).catch(() => undefined);
+    return res;
   }
 
   /**
@@ -671,7 +685,7 @@ export class MangaService {
    */
   async prefetch(args: {
     sourceId: string;
-    scope?: string;
+    scope?: string | null;
     kind: 'list' | 'series' | 'chapter';
     listing?: string;
     query?: string;
@@ -686,16 +700,17 @@ export class MangaService {
     const sourceId = needString(args?.sourceId, 'sourceId');
     if (!pf || !results) return { queued: 0 };
     const src = await this.source(sourceId);
-    const scope = typeof args.scope === 'string' ? args.scope : sourceId;
-    const idle = (): boolean => this.rates.get(sourceId)?.idle() ?? true;
+    // null = the screen already on (the core's own read-ahead of the next page).
+    const scope = typeof args.scope === 'string' ? args.scope : args.scope === null ? null : sourceId;
+    const idle = (): boolean => this.rates.get(sourceId)?.calm() ?? true;
     const k = (call: string, a: unknown): string => ResultCache.key(`manga:${src.info.id}`, src.info.version, call, a);
     if (args.kind === 'list') {
       const page = typeof args.page === 'number' && args.page >= 1 ? Math.floor(args.page) : 2;
       const filters = Array.isArray(args.filters) ? args.filters : [];
       const q = typeof args.query === 'string' ? args.query.trim() : null;
       if (results.hasFresh(k('list', { l: args.listing ?? null, q, page, filters }), MANGA_CACHE.list.freshMs)) return { queued: 0 };
-      void pf.add(scope, `manga:${sourceId}|list|${page}|${args.listing ?? ''}|${q ?? ''}`, idle, () =>
-        this.list({ sourceId, page, filters, ...(args.listing ? { listing: args.listing } : {}), ...(typeof args.query === 'string' ? { query: args.query } : {}) }),
+      void pf.add(scope, k('list', { l: args.listing ?? null, q, page, filters }), idle, () =>
+        this.list({ sourceId, page, filters, ...(args.listing ? { listing: args.listing } : {}), ...(typeof args.query === 'string' ? { query: args.query } : {}) }, false),
       );
       return { queued: 1 };
     }
@@ -708,21 +723,29 @@ export class MangaService {
         } catch {
           continue;
         }
-        if (!results.hasFresh(k('details', m.key), MANGA_CACHE.details.freshMs)) {
-          queued++;
-          void pf.add(scope, `manga:${sourceId}|details|${m.key}`, idle, () => this.memo(src, 'details', m.key, MANGA_CACHE.details, () => src.getMangaDetails(m)));
-        }
-        if (!results.hasFresh(k('chapters', m.key), MANGA_CACHE.chapters.freshMs)) {
-          queued++;
-          void pf.add(scope, `manga:${sourceId}|chapters|${m.key}`, idle, () => this.memo(src, 'chapters', m.key, MANGA_CACHE.chapters, () => src.getChapterList(m)));
-        }
+        // One job per series (details + chapter list together): one prefetch slot each, so the next page still fits.
+        const needDetails = !results.hasFresh(k('details', m.key), MANGA_CACHE.details.freshMs);
+        const needChapters = !results.hasFresh(k('chapters', m.key), MANGA_CACHE.chapters.freshMs);
+        if (!needDetails && !needChapters) continue;
+        queued++;
+        const entry = m;
+        void pf.add(
+          scope,
+          [...(needDetails ? [k('details', m.key)] : []), ...(needChapters ? [k('chapters', m.key)] : [])],
+          idle,
+          () =>
+            Promise.all([
+              needDetails ? this.memo(src, 'details', entry.key, MANGA_CACHE.details, () => src.getMangaDetails(entry), false) : null,
+              needChapters ? this.memo(src, 'chapters', entry.key, MANGA_CACHE.chapters, () => src.getChapterList(entry), false) : null,
+            ]),
+        );
       }
       return { queued };
     }
     const c = needChapter(args.chapter);
     if (c.locked) return { queued: 0, pages: null };
     const m = needEntry(args.manga);
-    const pages = (await pf.add(scope, `manga:${sourceId}|pages|${m.key}|${c.key}`, idle, () => this.pages(sourceId, m, c))) as MangaPage[] | undefined;
+    const pages = (await pf.add(scope, k('pages', { s: m.key, c: c.key }), idle, () => this.pages(sourceId, m, c))) as MangaPage[] | undefined;
     return { queued: 1, pages: pages ?? null };
   }
 
@@ -815,7 +838,7 @@ export class MangaService {
     let list = cached && this.d.now() - cached.at < 5 * 60_000 ? cached.list : null;
     if (!list) {
       const src = await this.source(needString(sourceId, 'sourceId'));
-      list = await this.browse(sourceId, () => src.getChapterList(m));
+      list = await this.browse(sourceId, () => this.rate(sourceId).owner(() => src.getChapterList(m)));
       this.rememberChapters(ref, list);
     }
     return list.find((c) => c.key === chapterKey) ?? null;
@@ -880,12 +903,13 @@ export class MangaService {
     if (!/^https?:\/\//i.test(u)) throw new MangaError('Only http(s) images can be loaded');
     const src = await this.source(needString(sourceId, 'sourceId'));
     const box: { got: { base64: string; headers: Record<string, string> } | null } = { got: null };
-    const r = await this.rate(sourceId).fetch(u, async () => {
+    const g = this.rate(sourceId);
+    const r = await g.owner(() => g.fetch(u, async () => {
       // 30 s, not the 15 s default: a webtoon page can be several MB on a slow connection.
       const res = await this.d.getBytes({ url: u, headers: { ...(src.info.imageHeaders ?? {}), ...(isObj(headers) ? headers : {}) }, timeoutMs: IMAGE_TIMEOUT_MS });
       box.got = res;
       return { status: res.status, url: res.url, headers: res.headers, text: '' };
-    });
+    }));
     const got = box.got;
     if (!got || r.status < 200 || r.status >= 300) throw new MangaError(`The image answered ${r.status}`, 'NETWORK');
     if (got.base64.length * 0.75 > MAX_IMAGE_BYTES) throw new MangaError('The image is too big', 'NETWORK');
@@ -1337,7 +1361,7 @@ export class MangaService {
     // listed under the Library's Completed filter. A failure here never fails the check.
     if (this.d.now() - (e.detailsAt ?? 0) > DETAILS_EVERY_MS) {
       try {
-        const d = await this.browse(e.sourceId, () => src.getMangaDetails({ key: e.key, title: e.title }));
+        const d = await this.browse(e.sourceId, () => this.rate(e.sourceId).background(() => src.getMangaDetails({ key: e.key, title: e.title })));
         const lib = await this.library.get();
         const entry = lib.entries[mangaRef(e.sourceId, e.key)];
         if (entry) {
@@ -1348,7 +1372,8 @@ export class MangaService {
         this.d.log('info', `manga: details not refreshed in the update check: ${err instanceof Error ? err.message : String(err)}`);
       }
     }
-    const list = await this.browse(e.sourceId, () => src.getChapterList({ key: e.key, title: e.title }));
+    // Background work (the update check): waits while one of the owner's calls to this source runs.
+    const list = await this.browse(e.sourceId, () => this.rate(e.sourceId).background(() => src.getChapterList({ key: e.key, title: e.title })));
     const ref = mangaRef(e.sourceId, e.key);
     const items = await this.noteChapters(ref, list, true);
     return items > 0 ? { items, series: [ref], names: { [ref]: e.title } } : { items: 0, series: [] };

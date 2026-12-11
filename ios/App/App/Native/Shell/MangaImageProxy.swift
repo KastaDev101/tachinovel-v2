@@ -11,7 +11,12 @@
 //  Every answer carries Access-Control-Allow-Origin: * so the page may load these with crossOrigin="anonymous" and
 //  read their pixels on a canvas (Crop Borders, Auto background) without tainting it.
 //  At most `perHost` fetches run at once per image host (a chapter's pages are polite in a queue, newest stop first).
+//  A host answering 429/503 gets no new fetch until its Retry-After (else 2 s doubling up to 60 s) has passed; waits
+//  over `maxHold` fail the queued pages instead, and the reader loads them through the core's own pacing.
 //  Responses are cached on disk by URLSession's own rules (an image host's Cache-Control), plus WebKit's memory cache.
+//  Cover tiles add &t=<w>x<h> (the tile in device pixels): the picture is answered at that size, first frame only,
+//  made off the main thread and kept on disk by TileImageScaler.swift (a revisit makes no request), with up to
+//  `perHostTiles` fetches per host like a browser's own image loads.
 //  Registered on the web view's configuration in MainViewController.webViewConfiguration(for:).
 //  State is only touched on the main thread (WebKit calls the handler there; URLSession answers hop to it).
 //
@@ -24,6 +29,10 @@ final class MangaImageProxy: NSObject, WKURLSchemeHandler, @unchecked Sendable {
     static let scheme = "tnimg"
     nonisolated static let maxBytes = 15 * 1024 * 1024
     nonisolated static let perHost = 3
+    /// Cover tiles (t=): a browser's own parallel image loads per host.
+    nonisolated static let perHostTiles = 6
+    /// Cover tiles may be big animated pictures (only their first frame is kept).
+    nonisolated static let maxTileBytes = 40 * 1024 * 1024
     nonisolated static let allowedHeaders: Set<String> = ["referer", "origin", "user-agent", "accept"]
     /// Native log (Diagnostics native.log): why a page image was refused, never its address.
     nonisolated private static let log = Logger(subsystem: "app.tachinovel", category: "manga-images")
@@ -33,6 +42,8 @@ final class MangaImageProxy: NSObject, WKURLSchemeHandler, @unchecked Sendable {
         let key: ObjectIdentifier
         let request: URLRequest
         let host: String
+        /// A cover tile's size (t=): answered at that size by TileImageScaler.
+        let tile: TileBox?
     }
 
     private lazy var session: URLSession = {
@@ -53,6 +64,12 @@ final class MangaImageProxy: NSObject, WKURLSchemeHandler, @unchecked Sendable {
     private var running: [ObjectIdentifier: URLSessionDataTask] = [:]
     private var waiting: [String: [Job]] = [:]
     private var busy: [String: Int] = [:]
+    /// Hosts that answered 429/503: no fetch starts there before this (Retry-After, else 2 s doubling up to 60 s).
+    private var coolUntil: [String: Date] = [:]
+    private var strikes: [String: Int] = [:]
+    private var wakeAfterCool: Set<String> = []
+    /// Waits longer than this are not held: the pages fail and the reader loads them through the core (its pacing).
+    nonisolated static let maxHold: TimeInterval = 10
 
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         if urlSchemeTask.request.httpMethod == "OPTIONS" {
@@ -66,14 +83,60 @@ final class MangaImageProxy: NSObject, WKURLSchemeHandler, @unchecked Sendable {
             }
             return
         }
+        if Self.isTileProbe(urlSchemeTask.request), let url = urlSchemeTask.request.url,
+           let response = Self.response(url, status: 200, headers: ["Content-Type": "image/png", "Cache-Control": "no-store"],
+                                        length: TileImageScaler.probePNG.count) {
+            urlSchemeTask.didReceive(response)
+            urlSchemeTask.didReceive(TileImageScaler.probePNG)
+            urlSchemeTask.didFinish()
+            return
+        }
         guard let request = Self.upstream(urlSchemeTask.request), let host = request.url?.host?.lowercased() else {
             urlSchemeTask.didFailWithError(URLError(.badURL))
             return
         }
         let key = ObjectIdentifier(urlSchemeTask)
         live[key] = urlSchemeTask
-        waiting[host, default: []].append(Job(key: key, request: request, host: host))
-        pump(host)
+        let job = Job(key: key, request: request, host: host, tile: Self.tileBox(urlSchemeTask.request))
+        guard let tile = job.tile, let raw = request.url?.absoluteString else { return enqueue(job) }
+        // A cover tile made before: read from disk off the main thread, no request.
+        TileImageScaler.shared.cached(raw, box: tile) { [self] data in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    if let data { self.answerCached(key, data) } else { self.enqueue(job) }
+                }
+            }
+        }
+    }
+
+    private func enqueue(_ job: Job) {
+        guard live[job.key] != nil else { return }
+        waiting[job.host, default: []].append(job)
+        pump(job.host)
+    }
+
+    /// tnimg://i?probe=tile: the page asking whether this build makes tile-sized covers (TileImageScaler.probePNG).
+    static func isTileProbe(_ request: URLRequest) -> Bool {
+        guard let url = request.url, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return false }
+        return items.contains { $0.name == "probe" && $0.value == "tile" }
+    }
+
+    /// The t=<w>x<h> (+ b=<rrggbb>) of a tnimg:// address, or nil (a reader page: the picture as it is).
+    static func tileBox(_ request: URLRequest) -> TileBox? {
+        guard let url = request.url, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        return TileBox.parse(items.first(where: { $0.name == "t" })?.value, background: items.first(where: { $0.name == "b" })?.value)
+    }
+
+    /// Answers a cover tile from TileImageScaler's disk copy.
+    private func answerCached(_ key: ObjectIdentifier, _ data: Data) {
+        guard let page = live.removeValue(forKey: key) else { return }
+        guard let url = page.request.url, let type = Self.sniff(data),
+              let response = Self.response(url, status: 200, headers: ["Content-Type": type, "Cache-Control": "max-age=86400"], length: data.count) else {
+            return page.didFailWithError(URLError(.cannotParseResponse))
+        }
+        page.didReceive(response)
+        page.didReceive(data)
+        page.didFinish()
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {
@@ -104,7 +167,9 @@ final class MangaImageProxy: NSObject, WKURLSchemeHandler, @unchecked Sendable {
     }
 
     private func pump(_ host: String) {
-        while (busy[host] ?? 0) < Self.perHost, var queue = waiting[host], !queue.isEmpty {
+        if let until = coolUntil[host], until > Date() { return holdForCool(host, until: until) }
+        while (busy[host] ?? 0) < (waiting[host]?.first?.tile != nil ? Self.perHostTiles : Self.perHost),
+              var queue = waiting[host], !queue.isEmpty {
             let job = queue.removeFirst()
             waiting[host] = queue.isEmpty ? nil : queue
             guard live[job.key] != nil else { continue }
@@ -114,23 +179,41 @@ final class MangaImageProxy: NSObject, WKURLSchemeHandler, @unchecked Sendable {
                 let status = http?.statusCode ?? 0
                 let type = http?.value(forHTTPHeaderField: "Content-Type") ?? ""
                 let failure = error.map { ($0 as NSError).localizedDescription }
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let done = self.finish(job, status: status, type: type, data: data ?? Data(), failure: failure) else { return }
-                        let (page, outcome) = done
-                        switch outcome {
-                        case let .image(response, bytes):
-                            page.didReceive(response)
-                            page.didReceive(bytes)
-                            page.didFinish()
-                        case let .failed(err):
-                            page.didFailWithError(err)
-                        }
+                // The host asks to slow down: no new fetch there until it allows one (this page falls back now).
+                if status == 429 || status == 503 {
+                    let wait = Self.retryAfter(http)
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self.cool(job.host, retryAfter: wait) } }
+                }
+                // A cover tile: made tile-sized off the main thread first (anything else passes through unchanged).
+                if let tile = job.tile, failure == nil, (200..<300).contains(status), let body = data,
+                   body.count <= Self.maxTileBytes, let raw = job.request.url?.absoluteString {
+                    TileImageScaler.shared.scale(body, url: raw, box: tile) { small in
+                        self.deliver(job, status: status, type: type, data: small, failure: nil)
                     }
+                } else {
+                    self.deliver(job, status: status, type: type, data: data ?? Data(), failure: failure)
                 }
             }
             running[job.key] = task
             task.resume()
+        }
+    }
+
+    /// Hands a finished fetch to its page on the main thread.
+    private nonisolated func deliver(_ job: Job, status: Int, type: String, data: Data, failure: String?) {
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                guard let done = self.finish(job, status: status, type: type, data: data, failure: failure) else { return }
+                let (page, outcome) = done
+                switch outcome {
+                case let .image(response, bytes):
+                    page.didReceive(response)
+                    page.didReceive(bytes)
+                    page.didFinish()
+                case let .failed(err):
+                    page.didFailWithError(err)
+                }
+            }
         }
     }
 
@@ -145,6 +228,7 @@ final class MangaImageProxy: NSObject, WKURLSchemeHandler, @unchecked Sendable {
         busy[job.host] = max(0, (busy[job.host] ?? 1) - 1)
         running.removeValue(forKey: job.key)
         defer { pump(job.host) }
+        if (200..<300).contains(status) { strikes[job.host] = nil }
         guard let page = live.removeValue(forKey: job.key) else { return nil }
         if let failure {
             return (page, .failed(NSError(domain: "MangaImageProxy", code: -1, userInfo: [NSLocalizedDescriptionKey: failure])))
@@ -162,6 +246,44 @@ final class MangaImageProxy: NSObject, WKURLSchemeHandler, @unchecked Sendable {
             return (page, .failed(URLError(.cannotParseResponse)))
         }
         return (page, .image(response, data))
+    }
+
+    /// A 429/503 from `host`: the next fetch there waits out Retry-After (or 2, 4, 8 ... up to 60 s).
+    private func cool(_ host: String, retryAfter: TimeInterval?) {
+        let count = (strikes[host] ?? 0) + 1
+        strikes[host] = count
+        let wait = min(60, retryAfter ?? 2 * pow(2, Double(min(count, 6) - 1)))
+        coolUntil[host] = max(coolUntil[host] ?? .distantPast, Date().addingTimeInterval(wait))
+    }
+
+    /// While `host` cools down: a short wait holds its queue, a long one fails the waiting pages (core fallback).
+    private func holdForCool(_ host: String, until: Date) {
+        let wait = until.timeIntervalSinceNow
+        if wait > Self.maxHold {
+            for job in waiting.removeValue(forKey: host) ?? [] {
+                live.removeValue(forKey: job.key)?.didFailWithError(URLError(.resourceUnavailable))
+            }
+            return
+        }
+        guard !wakeAfterCool.contains(host) else { return }
+        wakeAfterCool.insert(host)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [self] in
+            MainActor.assumeIsolated {
+                wakeAfterCool.remove(host)
+                pump(host)
+            }
+        }
+    }
+
+    /// Retry-After as seconds (a number, or an HTTP date); nil when missing or unreadable.
+    nonisolated static func retryAfter(_ http: HTTPURLResponse?) -> TimeInterval? {
+        guard let raw = http?.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else { return nil }
+        if let seconds = Double(raw) { return max(0, seconds) }
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "GMT")
+        format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return format.date(from: raw).map { max(0, $0.timeIntervalSinceNow) }
     }
 
     /// Every answer allows any origin, so the page may read the pixels (crossOrigin="anonymous").
