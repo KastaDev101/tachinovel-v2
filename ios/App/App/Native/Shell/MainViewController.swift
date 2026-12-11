@@ -16,17 +16,29 @@ class MainViewController: CAPBridgeViewController {
     private var recovery: WebContentRecovery?
 
     /// A reader with its bars hidden (TachiNativePlugin.setImmersive): the home indicator fades after a moment.
+    /// Capacitor 8 declares `prefersHomeIndicatorAutoHidden` as `public` (not `open`) on CAPBridgeViewController
+    /// (SystemBars.swift), so a subclass can't override it. UIKit asks `childForHomeIndicatorAutoHidden` first,
+    /// which Capacitor leaves alone, so the flag lives on a tiny child controller instead.
     var homeIndicatorHidden = false {
         didSet {
-            if homeIndicatorHidden != oldValue { setNeedsUpdateOfHomeIndicatorAutoHidden() }
+            guard homeIndicatorHidden != oldValue else { return }
+            homeIndicatorProxy.hidden = homeIndicatorHidden
+            setNeedsUpdateOfHomeIndicatorAutoHidden()
         }
     }
 
-    override var prefersHomeIndicatorAutoHidden: Bool {
-        homeIndicatorHidden
+    private let homeIndicatorProxy = HomeIndicatorProxy()
+
+    override var childForHomeIndicatorAutoHidden: UIViewController? {
+        homeIndicatorProxy
     }
 
     override open func capacitorDidLoad() {
+        addChild(homeIndicatorProxy)
+        homeIndicatorProxy.view.frame = .zero
+        homeIndicatorProxy.view.isUserInteractionEnabled = false
+        view.addSubview(homeIndicatorProxy.view)
+        homeIndicatorProxy.didMove(toParent: self)
         bridge?.registerPluginInstance(CorePlugin())
         bridge?.registerPluginInstance(TachiNativePlugin())
         bridge?.registerPluginInstance(NarrationPlugin())
@@ -173,3 +185,9 @@ extension MainViewController {
     }
 }
 #endif
+
+/// Holds the immersive home-indicator flag for MainViewController.childForHomeIndicatorAutoHidden.
+private final class HomeIndicatorProxy: UIViewController {
+    var hidden = false
+    override var prefersHomeIndicatorAutoHidden: Bool { hidden }
+}
