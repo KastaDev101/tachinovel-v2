@@ -89,10 +89,15 @@ final class AppUITests: XCTestCase {
             shot("02-restore-sheet")
             try tap(element(label: "Merge"), "\"Merge\"")
             // The backup lists the demo source: confirm reinstalling it from its site. (When the step runs
-            // again after a page reload, the source is already installed and the app doesn't ask.)
-            let restored = element(containing: "Restored 1 novel")
-            if try waitForNative("Install", or: restored, timeout: 30) { try tapNative("Install") }
-            try require(restored, "the restore confirmation", timeout: 60)
+            // again after a page reload, the source is already installed and the app doesn't ask.) The source
+            // must be back too ("and 1 source"): without it the novel page can't list chapters, and the read
+            // step fails far from the cause (CI 12-11: the site timed out, "Restored 1 novel and 0 sources").
+            let restored = element(containing: "Restored 1 novel and 1 source")
+            let anyRestored = element(containing: "Restored 1 novel")
+            if try waitForNative("Install", or: anyRestored, timeout: 30) { try tapNative("Install") }
+            try require(anyRestored, "the restore confirmation", timeout: 60)
+            if !restored.exists { shot("restored-without-source") }
+            try require(restored, "the restore confirmation with the source reinstalled (\"and 1 source\")", timeout: 2)
         }
         shot("03-restored")
 
@@ -401,8 +406,10 @@ final class AppUITests: XCTestCase {
         if try !appears(general, timeout: 3) { try tapSection("Settings", until: general) }
     }
 
-    /// To Web Novels › Library (the Library tab), whatever section or screen is showing.
+    /// To Web Novels › Library (the Library tab), whatever section or screen is showing. A pushed page (Backup &
+    /// Restore, the novel page, the reader) has no tab bar: back out to a section root first, as a user would.
     private func toLibrary(until next: XCUIElement) throws {
+        try backToTabs()
         if barElement(label: "Library") == nil { try tapSection("Web Novels", until: element(label: "Library")) }
         try tapTab("Library", until: next)
     }

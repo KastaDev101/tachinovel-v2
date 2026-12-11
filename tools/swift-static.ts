@@ -5,6 +5,8 @@
  *   - SwiftLint type_body_length (.swiftlint.yml: warning at 400, and every violation fails, tools/swift-quality.ts):
  *     the lines of a class/struct/enum/actor body, excluding blank and comment-only lines, nested types included.
  *     Extensions and protocols don't count (SwiftLint's default excluded_types), so a split goes into an extension.
+ *   - SwiftLint line_length (build 422: a 239-character line in NativeHTTP.swift failed the ios-compile job): every
+ *     line within .swiftlint.yml's line_length warning, read from the config, URLs not counted (ignores_urls).
  *   - "sending 'self' risks causing data races" in a Capacitor plugin: a CAPPlugin isn't Sendable and isn't
  *     main-actor isolated, so a `MainActor.assumeIsolated { … }` block that uses `self` or the plugin's `bridge`
  *     (implicitly `self.bridge`) sends self into the main actor. Capture first: `let bridge = self.bridge`.
@@ -166,6 +168,36 @@ export function longTypes(src: string, limit = TYPE_BODY_LIMIT): TypeBody[] {
   return typeBodies(src).filter((t) => t.lines > limit);
 }
 
+/**
+ * SwiftLint line_length as .swiftlint.yml sets it (`warning:` and `error:`), read from the config so the two can't
+ * drift. Strict mode (tools/swift-quality.ts) fails on every violation, so the warning limit is what fails CI.
+ */
+export function lineLengthLimits(config: string): { warning: number; error: number } {
+  const block = /^line_length:\n((?:[ \t]+.*\n?)+)/m.exec(config.replace(/\r\n/g, '\n'))?.[1] ?? '';
+  const num = (key: string): number => Number(new RegExp(`^\\s+${key}:\\s*(\\d+)`, 'm').exec(block)?.[1] ?? NaN);
+  return { warning: num('warning'), error: num('error') };
+}
+
+export interface LongLine {
+  /** 1-based line number. */
+  line: number;
+  length: number;
+}
+
+/**
+ * Lines SwiftLint's line_length would flag: length in characters (code points; SwiftLint counts grapheme clusters,
+ * so this is never lower), with URLs left out (`ignores_urls: true`), honouring `swiftlint:disable` of the rule.
+ */
+export function longLines(src: string, limit: number): LongLine[] {
+  if (/swiftlint:disable(?::next)?\s+(?:[\w\s]*\s)?line_length/.test(src) || /swiftlint:disable all/.test(src)) return [];
+  const out: LongLine[] = [];
+  src.replace(/\r\n/g, '\n').split('\n').forEach((text, i) => {
+    const length = [...text.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s"')\]]+/gi, '')].length;
+    if (length > limit) out.push({ line: i + 1, length });
+  });
+  return out;
+}
+
 export interface SelfSend {
   /** 1-based line of the `MainActor.assumeIsolated` block. */
   line: number;
@@ -222,8 +254,10 @@ export function enforcedSwiftFiles(): string[] {
 
 if (import.meta.main) {
   const rows: string[] = [];
+  const { warning } = lineLengthLimits(readFileSync(path.join(root, '.swiftlint.yml'), 'utf8'));
   for (const file of enforcedSwiftFiles()) {
     const src = readFileSync(path.join(root, file), 'utf8');
+    for (const l of longLines(src, warning)) rows.push(`LINE\t${file}:${l.line} ${l.length} characters (limit ${warning})`);
     for (const t of typeBodies(src)) if (t.lines > TYPE_BODY_LIMIT - 60) rows.push(`${t.lines}\t${file}:${t.line} ${t.kind} ${t.name}`);
     for (const s of pluginSelfSends(src)) rows.push(`SELF\t${file}:${s.line} ${s.reason}`);
   }

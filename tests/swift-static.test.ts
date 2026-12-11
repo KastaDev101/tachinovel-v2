@@ -1,6 +1,7 @@
 /**
  * PC-side guards for CI-only Swift failures (tools/swift-static.ts), and for the simulator UI test's navigation:
  *   - SwiftLint type_body_length (build 421: NativeHostAPI grew to 405 lines and failed the ios-compile job);
+ *   - SwiftLint line_length (build 422: a 239-character line in NativeHTTP.swift failed the ios-compile job);
  *   - "sending 'self' risks causing data races" in Capacitor plugins (build 421: LiveReloadPlugin's two
  *     MainActor.assumeIsolated blocks used `bridge`, i.e. self.bridge);
  *   - AppUITests reaching Library only through toLibrary (builds 417-421: after the Settings step the app is in the
@@ -9,7 +10,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { enforcedSwiftFiles, longTypes, maskSwift, pluginSelfSends, typeBodies, TYPE_BODY_LIMIT } from '../tools/swift-static.ts';
+import { enforcedSwiftFiles, lineLengthLimits, longLines, longTypes, maskSwift, pluginSelfSends, typeBodies, TYPE_BODY_LIMIT } from '../tools/swift-static.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const read = (p: string): string => readFileSync(path.join(root, p), 'utf8').replace(/\r\n/g, '\n');
@@ -34,6 +35,15 @@ describe('the Swift scanner', () => {
     expect(types.map((t) => `${t.kind} ${t.name} ${t.line} ${t.lines}`)).toEqual(['class Big 2 9', 'struct Inner 18 1']);
     expect(longTypes(src, 8).map((t) => t.name)).toEqual(['Big']);
     expect(longTypes(`// swiftlint:disable:next type_body_length\n${src}`, 8)).toEqual([]);
+  });
+
+  it('measures lines like SwiftLint line_length: characters, URLs not counted, disable honoured', () => {
+    const long = `    let s = "${'é'.repeat(200)}"`;
+    expect(longLines(`let a = 1\n${long}\n`, 160)).toEqual([{ line: 2, length: [...long].length }]);
+    expect(longLines(`let a = 1\n${long}\n`, 220)).toEqual([]);
+    expect(longLines(`    // see https://example.com/${'a'.repeat(300)}\n`, 160)).toEqual([]);
+    expect(longLines(`// swiftlint:disable:next line_length\n${long}\n`, 160)).toEqual([]);
+    expect(lineLengthLimits('line_length:\n  warning: 160\n  error: 220\n  ignores_urls: true\n\nother: 1\n')).toEqual({ warning: 160, error: 220 });
   });
 
   it('finds a plugin sending self into the main actor, and accepts a captured bridge', () => {
@@ -62,6 +72,14 @@ describe('the app\'s Swift (what CI enforces)', () => {
     expect(long, 'move a cohesive group into an extension (its own file: node tools/ios-project.ts)').toEqual([]);
   });
 
+  it('no line is longer than .swiftlint.yml line_length allows (strict: the warning limit fails CI)', () => {
+    const limits = lineLengthLimits(read('.swiftlint.yml'));
+    expect(limits.warning).toBeGreaterThan(0);
+    expect(limits.error).toBeGreaterThanOrEqual(limits.warning);
+    const long = files.flatMap((f) => longLines(read(f), limits.warning).map((l) => `${f}:${l.line} ${l.length} characters`));
+    expect(long, `wrap or split lines over ${limits.warning} characters (SwiftLint line_length)`).toEqual([]);
+  });
+
   it('no Capacitor plugin sends self into MainActor.assumeIsolated (Swift 6 data-race error)', () => {
     const sends = files.flatMap((f) => pluginSelfSends(read(f)).map((s) => `${f}:${s.line} ${s.reason}`));
     expect(sends).toEqual([]);
@@ -84,6 +102,16 @@ describe('simulator UI test navigation (ios/App/AppUITests/AppUITests.swift)', (
     expect(direct.every((start) => start === toLibrary)).toBe(true);
     const toLib = test.slice(toLibrary, test.indexOf('\n    }\n', toLibrary));
     expect(toLib).toContain('tapSection("Web Novels", until: element(label: "Library"))');
+    // A pushed page (Backup & Restore after the document-picker steps) has no tab bar, so no switcher: back out first
+    // (CI 12-11: "Timed out after 20 s waiting for the section switcher" on Backup & Restore).
+    expect(toLib.indexOf('try backToTabs()')).toBeGreaterThan(0);
+    expect(toLib.indexOf('try backToTabs()')).toBeLessThan(toLib.indexOf('tapSection('));
+  });
+
+  it('the restore step requires the source back, not just the novel', () => {
+    // Without the source the novel page lists no chapters and the read step fails far from the cause (CI 12-11).
+    expect(test).toContain('element(containing: "Restored 1 novel and 1 source")');
+    expect(read('vendor/v1/src/ui/screens/backup-restore.tsx')).toContain("`Restored ${plural(r.novels, 'novel')} and ${plural(r.sources, 'source')}`");
   });
 
   it('the labels it navigates by exist in the UI', () => {

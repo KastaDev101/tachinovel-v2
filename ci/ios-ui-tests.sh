@@ -80,6 +80,26 @@ if ! site_up; then
 fi
 trap 'kill $SERVER 2>/dev/null || sudo kill $SERVER 2>/dev/null || true' EXIT
 
+# --- First HTTPS connection from the simulator, before the app's ---
+# On a freshly booted CI simulator the first HTTPS connections hung for 35-50 s and never reached the site (12-11:
+# the restore's source reinstall timed out 3 times, "Restored 1 novel and 0 sources", and the novel page had no
+# chapters). Safari in the simulator opens the site once (same resolver and trust store as the app) and the script
+# waits for its request in the fixture log, so the app starts on a warm simulator; the time it took is printed.
+before=$(grep -c "GET /spec.json" "$OUT/fixture-site.log" || true)
+start=$(date +%s)
+xcrun simctl openurl "$UDID" "https://$SITE_HOST/spec.json" || echo "::warning::simctl openurl failed"
+warm=""
+for _ in $(seq 1 240); do
+  if [ "$(grep -c "GET /spec.json" "$OUT/fixture-site.log" || true)" -gt "$before" ]; then warm=yes; break; fi
+  sleep 0.5
+done
+if [ -n "$warm" ]; then
+  echo "Simulator reached the fixture site over HTTPS after $(( $(date +%s) - start )) s"
+else
+  echo "::warning title=Simulator network::the simulator's first HTTPS request did not reach the fixture site within 120 s"
+fi
+xcrun simctl terminate "$UDID" com.apple.mobilesafari 2>/dev/null || true
+
 # --- Sample backup (synthetic) ---
 node tools/ui-fixtures.ts backup www "$OUT/sample-backup.json"
 export TEST_RUNNER_TACHI_UITEST_BACKUP
@@ -108,6 +128,10 @@ fi
 xcrun simctl spawn "$UDID" log show --last 30m --style compact \
   --predicate '(process == "App" AND (subsystem BEGINSWITH "com.apple.WebKit" OR subsystem == "app.tachinovel")) OR process BEGINSWITH "com.apple.WebKit.WebContent"' \
   > "$OUT/app-webkit.log" 2>/dev/null || true
+# The app's own connections (resolver, TLS, trust) for a request that timed out.
+xcrun simctl spawn "$UDID" log show --last 30m --style compact \
+  --predicate '(process == "App" AND (subsystem == "com.apple.network" OR subsystem == "com.apple.CFNetwork")) OR process == "trustd"' \
+  > "$OUT/app-network.log" 2>/dev/null || true
 grep -oE "UITEST-(WEB-RECOVERED|WEB-BLANK|RETRY).*" "$OUT/xcodebuild-ui.log" | sort -u > "$OUT/workarounds.txt" || true
 while IFS= read -r line; do
   echo "::warning title=UI test workaround::$line"

@@ -41,7 +41,8 @@ final class NativeHTTP {
         // actually run at once and tunes it down when a site pushes back); a bigger response cache so pages and
         // pictures the site marks cacheable are answered on the device (32 MB memory, 256 MB on disk, under Caches).
         cfg.httpMaximumConnectionsPerHost = 6
-        cfg.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 256 * 1024 * 1024, directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("tn-http", isDirectory: true))
+        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("tn-http", isDirectory: true)
+        cfg.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 256 * 1024 * 1024, directory: cacheDir)
         cfg.waitsForConnectivity = false
         return URLSession(configuration: cfg)
     }()
