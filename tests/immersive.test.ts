@@ -29,8 +29,14 @@ describe('native full-screen control (static Swift checks)', () => {
   });
 
   it('MainViewController hides the home indicator on request and tells UIKit', () => {
-    expect(main).toMatch(/var homeIndicatorHidden = false \{\s*didSet \{\s*if homeIndicatorHidden != oldValue \{ setNeedsUpdateOfHomeIndicatorAutoHidden\(\) \}/);
-    expect(main).toMatch(/override var prefersHomeIndicatorAutoHidden: Bool \{\s*homeIndicatorHidden\s*\}/);
+    expect(main).toMatch(/var homeIndicatorHidden = false \{\s*didSet \{\s*guard homeIndicatorHidden != oldValue else \{ return \}\s*homeIndicatorProxy\.hidden = homeIndicatorHidden\s*setNeedsUpdateOfHomeIndicatorAutoHidden\(\)/);
+    expect(main).toMatch(/override var childForHomeIndicatorAutoHidden: UIViewController\? \{\s*homeIndicatorProxy\s*\}/);
+    expect(main).toMatch(/addChild\(homeIndicatorProxy\)[\s\S]*homeIndicatorProxy\.didMove\(toParent: self\)/);
+    // Capacitor 8 declares prefersHomeIndicatorAutoHidden `public` (not `open`) on CAPBridgeViewController
+    // (SystemBars.swift): overriding it in MainViewController fails to compile. Only the proxy may.
+    const mainClass = main.slice(main.indexOf('class MainViewController'), main.indexOf('private final class HomeIndicatorProxy'));
+    expect(mainClass).not.toMatch(/override (open |public )?var prefersHomeIndicatorAutoHidden/);
+    expect(main).toMatch(/private final class HomeIndicatorProxy: UIViewController \{\s*var hidden = false\s*override var prefersHomeIndicatorAutoHidden: Bool \{ hidden \}/);
   });
 
   it('the status bar follows CAPBridgeViewController (view-controller based, StatusBar plugin linked)', () => {
