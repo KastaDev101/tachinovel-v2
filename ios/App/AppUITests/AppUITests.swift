@@ -173,9 +173,20 @@ final class AppUITests: XCTestCase {
     /// for native views), so VoiceOver never announces a bare "button". One snapshot of the whole app per
     /// screen, which stays fast with long web lists. tests/shell/a11y.shell.ts checks the same on the PC.
     private func checkControlsLabeled(_ screen: String) {
+        unlabeledControls[screen] = unlabeledControlsNow(screen)
+        // A haptic tick (the hidden aria-hidden switch of vendor/v1 gestures.ts haptic()) briefly adds UIKit's own
+        // switch view, unlabeled, at the web view's origin while it animates (CI 12-11: 71x31 at 0,0 right after the
+        // section and General taps, gone on later screens). Look again once it settled: a control that stays
+        // unlabeled is still reported.
+        if unlabeledControls[screen]?.isEmpty == false {
+            Thread.sleep(forTimeInterval: 2)
+            unlabeledControls[screen] = unlabeledControlsNow(screen)
+        }
+    }
+
+    private func unlabeledControlsNow(_ screen: String) -> [String] {
         guard let root = try? app.snapshot() else {
-            unlabeledControls[screen] = ["\(screen): no accessibility snapshot"]
-            return
+            return ["\(screen): no accessibility snapshot"]
         }
         let named: Set<XCUIElement.ElementType> = [.button, .link, .switch, .checkBox, .slider, .stepper, .segmentedControl, .tab]
         let fields: Set<XCUIElement.ElementType> = [.textField, .secureTextField, .searchField, .textView]
@@ -196,7 +207,7 @@ final class AppUITests: XCTestCase {
         }
         visit(root)
         if checked == 0 { found.append("\(screen): no controls in the accessibility tree") }
-        unlabeledControls[screen] = found
+        return found
     }
 
     // MARK: - Steps and page reloads
@@ -577,11 +588,11 @@ extension AppUITests {
         // A web range input can't be adjust()ed: drag its thumb from 60 % (the default) to 30 %.
         brightness.coordinate(withNormalizedOffset: CGVector(dx: 0.58, dy: 0.5))
             .press(forDuration: 0.2, thenDragTo: brightness.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)))
-        let keepAwake = element(label: "Keep screen awake")
+        let keepAwake = element(label: "Keep Screen Awake") // Title Case since Look A (tools/v1-design.ts)
         let sheetLow = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
         let sheetHigh = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         for _ in 0..<4 where !keepAwake.isHittable { sheetLow.press(forDuration: 0.05, thenDragTo: sheetHigh) } // lower in the sheet
-        try tapOnce(keepAwake, "\"Keep screen awake\"", timeout: 10)
+        try tapOnce(keepAwake, "\"Keep Screen Awake\"", timeout: 10)
         shot("13-reader-settings")
         // Close the sheet: its Close (shown once it is dragged to full height), or a tap on the page above it.
         let closeSheet = element(label: "Close"), above = web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12))

@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { titleCasePatches } from '../tools/v1-design.ts';
 import { enforcedSwiftFiles, lineLengthLimits, longLines, longTypes, maskSwift, pluginSelfSends, typeBodies, TYPE_BODY_LIMIT } from '../tools/swift-static.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -106,6 +107,12 @@ describe('simulator UI test navigation (ios/App/AppUITests/AppUITests.swift)', (
     // (CI 12-11: "Timed out after 20 s waiting for the section switcher" on Backup & Restore).
     expect(toLib.indexOf('try backToTabs()')).toBeGreaterThan(0);
     expect(toLib.indexOf('try backToTabs()')).toBeLessThan(toLib.indexOf('tapSection('));
+  });
+
+  it('no label it looks for was renamed to Title Case by the v1 design patches', () => {
+    // CI 12-11: "Keep screen awake" became "Keep Screen Awake" (Look A) and the reader-settings step timed out.
+    const renamed = titleCasePatches().map((p) => p.why.replace('Title Case: ', '')).filter((from) => test.includes(`"${from}"`) || test.includes(`\\"${from}\\"`));
+    expect(renamed).toEqual([]);
   });
 
   it('the restore step requires the source back, not just the novel', () => {
