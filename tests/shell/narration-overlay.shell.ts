@@ -482,7 +482,7 @@ describe('narration overlay over v1 screens (PC shell)', () => {
     await top().getByTestId('nav-back').click();
     await waitStack(1);
     await expect.poll(() => playerVs('.tabbar'), { timeout: 3000 }).toMatchObject({ gap: 8 });
-    for (const tab of ['library', 'updates', 'history', 'more', 'browse']) {
+    for (const tab of ['library', 'downloads', 'history', 'more', 'browse']) {
       // A real hit test (Playwright refuses to click an element covered by another one).
       await shell.page.getByTestId(`tab-${tab}`).click({ timeout: 3000 });
       await expect.poll(() => shell.page.getByTestId(`tab-${tab}`).getAttribute('aria-selected')).toBe('true');

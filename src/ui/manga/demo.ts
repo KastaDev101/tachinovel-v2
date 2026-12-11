@@ -7,6 +7,8 @@
 import type { MangaCategory, MangaChapter, MangaDetails, MangaHistoryEntry, MangaLibrary, MangaLibraryEntry, MangaListPage, MangaPageImage, MangaSource, MangaSummary, MangaUpdate, MangaViewer } from './types.ts';
 import type { MangaChapter as CoreChapter, MangaChapterProgress, MangaPage } from '../../core/manga/contract.ts';
 import { demoDownloads, resetDemoDownloads } from './demo-downloads.ts';
+import { moveHistory, planMigration } from '../../core/manga/migrate.ts';
+import type { MangaMigrateSummary } from './types.ts';
 
 const KEY = 'tachinovel.v2.manga.demo';
 const DAY = 86_400_000;
@@ -19,8 +21,8 @@ const B = ['Hunter', 'Swordmaster', 'Necromancer', 'Archmage', 'Tower Climber', 
 
 const SOURCES: MangaSource[] = [
   { id: 'demo-webtoon', name: 'Demo Webtoons', lang: 'en', listings: [{ id: 'popular', name: 'Popular' }, { id: 'latest', name: 'Latest' }], viewer: 'webtoon', version: '1.0', repo: 'Demo Sources', kind: 'demo' },
-  { id: 'demo-manga', name: 'Demo Manga', lang: 'ja', listings: [{ id: 'popular', name: 'Popular' }, { id: 'latest', name: 'Latest' }], viewer: 'rtl', version: '1.0', repo: 'Demo Sources', kind: 'demo' },
-  { id: 'demo-color', name: 'Demo Full Color', lang: 'ko', nsfw: true, listings: [{ id: 'popular', name: 'Popular' }, { id: 'latest', name: 'Latest' }], viewer: 'webtoon', version: '1.0', repo: 'Demo Sources', kind: 'demo' },
+  { id: 'demo-manga', name: 'Demo Manga', lang: 'ja', listings: [{ id: 'popular', name: 'Popular' }, { id: 'latest', name: 'Latest' }], viewer: 'rtl', version: '1.0', repo: 'Demo Sources', kind: 'demo', groups: ['manga'] },
+  { id: 'demo-color', name: 'Demo Full Color', lang: 'ko', nsfw: true, listings: [{ id: 'popular', name: 'Popular' }, { id: 'latest', name: 'Latest' }], viewer: 'webtoon', version: '1.0', repo: 'Demo Sources', kind: 'demo', groups: ['romance'] },
 ].map((s) => ({
   ...s,
   filters: [
@@ -130,6 +132,8 @@ interface State {
   categories: MangaCategory[];
   read: Record<string, Record<string, ReadMark>>;
   history: { sourceId: string; key: string; chapterKey: string; at: number }[];
+  /** Bookmarked chapter keys per series (absent in states saved before bookmarks). */
+  bookmarks?: Record<string, string[]>;
 }
 
 let state: State | null = null;
@@ -193,6 +197,7 @@ export function resetDemo(): void {
 
 function chapterList(s: Series): MangaChapter[] {
   const marks = load().read[`${s.sourceId}:${s.key}`] ?? {};
+  const books = new Set(load().bookmarks?.[`${s.sourceId}:${s.key}`] ?? []);
   const out: MangaChapter[] = [];
   for (let n = s.chapters; n >= 1; n--) {
     const key = `c${n}`;
@@ -206,6 +211,7 @@ function chapterList(s: Series): MangaChapter[] {
       ...(n === s.chapters && s.index % 5 === 1 ? { locked: true } : {}),
       ...(m?.read ? { read: true } : {}),
       ...(m && !m.read && m.page > 0 ? { lastPage: m.page, pageCount: m.pageCount } : {}),
+      ...(books.has(key) ? { bookmarked: true } : {}),
     });
   }
   return out;
@@ -405,6 +411,23 @@ function handle(method: string, a: Args): unknown {
       save();
       return { ok: true };
     }
+    case 'manga.bookmarks.set': {
+      const all = (st.bookmarks ??= {});
+      const set = new Set(all[id] ?? []);
+      let changed = 0;
+      for (const ck of Array.isArray(a.chapterKeys) ? (a.chapterKeys as string[]) : []) {
+        if (set.has(ck) === (a.bookmarked === true)) continue;
+        if (a.bookmarked === true) set.add(ck);
+        else set.delete(ck);
+        changed++;
+      }
+      if (set.size) all[id] = [...set];
+      else delete all[id];
+      save();
+      return { changed };
+    }
+    case 'manga.migrate':
+      return migrate(a);
     case 'manga.progress.last': {
       const h = st.history.find((x) => x.sourceId === str(a, 'sourceId') && x.key === str(a, 'key'));
       return h ? { chapterKey: h.chapterKey } : {};
@@ -425,6 +448,60 @@ function handle(method: string, a: Args): unknown {
     default:
       throw Object.assign(new Error(`The demo has no ${method}`), { code: 'INVALID_ARGS' });
   }
+}
+
+/** manga.migrate on the demo state, with the core's own matching (core/manga/migrate.ts). */
+function migrate(a: Args): MangaMigrateSummary {
+  const st = load();
+  const from = (a.from ?? {}) as Args;
+  const to = (a.to ?? {}) as Args;
+  const fromId = `${str(from, 'sourceId')}:${str(from, 'key')}`;
+  const target = find(str(to, 'sourceId'), str(to, 'key'));
+  const toId = `${target.sourceId}:${target.key}`;
+  if (fromId === toId) throw Object.assign(new Error('That is the same series'), { code: 'INVALID_ARGS' });
+  let oldList: MangaChapter[] | null = null;
+  try {
+    oldList = chapterList(find(str(from, 'sourceId'), str(from, 'key')));
+  } catch {
+    // its source is gone: the read marks' own keys stand in
+  }
+  const progressOf_ = (sid: string) => {
+    const last = st.history.find((h) => `${h.sourceId}:${h.key}` === sid)?.chapterKey;
+    return {
+      chapters: Object.fromEntries(Object.entries(st.read[sid] ?? {}).map(([k, m]) => [k, { read: m.read, page: m.page, pages: m.pageCount, at: 0 }])),
+      ...(last ? { lastChapterKey: last } : {}),
+      ...(st.bookmarks?.[sid]?.length ? { bookmarks: st.bookmarks[sid] } : {}),
+    };
+  };
+  const newList = chapterList(target);
+  const plan = planMigration(progressOf_(fromId), oldList, newList, progressOf_(toId));
+  const resume = plan.progress.lastChapterKey;
+  const summary: MangaMigrateSummary = {
+    chapters: newList.length,
+    read: plan.read,
+    carried: plan.carried,
+    bookmarks: plan.bookmarks,
+    bookmarksCarried: plan.bookmarksCarried,
+    ...(resume ? { resume: { key: resume, title: `Chapter ${resume.slice(1)}` } } : {}),
+  };
+  if (a.dryRun === true) return summary;
+  st.read[toId] = Object.fromEntries(Object.entries(plan.progress.chapters).map(([k, p]) => [k, { read: p.read, page: p.page, pageCount: p.pages ?? 1 }]));
+  delete st.read[fromId];
+  const books = (st.bookmarks ??= {});
+  if (plan.progress.bookmarks?.length) books[toId] = plan.progress.bookmarks;
+  delete books[fromId];
+  const old = st.library[fromId];
+  if (old) {
+    const had = st.library[toId];
+    st.library[toId] = { addedAt: Math.min(old.addedAt, had?.addedAt ?? old.addedAt), categoryIds: [...new Set([...(had?.categoryIds ?? []), ...old.categoryIds])] };
+    delete st.library[fromId];
+  }
+  const [fs, fk] = [str(from, 'sourceId'), str(from, 'key')];
+  const rows = st.history.map((h) => ({ ...h, title: '', page: 0 }));
+  st.history = moveHistory(rows, { sourceId: fs, key: fk }, { sourceId: target.sourceId, key: target.key, title: target.title }, plan.map, newList).map((h) => ({ sourceId: h.sourceId, key: h.key, chapterKey: h.chapterKey, at: h.at }));
+  save();
+  const entry = libraryEntries().entries.find((e) => e.sourceId === target.sourceId && e.key === target.key);
+  return { ...summary, ...(entry ? { entry } : {}) };
 }
 
 // ---------- downloads (the core's engine on browser storage, demo-downloads.ts) ----------

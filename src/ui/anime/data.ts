@@ -6,7 +6,8 @@
  *   - the core has no anime engine (an older core, or the store flavor, answers UNKNOWN_METHOD).
  * The screens show a "Demo" note while the demo answers.
  */
-import { computed, signal } from '@preact/signals';
+import { computed, effect, signal } from '@preact/signals';
+import { stack } from '@v1/ui/state/nav.ts';
 import { callCore } from '../capacitor-client.ts';
 import { withPackedIcons } from '../shell/packed-icons.ts';
 import { createSourceSwitches } from '../shell/source-switches.ts';
@@ -14,6 +15,8 @@ import type { AnimeLibrary, AnimeLibraryEntry, AnimeSourceInfo, AnimeUpdateEntry
 import type { AnimeDemoApi } from './demo-entry.ts';
 import { clearDemoStore } from './demo-store.ts';
 import { lazyScript } from '../shell/lazy-script.tsx';
+import { countNewEpisodes } from './updates-badge.ts';
+import { activeSection, animeTab } from '../shell/sections.ts';
 import { ANIME_DEMO_KEY, animeDemo, animeDemoChosen, animeLibrary, animeNewEpisodes, animeSources, animeVersion } from './state.ts';
 
 export { animeDemo, animeDemoChosen, animeLibrary, animeLibraryKeys, animeNewEpisodes, animeSources, animeVersion } from './state.ts';
@@ -96,13 +99,45 @@ export const loadAnimeSourceSwitches = switches.load;
 /** The sources Browse merges: installed and turned on. `null` while the list loads. */
 export const animeEnabledSources = computed(() => animeSources.value?.filter((s) => !animeDisabled.value.has(s.id)) ?? null);
 
+const SEEN_KEY = 'tachinovel.v2.anime.updatesSeen';
+
+/** When the Library (or New Episodes) was last on screen (what was found after it counts as new: the tab's dot). */
+export function animeUpdatesSeenAt(): number {
+  try {
+    return Number(localStorage.getItem(SEEN_KEY)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** The Library or New Episodes on screen: the dot clears, and the background check's notification total starts over. */
+export function markAnimeUpdatesSeen(): void {
+  try {
+    localStorage.setItem(SEEN_KEY, String(Date.now()));
+  } catch {
+    // kept for this run
+  }
+  animeNewEpisodes.value = 0;
+  if (!animeDemo.peek()) void callCore('updates.sections.seen', { section: 'anime' }).catch(() => undefined);
+}
+
+/** New episodes for the badge (updates-badge.ts): found since New Episodes was last opened, not watched. */
+export function countNewAnime(list: readonly AnimeUpdateEntry[], seenAt = animeUpdatesSeenAt()): number {
+  return countNewEpisodes(list, seenAt);
+}
+
 export async function refreshAnimeBadge(): Promise<void> {
   try {
-    animeNewEpisodes.value = (await animeCall<AnimeUpdateEntry[]>('anime.updates.list')).filter((u) => !u.watched && u.at * 1000 > Date.now() - 7 * 86400_000).length;
+    animeNewEpisodes.value = countNewAnime(await animeCall<AnimeUpdateEntry[]>('anime.updates.list'));
   } catch {
     // keep the last count
   }
 }
+
+// The Library on screen (nothing pushed over it; its New Episodes row is at the top): what was found so far is seen.
+effect(() => {
+  if (activeSection.value === 'anime' && animeTab.value === 'library' && stack.value.length <= 1 && animeNewEpisodes.value > 0) markAnimeUpdatesSeen();
+});
 
 /** After a change that the library, Updates, History and series pages show. */
 export function animeChanged(): void {

@@ -102,6 +102,10 @@ struct AnimeEpisodeConfig: Sendable {
     let savedQuality: String?
     /// The page's app-wide Fill / Fit choice (true = fill the screen); nil from an older page: the last one here.
     let fill: Bool?
+    /// Seconds a double-tap and the back / forward buttons jump (Settings › Anime: 5, 10, 15 or 30).
+    let seekStep: Double
+    /// Picture in Picture starts by itself when the app is left during playback (Settings › Anime).
+    let autoPip: Bool
 
     func with(thumbnails list: [AnimeThumbTile]) -> AnimeEpisodeConfig {
         var copy = self
@@ -205,8 +209,16 @@ extension AnimeEpisodeConfig {
             countdown: min(30, max(1, AnimeJS.double(o, "countdown") ?? 5)),
             maxHeight: height.flatMap { $0 >= 144 && $0 <= 4320 ? $0 : nil },
             savedQuality: AnimeJS.string(o, "savedQuality").map { String($0.prefix(40)) },
-            fill: o["fill"] as? Bool
+            fill: o["fill"] as? Bool,
+            seekStep: parseSeekStep(AnimeJS.double(o, "seekStep")),
+            autoPip: AnimeJS.bool(o, "autoPip", true)
         )
+    }
+
+    /// The steps the back / forward symbols exist for ("gobackward.15"); anything else: 10.
+    static func parseSeekStep(_ value: Double?) -> Double {
+        guard let value, [5.0, 10, 15, 30].contains(value) else { return 10 }
+        return value
     }
 
     private static func parseVariant(_ v: JSObject) -> AnimeStreamVariant? {

@@ -72,6 +72,16 @@
 	</array>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Nephis checks her own reading on this iPhone (never online) so no word is skipped or slurred and sections join smoothly.</string>
+	<!-- Settings › Developer › Live Reload (personal flavor; LiveReload.swift): the UI and core load from the owner's PC
+	     over home Wi-Fi (plain http to a private address only). ci/ios-testflight.sh removes both keys from the store
+	     flavor. Never arbitrary loads. -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Live Reload (Settings › Developer) loads the app from your own PC on your home Wi-Fi while you develop it.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<!-- No custom encryption (only HTTPS via the OS): skips the export-compliance question on upload. -->

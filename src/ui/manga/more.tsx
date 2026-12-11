@@ -12,7 +12,10 @@ import { Screen } from '@v1/ui/components/screen.tsx';
 import { pushV2 } from '../shell/routes.tsx';
 import { lazyScreens, lazyScript } from '../shell/lazy-script.tsx';
 import { mangaChanged } from './data.ts';
+import type { MangaBrowseUi } from './browse-entry.ts';
+import type { MangaMigrateUi } from './migrate-entry.ts';
 import type { MangaMoreUi } from './more-entry.ts';
+import type { MangaSummary } from './types.ts';
 
 /** ui-manga-more.js: the screens behind Manhwa › More. */
 export const mangaMoreScript = lazyScript<MangaMoreUi>('ui-manga-more.js', '__tnMangaMoreUi', 'The Manhwa screens didn’t load');
@@ -52,7 +55,23 @@ export function MangaMoreScreen(): VNode {
 export const MangaForYouScreen = (): VNode => <MoreLazy name="MangaForYouScreen" props={{}} />;
 /** Manhwa › More › Downloads (downloads-screen.tsx). */
 export const MangaDownloadsScreen = (): VNode => <MoreLazy name="MangaDownloadsScreen" props={{}} />;
+/** Manhwa's Downloads tab (the same screen as a root screen). */
+export const MangaDownloadsTab = (): VNode => <MoreLazy name="MangaDownloadsScreen" props={{ tab: true }} />;
 /** Settings › Manhwa (settings.tsx). */
 export const MangaSettingsScreen = (): VNode => <MoreLazy name="MangaSettingsScreen" props={{}} />;
 /** Settings › Manhwa › Categories (categories.tsx). */
 export const MangaCategoriesScreen = (): VNode => <MoreLazy name="MangaCategoriesScreen" props={{}} />;
+/** The series page's "Also on" sheet content (also-on-sheet.tsx). */
+export const MangaAlsoOnList = (props: { series: MangaSummary; chapterCount?: number; onClose: () => void }): VNode => <MoreLazy name="MangaAlsoOnList" props={props} testId="manga-also-loading" />;
+/** ui-manga-browse.js: the Browse tab (browse-entry.ts), fetched as soon as Manhwa opens (section.tsx). */
+export const mangaBrowseScript = lazyScript<MangaBrowseUi>('ui-manga-browse.js', '__tnMangaBrowseUi', 'Browse didn’t load');
+const BrowseLazy = lazyScreens(mangaBrowseScript, { testId: 'manga-loading', message: 'Browse didn’t load.' });
+/** Manhwa's Browse tab (browse.tsx). */
+export const MangaBrowseScreen = (): VNode => <BrowseLazy name="MangaBrowseScreen" props={{}} />;
+/** ui-manga-migrate.js: Migrate (migrate-entry.ts), loaded when one of its screens opens. */
+export const mangaMigrateScript = lazyScript<MangaMigrateUi>('ui-manga-migrate.js', '__tnMangaMigrateUi', 'The Migrate screen didn’t load');
+const MigrateLazy = lazyScreens(mangaMigrateScript, { testId: 'manga-loading', message: 'The Migrate screen didn’t load.' });
+/** Migrate one series to another source (migrate.tsx). */
+export const MangaMigrateScreen = (props: { sourceId: string; mangaKey: string; title?: string }): VNode => <MigrateLazy name="MangaMigrateScreen" props={props} />;
+/** Every series of one source (Settings › Manhwa › Migrate Series) or the library's selection (migrate.tsx). */
+export const MangaMigrateAllScreen = (props: { sourceId: string; keys?: string[] }): VNode => <MigrateLazy name="MangaMigrateAllScreen" props={props} />;

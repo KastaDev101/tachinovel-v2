@@ -1,8 +1,11 @@
 /**
  * The page's own player, used where the native one isn't there (an older app, the PC test shell, the demo): the same
  * "mini Crunchyroll" controls as the native player. Skip Intro / Credits (auto-skip optional), the next-episode card
- * with a countdown, Sub / Dub, subtitles (track, off, size), quality, speed, ±10 s buttons and double-tap, a
- * scrubber with seek previews from the site's sprite, resume, and progress saved as it plays. The picture fills the
+ * with a countdown, Sub / Dub, subtitles (track, off, size), quality, speed, back / forward buttons and double-tap
+ * (the Settings › Anime step), a scrubber with seek previews from the site's sprite, resume, and progress saved as it
+ * plays. Gestures: swipe up / down on the left half for brightness (the page dims the picture: it can't set the
+ * screen's), on the right half for volume; drag sideways to seek with a time preview; the lock button stops every
+ * touch until a press and hold. The picture fills the
  * screen by default (app-wide Fill / Fit, native/video-fit.ts): pinch in for Fit, out for Fill, or Playback › Picture.
  * Demo streams (demo.invalid) play on a clock with generated frames; a real stream plays in a <video> when it needs
  * no request headers (otherwise only the native player can send them, and the screen says so).
@@ -19,12 +22,17 @@ import { activeSkip, clock, nextCardAt, skipLabel, variantLabel } from '../../co
 import { cuesAt, cueSpans, thumbAt } from '../../core/anime/subtitles.ts';
 import { animeUiError } from './common.tsx';
 import { animeCall, animeDemoScript } from './data.ts';
+import { setAnimePlaying, sweepWatchedDownloads } from './downloads.ts';
 import { sessionFor, type EpisodeState, type PlayerSession } from './player.ts';
 import { fitFromPinch, setVideoFit, VIDEO_FIT_CHANGED, type VideoFit, videoFit } from '../native/video-fit.ts';
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const SIZE_PX: Record<AnimeSubSize, number> = { small: 15, medium: 19, large: 24, xlarge: 30 };
 const HIDE_AFTER_MS = 3500;
+/** Darkest the brightness swipe dims the picture. */
+const MAX_DIM = 0.75;
+/** Press and hold this long on the locked screen to unlock. */
+const UNLOCK_MS = 800;
 
 /** What the controls drive: a <video>, or the demo's clock. */
 interface Clock {
@@ -36,12 +44,17 @@ interface Clock {
 
 const isDemoStream = (url: string): boolean => /^https:\/\/demo\.invalid\//.test(url);
 
-/** The player's own glyphs (drawn here: the app's symbol set has no "10 s" or captions symbols). */
-function Glyph(props: { name: 'back10' | 'fwd10' | 'captions'; size: number }): VNode {
+/** The player's own glyphs (drawn here: the app's symbol set has no "10 s", captions or speaker symbols). */
+function Glyph(props: { name: 'back10' | 'fwd10' | 'captions' | 'speaker'; size: number; step?: number }): VNode {
   const back = props.name === 'back10';
   return (
     <svg width={props.size} height={props.size} viewBox="0 0 24 24" aria-hidden="true" class="an-glyph">
-      {props.name === 'captions' ? (
+      {props.name === 'speaker' ? (
+        <>
+          <path d="M3.5 9.2h3.6L12 5v14l-4.9-4.2H3.5z" fill="currentColor" />
+          <path d="M15.2 8.6a5 5 0 0 1 0 6.8M17.8 6.2a8.4 8.4 0 0 1 0 11.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+        </>
+      ) : props.name === 'captions' ? (
         <>
           <rect x="2.5" y="5" width="19" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.9" />
           <path d="M10.5 10.2a2.4 2.4 0 1 0 0 3.6M17 10.2a2.4 2.4 0 1 0 0 3.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
@@ -51,7 +64,7 @@ function Glyph(props: { name: 'back10' | 'fwd10' | 'captions'; size: number }): 
           <path d={back ? 'M11 4.5A8 8 0 1 1 4.6 9.2' : 'M13 4.5a8 8 0 1 0 6.4 4.7'} fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
           <path d={back ? 'M11 1.6v5.8L7.2 4.5z' : 'M13 1.6v5.8l3.8-2.9z'} fill="currentColor" />
           <text x="12" y="16.3" text-anchor="middle" font-size="7.4" font-weight="700" fill="currentColor">
-            10
+            {props.step ?? 10}
           </text>
         </>
       )}
@@ -67,6 +80,14 @@ export function AnimePlayerScreen(props: { sourceId: string; animeKey: string; e
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => session.subscribe(() => force((n) => n + 1)), [session]);
+  // Playing here: delete after watched leaves this episode alone until the player closes, then may take it.
+  useEffect(() => {
+    setAnimePlaying('web', true);
+    return () => {
+      setAnimePlaying('web', false);
+      void sweepWatchedDownloads();
+    };
+  }, []);
   useEffect(() => {
     setError(null);
     session.load(episode).catch((err: unknown) => {
@@ -122,6 +143,13 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
   const [fit, setFit] = useState<VideoFit>(videoFit);
   const hideTimer = useRef(0);
   const skipped = useRef(new Set<string>());
+  const step = settings?.seekStep || 10;
+  const [locked, setLocked] = useState(false);
+  const [lockHint, setLockHint] = useState(false);
+  const [dim, setDim] = useState(0);
+  /** The swipe's level (brightness / volume, 0..1) or the drag's seek target, shown mid-screen while it moves. */
+  const [hud, setHud] = useState<{ kind: 'brightness' | 'volume'; level: number } | { kind: 'seek'; to: number; from: number } | null>(null);
+  const hudTimer = useRef(0);
 
   // ---- the clock (demo) or the <video> ----
   useEffect(() => {
@@ -251,13 +279,66 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
       el.removeEventListener('gestureend', gestureEnd);
     };
   }, []);
+  // One finger: a vertical swipe (left half brightness, right half volume) or a sideways drag (seek).
+  const pan = useRef<{ x: number; y: number; w: number; h: number; left: boolean; time: number; level: number; axis: 'x' | 'y' | null; to?: number } | null>(null);
+  const panned = useRef(false);
+  const showHud = (h: NonNullable<typeof hud>): void => {
+    window.clearTimeout(hudTimer.current);
+    setHud(h);
+  };
+  const hideHud = (): void => {
+    window.clearTimeout(hudTimer.current);
+    hudTimer.current = window.setTimeout(() => setHud(null), 600);
+  };
   function onTouchStart(e: TouchEvent): void {
-    if (e.touches.length === 2) pinch0.current = pinch1.current = touchDist(e.touches);
+    if (e.touches.length === 2) {
+      pinch0.current = pinch1.current = touchDist(e.touches);
+      pan.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    if (e.touches.length !== 1 || !t) return;
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const left = t.clientX - r.left < r.width / 2;
+    panned.current = false;
+    // Near the top or bottom edge the system's own swipes (Control Center, the home bar) win.
+    if (t.clientY - r.top < 24 || r.bottom - t.clientY < 24) return;
+    pan.current = { x: t.clientX, y: t.clientY, w: r.width, h: r.height, left, time: clkRef.current.time, level: left ? 1 - dim / MAX_DIM : (video.current?.volume ?? 1), axis: null };
   }
   function onTouchMove(e: TouchEvent): void {
-    if (e.touches.length === 2 && pinch0.current) pinch1.current = touchDist(e.touches);
+    if (e.touches.length === 2 && pinch0.current) {
+      pinch1.current = touchDist(e.touches);
+      return;
+    }
+    const p = pan.current;
+    const t = e.touches[0];
+    if (!p || !t || e.touches.length !== 1) return;
+    const dx = t.clientX - p.x;
+    const dy = t.clientY - p.y;
+    p.axis ??= Math.hypot(dx, dy) < 12 ? null : Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    if (!p.axis) return;
+    e.preventDefault();
+    panned.current = true;
+    if (p.axis === 'x') {
+      const length = clkRef.current.duration;
+      // A full sideways swipe covers two minutes (or the whole episode when shorter).
+      const to = Math.max(0, Math.min(length || Infinity, p.time + (dx / p.w) * Math.min(120, length || 120)));
+      p.to = to;
+      showHud({ kind: 'seek', to, from: p.time });
+      return;
+    }
+    const level = Math.max(0, Math.min(1, p.level - dy / (p.h * 0.8)));
+    if (p.left) setDim((1 - level) * MAX_DIM);
+    else if (video.current) video.current.volume = level;
+    showHud({ kind: p.left ? 'brightness' : 'volume', level });
   }
   function onTouchEnd(e: TouchEvent): void {
+    const p = pan.current;
+    if (p && e.touches.length === 0) {
+      pan.current = null;
+      if (p.axis === 'x' && p.to !== undefined) seek(p.to);
+      if (p.axis) hideHud();
+    }
     if (!pinch0.current || e.touches.length > 1) return;
     // iOS also sends gesture events for the same pinch: those decide there.
     if (!('ongesturestart' in window)) pinched(pinch1.current / pinch0.current);
@@ -268,6 +349,11 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
   const lastTap = useRef<{ at: number; side: 'l' | 'r' | 'c' }>({ at: 0, side: 'c' });
   const singleTimer = useRef(0);
   function onSurface(e: MouseEvent): void {
+    // The end of a swipe or drag isn't a tap.
+    if (panned.current) {
+      panned.current = false;
+      return;
+    }
     const el = e.currentTarget as HTMLElement;
     const r = el.getBoundingClientRect();
     const x = (e.clientX - r.left) / r.width;
@@ -275,7 +361,7 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
     const now = Date.now();
     if (side !== 'c' && lastTap.current.side === side && now - lastTap.current.at < 300) {
       window.clearTimeout(singleTimer.current);
-      jump(side === 'l' ? -10 : 10);
+      jump(side === 'l' ? -step : step);
       lastTap.current = { at: 0, side: 'c' };
       return;
     }
@@ -289,6 +375,46 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
     poke();
   }
 
+  // ---- the lock: every touch stops until a press and hold ----
+  const holdTimer = useRef(0);
+  const hintTimer = useRef(0);
+  const lock = (): void => {
+    setLocked(true);
+    setShown(false);
+    setSheet(null);
+    flashHint();
+  };
+  function flashHint(): void {
+    setLockHint(true);
+    window.clearTimeout(hintTimer.current);
+    hintTimer.current = window.setTimeout(() => setLockHint(false), 2200);
+  }
+  function holdStart(): void {
+    flashHint();
+    window.clearTimeout(holdTimer.current);
+    holdTimer.current = window.setTimeout(() => {
+      setLocked(false);
+      setLockHint(false);
+      poke();
+    }, UNLOCK_MS);
+  }
+  const holdEnd = (): void => window.clearTimeout(holdTimer.current);
+  useEffect(
+    () => () => {
+      window.clearTimeout(holdTimer.current);
+      window.clearTimeout(hintTimer.current);
+      window.clearTimeout(hudTimer.current);
+    },
+    [],
+  );
+  // Picture in Picture when the app is left (Settings › Anime; browsers that know the attribute).
+  useEffect(() => {
+    const v = video.current;
+    if (!v) return;
+    if (settings?.autoPip !== false) v.setAttribute('autopictureinpicture', '');
+    else v.removeAttribute('autopictureinpicture');
+  }, [stream.url, settings?.autoPip]);
+
   const cues = state.track ? cuesAt(state.cues, t) : [];
   const preview = scrub !== null ? thumbAt(state.thumbnails, scrub) : null;
   const style = settings?.style;
@@ -297,7 +423,7 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
   const frame = demo && art ? art.stillArt(session.name || session.key, state.episode, clk.duration ? t / clk.duration : 0) : undefined;
 
   return (
-    <div class={`an-pv${shown ? ' is-shown' : ''}${fit === 'fill' ? ' is-fill' : ''}`} data-fit={fit}>
+    <div class={`an-pv${shown && !locked ? ' is-shown' : ''}${fit === 'fill' ? ' is-fill' : ''}${locked ? ' is-locked' : ''}`} data-fit={fit}>
       <div class="an-stage">
         {demo ? <img class="an-frame" src={frame} alt="" data-testid="anime-demo-frame" /> : needsNative ? null : <video ref={video} class="an-video" src={stream.url} playsInline preload="auto" />}
         {needsNative && (
@@ -306,12 +432,35 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
             <p>This stream plays in the app’s own player. Update TachiNovel to watch it.</p>
           </div>
         )}
+        {dim > 0 && <div class="an-dim" style={{ opacity: dim }} aria-hidden="true" data-testid="anime-dim" />}
         <div ref={surfaceRef} class="an-surface" onClick={onSurface} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} data-testid="anime-surface" />
         {flash && (
           <span class={`an-flash is-${flash.side}`} key={flash.n} aria-hidden="true">
-            <Glyph name={flash.side === 'l' ? 'back10' : 'fwd10'} size={22} />
-            10 s
+            <Glyph name={flash.side === 'l' ? 'back10' : 'fwd10'} size={22} step={step} />
+            {step} s
           </span>
+        )}
+        {hud && (
+          <div class="an-hud" data-testid="anime-hud" data-kind={hud.kind}>
+            {hud.kind === 'seek' ? (
+              <>
+                <span class="an-hud-time tabular">
+                  {clock(hud.to)} / {clock(clk.duration)}
+                </span>
+                <span class="an-hud-delta tabular">
+                  {hud.to >= hud.from ? '+' : '−'}
+                  {clock(Math.abs(hud.to - hud.from))}
+                </span>
+              </>
+            ) : (
+              <>
+                {hud.kind === 'brightness' ? <Icon name="sun.max" size={20} /> : <Glyph name="speaker" size={20} />}
+                <span class="an-hud-bar">
+                  <span style={{ width: `${Math.round(hud.level * 100)}%` }} />
+                </span>
+              </>
+            )}
+          </div>
         )}
         {cues.length > 0 && (
           <div class={`an-cues${showCard ? ' is-raised-2' : shown || pill ? ' is-raised' : ''} is-${style?.background ?? 'shadow'}${style?.outline ? ' is-outline' : ''} font-${style?.font ?? 'system'}`} style={{ fontSize: `${SIZE_PX[subSize]}px`, color: style?.color ?? '#fff' }} data-testid="anime-cues">
@@ -342,6 +491,9 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
             {state.title}
           </span>
         </div>
+        <button type="button" class="an-pbtn tap tap-dim" onClick={lock} aria-label="Lock the screen" data-testid="anime-lock">
+          <Icon name="lock.fill" size={18} />
+        </button>
         <button type="button" class="an-pbtn tap tap-dim" onClick={() => setSheet('subs')} aria-label="Subtitles" data-testid="anime-subs-button">
           <Glyph name="captions" size={22} />
         </button>
@@ -351,14 +503,14 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
       </div>
 
       <div class="an-mid">
-        <button type="button" class="an-pbtn is-big tap tap-dim" onClick={() => jump(-10)} aria-label="Back 10 seconds" data-testid="anime-back10">
-          <Glyph name="back10" size={32} />
+        <button type="button" class="an-pbtn is-big tap tap-dim" onClick={() => jump(-step)} aria-label={`Back ${step} seconds`} data-testid="anime-back10">
+          <Glyph name="back10" size={32} step={step} />
         </button>
         <button type="button" class="an-pbtn is-huge tap tap-dim" onClick={() => setPaused(!clk.paused)} aria-label={clk.paused ? 'Play' : 'Pause'} data-testid="anime-play-toggle" data-paused={clk.paused ? '1' : '0'}>
           <Icon name={clk.paused ? 'play.fill' : 'pause.fill'} size={38} />
         </button>
-        <button type="button" class="an-pbtn is-big tap tap-dim" onClick={() => jump(10)} aria-label="Forward 10 seconds" data-testid="anime-fwd10">
-          <Glyph name="fwd10" size={32} />
+        <button type="button" class="an-pbtn is-big tap tap-dim" onClick={() => jump(step)} aria-label={`Forward ${step} seconds`} data-testid="anime-fwd10">
+          <Glyph name="fwd10" size={32} step={step} />
         </button>
       </div>
 
@@ -425,6 +577,15 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
           )}
         </div>
       </div>
+
+      {locked && (
+        <div class="an-lock-shield" onPointerDown={holdStart} onPointerUp={holdEnd} onPointerCancel={holdEnd} onPointerLeave={holdEnd} onContextMenu={(e) => e.preventDefault()} data-testid="anime-lock-shield">
+          <span class={`an-lock-hint${lockHint ? ' is-on' : ''}`}>
+            <Icon name="lock.fill" size={15} />
+            Screen locked · press and hold to unlock
+          </span>
+        </div>
+      )}
 
       {pill && (
         <button type="button" class="an-skip tap tap-fill" onClick={() => seek(pill.end)} data-testid="anime-skip" data-kind={pill.kind}>

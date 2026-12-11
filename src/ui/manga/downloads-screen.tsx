@@ -15,6 +15,7 @@ import { actionSheet, confirmAlert } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import type { MangaDownload, MangaDownloadSeries, MangaDownloadSettings as DlSettings } from '../../core/manga/contract.ts';
 import { pushV2 } from '../shell/routes.tsx';
+import { activeSection, mangaTab } from '../shell/sections.ts';
 import { DemoNote } from './common.tsx';
 import { chapterTitle } from './core-adapter.ts';
 import { mangaLibrary } from './data.ts';
@@ -70,11 +71,14 @@ async function seriesMenu(s: MangaDownloadSeries): Promise<void> {
   }
 }
 
-export function MangaDownloadsScreen(): VNode {
+/** Manhwa's Downloads tab (`tab`: a root screen, re-read each time the tab shows), and More › Downloads. */
+export function MangaDownloadsScreen({ tab = false }: { tab?: boolean }): VNode {
+  const shown = tab && activeSection.value === 'manhwa' && mangaTab.value === 'downloads';
   useEffect(() => {
+    if (tab && !shown) return;
     startMangaDownloads();
     void refreshDownloads();
-  }, []);
+  }, [tab, shown]);
   const st = mangaDownloads.value;
   const progress = mangaDlProgress.value;
   const blocked = mangaDlBlocked.value;
@@ -92,7 +96,7 @@ export function MangaDownloadsScreen(): VNode {
   ) : undefined;
 
   return (
-    <Screen title="Downloads" back class="is-grouped" right={right} testId="screen-manga-downloads">
+    <Screen title="Downloads" back={!tab} large={tab} class="is-grouped" right={right} testId="screen-manga-downloads">
       <DemoNote />
       <div class="grouped">
         {st && !queue.length && !st.series.length && (

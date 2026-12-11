@@ -81,9 +81,14 @@ enum LaunchActions {
     @discardableResult
     static func perform(_ item: UIApplicationShortcutItem) -> Bool {
         guard item.type == DeveloperOptions.speedTestShortcut else { return false }
-        pending = "voiceSpeedTest"
-        NotificationCenter.default.post(name: queued, object: nil)
+        queue("voiceSpeedTest")
         return true
+    }
+
+    /// Any action for the page (also a tapped update notification: "updates.<section>", BackgroundRefresh.swift).
+    static func queue(_ action: String) {
+        pending = action
+        NotificationCenter.default.post(name: queued, object: nil)
     }
 
     /// The action waiting for the page, once.

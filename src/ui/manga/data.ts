@@ -6,7 +6,8 @@
  *   - the core has no manga engine (an older core answers UNKNOWN_METHOD).
  * The screens show a "Demo" note while the demo answers.
  */
-import { computed, signal } from '@preact/signals';
+import { computed, effect, signal } from '@preact/signals';
+import { stack } from '@v1/ui/state/nav.ts';
 import { callCore } from '../capacitor-client.ts';
 import { createSourceSwitches } from '../shell/source-switches.ts';
 import { coreAnswer } from './core-adapter.ts';
@@ -15,6 +16,8 @@ import { lazyScript } from '../shell/lazy-script.tsx';
 import { mangaPrefs } from './prefs.ts';
 import { visibleSources } from './source-groups.ts';
 import { countNew as countNewSince } from './updates-badge.ts';
+import { freshKeys } from '../shell/new-chapters.ts';
+import { activeSection, mangaTab } from '../shell/sections.ts';
 import { demoChosen, DEMO_KEY, mangaDemo, mangaLibrary, mangaSources, mangaUnreadUpdates, mangaVersion } from './state.ts';
 import type { MangaLibrary, MangaSource, MangaUpdate } from './types.ts';
 
@@ -118,7 +121,7 @@ export const mangaAdultSources = computed(() => mangaEnabledSources.value?.filte
 
 const SEEN_KEY = 'tachinovel.v2.manga.updatesSeen';
 
-/** When Updates was last opened (what was found after it counts as new). */
+/** When the Library was last on screen (what was found after it counts as new: the Library tab's dot). */
 export function updatesSeenAt(): number {
   try {
     return Number(localStorage.getItem(SEEN_KEY)) || 0;
@@ -134,20 +137,33 @@ export function markUpdatesSeen(): void {
     // kept for this run
   }
   mangaUnreadUpdates.value = 0;
+  // The background check's notification total starts over (src/core/updates/section-updates.ts).
+  if (!mangaDemo.peek()) void callCore('updates.sections.seen', { section: 'manga' }).catch(() => undefined);
 }
 
-/** New chapters for the badge (updates-badge.ts): found since Updates was last opened, not read. */
+/** New chapters for the dot (updates-badge.ts): found since the Library was last on screen, not read. */
 export function countNew(list: readonly MangaUpdate[], seenAt = updatesSeenAt()): number {
   return countNewSince(list, seenAt);
 }
 
+/** Library series ("sourceId:key") with unread chapters an update check found this week: the New Chapters filter. */
+export const mangaFreshSeries = signal<ReadonlySet<string>>(new Set());
+
 export async function refreshMangaBadge(): Promise<void> {
   try {
-    mangaUnreadUpdates.value = countNew(await mangaCall<MangaUpdate[]>('manga.updates.list', { limit: 200 }));
+    const list = await mangaCall<MangaUpdate[]>('manga.updates.list', { limit: 200 });
+    mangaFreshSeries.value = freshKeys(list, { key: (u) => `${u.sourceId}:${u.key}`, foundAt: (u) => u.foundAt, unread: (u) => u.read !== true, now: Date.now() });
+    mangaUnreadUpdates.value = countNew(list);
   } catch {
     // keep the last count
   }
 }
+
+// The Library on screen (nothing pushed over it): what was found so far is seen, so the tab's dot goes until the next
+// find, and the background check's notification total starts over.
+effect(() => {
+  if (activeSection.value === 'manhwa' && mangaTab.value === 'library' && stack.value.length <= 1 && mangaUnreadUpdates.value > 0) markUpdatesSeen();
+});
 
 /** After a change that the library, Updates and History show. */
 export function mangaChanged(): void {

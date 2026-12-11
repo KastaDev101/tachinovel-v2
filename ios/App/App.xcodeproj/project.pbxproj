@@ -98,6 +98,11 @@
 		337062328D8026162C1BE649 /* VideoOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A5E0968F8F19FD8CF781214 /* VideoOverlay.swift */; };
 		BF4FD2D933EF84A16174B4DD /* GalleryHLSPlaylist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0855CD6AFE4C7394EFE4CB13 /* GalleryHLSPlaylist.swift */; };
 		0821444391F35752F38A9196 /* RenderHostGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCFFD8703F1FF258FABDF18D /* RenderHostGuard.swift */; };
+		191ADD0AF0725647F10B6CCF /* AnimePlayerGestures.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58313B57860731B01E169D8D /* AnimePlayerGestures.swift */; };
+		B6185266CB93E5B6B9A22F22 /* MangaImageProxy.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5AEF630CD22B1FABDB9DE16 /* MangaImageProxy.swift */; };
+		1D8706865065CC922B565E89 /* LiveReload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52EC0F5F532CF4EB1330EF43 /* LiveReload.swift */; };
+		8C8E78403FA8784DF180C706 /* LiveReloadSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91ACC601A44B777675B9D42D /* LiveReloadSync.swift */; };
+		4A40D2F424A36A0627CA8F79 /* LiveReloadPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ACE03F500899F6E1A33EAF7 /* LiveReloadPlugin.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -203,6 +208,11 @@
 		1A5E0968F8F19FD8CF781214 /* VideoOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/VideoOverlay.swift"; sourceTree = "<group>"; };
 		0855CD6AFE4C7394EFE4CB13 /* GalleryHLSPlaylist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryHLSPlaylist.swift"; sourceTree = "<group>"; };
 		FCFFD8703F1FF258FABDF18D /* RenderHostGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/RenderHostGuard.swift"; sourceTree = "<group>"; };
+		58313B57860731B01E169D8D /* AnimePlayerGestures.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimePlayerGestures.swift"; sourceTree = "<group>"; };
+		D5AEF630CD22B1FABDB9DE16 /* MangaImageProxy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/MangaImageProxy.swift"; sourceTree = "<group>"; };
+		52EC0F5F532CF4EB1330EF43 /* LiveReload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/LiveReload.swift"; sourceTree = "<group>"; };
+		91ACC601A44B777675B9D42D /* LiveReloadSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/LiveReloadSync.swift"; sourceTree = "<group>"; };
+		5ACE03F500899F6E1A33EAF7 /* LiveReloadPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/LiveReloadPlugin.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -345,6 +355,11 @@
 				1A5E0968F8F19FD8CF781214 /* VideoOverlay.swift */,
 				0855CD6AFE4C7394EFE4CB13 /* GalleryHLSPlaylist.swift */,
 				FCFFD8703F1FF258FABDF18D /* RenderHostGuard.swift */,
+				58313B57860731B01E169D8D /* AnimePlayerGestures.swift */,
+				D5AEF630CD22B1FABDB9DE16 /* MangaImageProxy.swift */,
+				52EC0F5F532CF4EB1330EF43 /* LiveReload.swift */,
+				91ACC601A44B777675B9D42D /* LiveReloadSync.swift */,
+				5ACE03F500899F6E1A33EAF7 /* LiveReloadPlugin.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -553,6 +568,11 @@
 				337062328D8026162C1BE649 /* VideoOverlay.swift in Sources */,
 				BF4FD2D933EF84A16174B4DD /* GalleryHLSPlaylist.swift in Sources */,
 				0821444391F35752F38A9196 /* RenderHostGuard.swift in Sources */,
+				191ADD0AF0725647F10B6CCF /* AnimePlayerGestures.swift in Sources */,
+				B6185266CB93E5B6B9A22F22 /* MangaImageProxy.swift in Sources */,
+				1D8706865065CC922B565E89 /* LiveReload.swift in Sources */,
+				8C8E78403FA8784DF180C706 /* LiveReloadSync.swift in Sources */,
+				4A40D2F424A36A0627CA8F79 /* LiveReloadPlugin.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

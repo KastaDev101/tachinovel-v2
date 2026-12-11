@@ -1,12 +1,15 @@
 /**
  * Manhwa › Library: cover grid with unread badges, categories as tabs (Default + the user's), sort and filter in a
- * sheet, search, Continue on each cover, long-press for Move to Category / Remove.
+ * sheet, search, Continue on each cover. Select (or a long-press) enters select mode: check circles on the covers,
+ * All / Invert, and a toolbar for the selection: Read, Unread, Category, Download (unread chapters), Migrate,
+ * Remove (with Undo).
  * A series whose source is no longer installed (removed by hand, or parked out of the app file) stays with its progress,
- * labelled "Source removed": tapping it offers Find in Other Sources (a search by its title) or Remove from Library.
+ * labelled "Source removed": tapping it offers Migrate (to the same series on another source) or Remove from Library.
  */
 import type { VNode } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { BarButton, CheckRow, Row, SearchField, Section } from '@v1/ui/components/controls.tsx';
+import { Icon } from '@v1/ui/components/icon.tsx';
 import { EmptyState, ErrorState, SkeletonGrid } from '@v1/ui/components/feedback.tsx';
 import { NovelGrid, type GridNovel } from '@v1/ui/components/novel-grid.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
@@ -15,15 +18,20 @@ import { toUiError } from '@v1/ui/bridge/client.ts';
 import { UnderlineTab } from '@v1/ui/screens/library.tsx';
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
+import { tabBarHidden } from '@v1/ui/state/ui.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { selectMangaTab } from '../shell/sections.ts';
 import { DemoNote, useMangaReselect } from './common.tsx';
-import { loadMangaLibrary, loadMangaSources, mangaCall, mangaChanged, mangaLibrary, mangaSources } from './data.ts';
+import { loadMangaLibrary, loadMangaSources, mangaCall, mangaChanged, mangaFreshSeries, mangaLibrary, mangaSources } from './data.ts';
+import { newFilterRequest } from '../shell/new-chapters.ts';
 import type { MangaLibrary, MangaLibraryEntry } from './types.ts';
 import { mangaDownloads } from './downloads.ts';
+import { bulkToast, downloadUnread, markSeriesRead } from './library-select.ts';
+import { invertSelection, selectAllOrNone } from '../shell/select-range.ts';
 
 type Sort = 'lastRead' | 'updated' | 'alpha' | 'unread' | 'added';
-type Filter = 'unread' | 'completed' | 'downloaded';
+/** 'new': unread chapters an update check found this week (data.ts mangaFreshSeries); a tapped notification sets it. */
+type Filter = 'unread' | 'completed' | 'downloaded' | 'new';
 
 const SORT_LABEL: Record<Sort, string> = { lastRead: 'Last Read', updated: 'Last Updated', alpha: 'Alphabetical', unread: 'Unread Count', added: 'Date Added' };
 const VIEW_KEY = 'tachinovel.v2.manga.libraryView';
@@ -39,7 +47,7 @@ function readView(): View {
     const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}') as Partial<View>;
     return {
       sort: v.sort && v.sort in SORT_LABEL ? v.sort : 'lastRead',
-      filters: Array.isArray(v.filters) ? v.filters.filter((f): f is Filter => f === 'unread' || f === 'completed' || f === 'downloaded') : [],
+      filters: Array.isArray(v.filters) ? v.filters.filter((f): f is Filter => f === 'unread' || f === 'completed' || f === 'downloaded' || f === 'new') : [],
       category: typeof v.category === 'string' ? v.category : '',
     };
   } catch {
@@ -68,6 +76,9 @@ export function sortEntries(list: readonly MangaLibraryEntry[], sort: Sort): Man
   return out.sort(by[sort]);
 }
 
+/** The last notification request the Library acted on (newFilterRequest counts up). */
+let handledRequest = 0;
+
 export function MangaLibraryScreen(): VNode {
   const lib = mangaLibrary.value;
   const [error, setError] = useState<ReturnType<typeof toUiError> | null>(null);
@@ -77,7 +88,20 @@ export function MangaLibraryScreen(): VNode {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
+  /** Select mode: the selected "sourceId:key"s (null = not selecting). */
+  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const selecting = selected !== null;
+  const [busy, setBusy] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    tabBarHidden.value = selecting;
+  }, [selecting]);
+  useEffect(
+    () => () => {
+      tabBarHidden.value = false;
+    },
+    [],
+  );
   useMangaReselect('library', scroller);
 
   const load = async (): Promise<void> => {
@@ -110,12 +134,24 @@ export function MangaLibraryScreen(): VNode {
       // kept for this run
     }
   };
+  // A tapped update notification: New Chapters on (only), search closed. Each request once, also on a cold start.
+  const request = newFilterRequest.value;
+  useEffect(() => {
+    if (request?.section !== 'manga' || request.n <= handledRequest) return;
+    handledRequest = request.n;
+    setSearch('');
+    setSearchOpen(false);
+    setView({ filters: ['new'] });
+  }, [request]);
 
   const cats = lib?.categories ?? [];
   const category = cats.some((c) => c.id === view.category) ? view.category : '';
   // Sort and filter's Filter rows; the category counts follow them (what each tab would show).
   const f = view.filters;
-  const passes = (e: MangaLibraryEntry): boolean => (!f.includes('unread') || e.unread > 0) && (!f.includes('completed') || e.status === 'completed') && (!f.includes('downloaded') || (e.downloaded ?? 0) > 0);
+  const fresh = mangaFreshSeries.value;
+  const newOnly = f.includes('new');
+  const passes = (e: MangaLibraryEntry): boolean =>
+    (!f.includes('unread') || e.unread > 0) && (!f.includes('completed') || e.status === 'completed') && (!f.includes('downloaded') || (e.downloaded ?? 0) > 0) && (!newOnly || fresh.has(`${e.sourceId}:${e.key}`));
   const counts = useMemo(() => {
     const m = new Map<string, number>();
     for (const e of lib?.entries ?? []) {
@@ -124,13 +160,14 @@ export function MangaLibraryScreen(): VNode {
       for (const c of e.categoryIds) m.set(c, (m.get(c) ?? 0) + 1);
     }
     return m;
-  }, [lib, f]);
+  }, [lib, f, fresh]);
 
   const srcList = mangaSources.value;
   const gone = useMemo(() => goneEntries(lib?.entries ?? [], srcList ? new Set(srcList.map((s) => s.id)) : null), [lib, srcList]);
   const q = search.trim().toLowerCase();
   const items: Item[] = useMemo(() => {
-    let list = (lib?.entries ?? []).filter((e) => (q ? true : cats.length === 0 || (category === '' ? e.categoryIds.length === 0 : e.categoryIds.includes(category))));
+    // Searching and New Chapters look through the whole library, whatever category is open.
+    let list = (lib?.entries ?? []).filter((e) => (q || newOnly ? true : cats.length === 0 || (category === '' ? e.categoryIds.length === 0 : e.categoryIds.includes(category))));
     if (q) list = list.filter((e) => e.title.toLowerCase().includes(q) || (e.author ?? '').toLowerCase().includes(q));
     list = list.filter(passes);
     return sortEntries(list, view.sort).map((e) => {
@@ -140,35 +177,48 @@ export function MangaLibraryScreen(): VNode {
       const subtitle = g ? (e.sourceId.startsWith('tm-') ? 'Source missing' : SOURCE_REMOVED) : e.lastChapterTitle;
       return { key: k, name: e.title, cover: e.cover, ...(subtitle ? { subtitle } : {}), entry: e, gone: g };
     });
-  }, [lib, category, view, q, cats.length, gone]);
+  }, [lib, category, view, q, cats.length, gone, fresh]);
 
+  const toggleSel = (k: string): void =>
+    setSelected((cur) => {
+      const n = new Set(cur ?? []);
+      if (n.has(k)) n.delete(k);
+      else n.add(k);
+      return n;
+    });
   const open = (it: Item): void => {
-    if (it.gone) void sourceRemoved(it);
+    if (selecting) toggleSel(it.key);
+    else if (it.gone) void sourceRemoved(it);
     else pushV2({ name: 'mangaSeries', sourceId: it.entry.sourceId, key: it.entry.key, preview: it.entry });
   };
 
-  /** A series from a source that's gone: find it elsewhere (a search by title), or remove it. Progress is kept. */
+  /** A series from a source that's gone: migrate it (read chapters, bookmarks, categories and history follow), or remove it. */
   async function sourceRemoved(it: Item): Promise<void> {
     const e = it.entry;
-    const i = await actionSheet({ title: e.title, message: `${e.sourceId.startsWith('tm-') ? 'Its Tachimanga source isn’t here' : 'Its source was removed'}. The series stays here with your progress.`, actions: [{ title: 'Find in Other Sources' }, { title: 'Remove from Library', destructive: true }] });
-    if (i === 0) pushV2({ name: 'mangaSearch', query: e.title });
-    else if (i === 1) await removeEntry(e);
+    const i = await actionSheet({ title: e.title, message: `${e.sourceId.startsWith('tm-') ? 'Its Tachimanga source isn’t here' : 'Its source was removed'}. The series stays here with your progress.`, actions: [{ title: 'Migrate to Another Source' }, { title: 'Remove from Library', destructive: true }] });
+    if (i === 0) pushV2({ name: 'mangaMigrate', sourceId: e.sourceId, key: e.key, title: e.title });
+    else if (i === 1) await removeEntries([e]);
   }
 
-  async function removeEntry(e: MangaLibraryEntry): Promise<void> {
+  /** Remove at once (optimistic), with Undo putting each back in its categories. */
+  async function removeEntries(list: readonly MangaLibraryEntry[]): Promise<void> {
+    if (!list.length) return;
+    const before = mangaLibrary.peek();
+    const out = new Set(list.map((e) => `${e.sourceId}:${e.key}`));
+    if (before) mangaLibrary.value = { ...before, entries: before.entries.filter((e) => !out.has(`${e.sourceId}:${e.key}`)) };
     try {
-      mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.remove', { sourceId: e.sourceId, key: e.key });
-      showToast('Removed from library', {
-        undo: () => {
-          void mangaCall<MangaLibrary>('manga.library.add', { sourceId: e.sourceId, key: e.key, title: e.title, cover: e.cover, categoryIds: e.categoryIds }).then((l) => {
-            mangaLibrary.value = l;
+      for (const e of list) mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.remove', { sourceId: e.sourceId, key: e.key });
+      showToast(list.length === 1 ? 'Removed from library' : `Removed ${list.length} series`, {
+        undo: () =>
+          void (async () => {
+            for (const e of list) mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.add', { sourceId: e.sourceId, key: e.key, title: e.title, cover: e.cover, categoryIds: e.categoryIds });
             mangaChanged();
-          });
-        },
+          })().catch(() => errorToast('Couldn’t put them back')),
       });
       mangaChanged();
     } catch {
       errorToast('Couldn’t change the library');
+      void loadMangaLibrary().catch(() => undefined);
     }
   }
   /** Continue: the chapter last read (asked when tapped: the library rows don't carry it). */
@@ -184,40 +234,75 @@ export function MangaLibraryScreen(): VNode {
     else open(it);
   };
 
-  async function longPress(it: Item): Promise<void> {
-    const e = it.entry;
-    const actions = [...(it.gone ? [{ title: 'Find in Other Sources' }] : []), ...(cats.length ? [{ title: 'Move to Category' }] : []), { title: 'Remove from Library', destructive: true }];
-    const i = await actionSheet({ title: e.title, actions });
-    if (i < 0) return;
-    const picked = actions[i]?.title;
-    if (picked === 'Find in Other Sources') {
-      pushV2({ name: 'mangaSearch', query: e.title });
-      return;
-    }
-    if (picked === 'Remove from Library') {
-      await removeEntry(e);
-      return;
-    }
+  /** Long-press: select mode with this series picked (in select mode: toggles it). */
+  const longPress = (it: Item): void => (selecting ? toggleSel(it.key) : setSelected(new Set([it.key])));
+
+  const picked = (): MangaLibraryEntry[] => items.filter((it) => selected?.has(it.key)).map((it) => it.entry);
+  /** A bulk action: select mode ends, the action runs, a toast says what it did. */
+  async function bulk(run: (list: MangaLibraryEntry[]) => Promise<string | null>): Promise<void> {
+    const list = picked();
+    if (!list.length || busy) return;
+    setBusy(true);
+    setSelected(null);
     try {
-      if (picked === 'Move to Category') {
-        const j = await actionSheet({ title: 'Move to', actions: [{ title: 'Default' }, ...cats.map((c) => ({ title: c.name }))] });
-        if (j < 0) return;
-        const cat = cats[j - 1];
-        mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.setCategory', { sourceId: e.sourceId, key: e.key, categoryIds: cat ? [cat.id] : [] });
-      }
-      mangaChanged();
+      const msg = await run(list);
+      if (msg) showToast(msg);
     } catch {
       errorToast('Couldn’t change the library');
+    } finally {
+      setBusy(false);
+      mangaChanged();
     }
   }
+  const markRead = (read: boolean): Promise<void> => bulk(async (list) => bulkToast(read ? 'Marked read' : 'Marked unread', await markSeriesRead(list, gone, read)));
+  const download = (): Promise<void> => bulk(async (list) => bulkToast('Queued', await downloadUnread(list, gone)));
+  const moveTo = (): Promise<void> =>
+    bulk(async (list) => {
+      const j = await actionSheet({ title: list.length === 1 ? `Move ${list[0]?.title ?? ''} to` : `Move ${list.length} series to`, actions: [{ title: 'Default' }, ...cats.map((c) => ({ title: c.name }))] });
+      if (j < 0) return null;
+      const cat = cats[j - 1];
+      for (const e of list) mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.setCategory', { sourceId: e.sourceId, key: e.key, categoryIds: cat ? [cat.id] : [] });
+      return `Moved to ${cat?.name ?? 'Default'}`;
+    });
+  const migrate = (): void => {
+    const list = picked();
+    const one = list[0];
+    if (!one) return;
+    setSelected(null);
+    if (list.length === 1) pushV2({ name: 'mangaMigrate', sourceId: one.sourceId, key: one.key, title: one.title });
+    else pushV2({ name: 'mangaMigrateAll', sourceId: '', keys: list.map((e) => `${e.sourceId}:${e.key}`) });
+  };
 
   const filtered = view.filters.length > 0 || view.sort !== 'lastRead';
-  const right = (
+  const shown = items.map((it) => it.key);
+  const allPicked = selected !== null && shown.length > 0 && shown.every((k) => selected.has(k));
+  const right = selecting ? (
+    <BarButton text="Done" bold onClick={() => setSelected(null)} testId="manga-select-done" />
+  ) : (
     <>
+      {(lib?.entries.length ?? 0) > 0 && <BarButton icon="checkmark.circle" label="Select" onClick={() => setSelected(new Set())} testId="manga-library-select" />}
       <BarButton icon="magnifyingglass" label="Search library" onClick={() => setSearchOpen(true)} testId="manga-library-search-btn" />
       <BarButton icon="line.3.horizontal.decrease" label="Sort and filter" active={view.filters.length > 0} onClick={() => setOptionsOpen(true)} testId="manga-library-options" />
     </>
   );
+  const left = selected ? (
+    <>
+      <BarButton text={allPicked ? 'None' : 'All'} label={allPicked ? 'Select none' : 'Select all'} onClick={() => setSelected(selectAllOrNone(shown, selected))} testId="manga-select-all" />
+      <BarButton text="Invert" label="Invert selection" onClick={() => setSelected(invertSelection(shown, selected))} testId="manga-select-invert" />
+    </>
+  ) : undefined;
+  const n = selected?.size ?? 0;
+  const off = n === 0 || busy;
+  const toolbar = selecting ? (
+    <div class="toolbar" role="toolbar" data-testid="manga-select-toolbar">
+      <ToolbarButton icon="checkmark.circle" label="Read" disabled={off} onClick={() => void markRead(true)} testId="manga-sel-read" />
+      <ToolbarButton icon="circle" label="Unread" disabled={off} onClick={() => void markRead(false)} testId="manga-sel-unread" />
+      <ToolbarButton icon="folder" label="Category" disabled={off} onClick={() => void moveTo()} testId="manga-sel-category" />
+      <ToolbarButton icon="arrow.down.circle" label="Download" disabled={off} onClick={() => void download()} testId="manga-sel-download" />
+      <ToolbarButton icon="arrow.triangle.2.circlepath" label="Migrate" disabled={off} onClick={migrate} testId="manga-sel-migrate" />
+      <ToolbarButton icon="trash" label="Remove" destructive disabled={off} onClick={() => void bulk(async (list) => (await removeEntries(list), null))} testId="manga-sel-remove" />
+    </div>
+  ) : undefined;
 
   const accessory =
     searchOpen || cats.length > 0 ? (
@@ -265,14 +350,26 @@ export function MangaLibraryScreen(): VNode {
         onOpen={open}
         onContinue={(it) => void cont(it)}
         canContinue={(it) => it.entry.lastChapterKey !== undefined || it.entry.lastReadAt !== undefined}
-        onLongPress={(it) => void longPress(it)}
+        onLongPress={longPress}
+        selecting={selecting}
+        {...(selected ? { selected } : {})}
         badges={(it) => ({ unread: it.entry.unread, ...(dlBadges && it.entry.downloaded ? { downloaded: it.entry.downloaded } : {}) })}
         testId="manga-library-grid"
       />
     );
 
   return (
-    <Screen title="Library" large right={right} {...(accessory ? { accessory } : {})} scrollRef={scroller} onRefresh={load} testId="screen-manga-library">
+    <Screen
+      title={selecting ? (n > 0 ? `${n} Selected` : 'Select Series') : 'Library'}
+      large={!selecting}
+      right={right}
+      {...(left ? { left } : {})}
+      {...(accessory ? { accessory } : {})}
+      {...(toolbar ? { overlay: toolbar } : {})}
+      scrollRef={scroller}
+      onRefresh={load}
+      testId="screen-manga-library"
+    >
       <DemoNote />
       {body}
       <Sheet open={optionsOpen} onClose={() => setOptionsOpen(false)} title="Library" detents={['fit']} testId="manga-library-sheet">
@@ -281,6 +378,7 @@ export function MangaLibraryScreen(): VNode {
             <CheckRow variant="checkbox" title="Unread" checked={view.filters.includes('unread')} onClick={() => setView({ filters: toggle(view.filters, 'unread') })} testId="manga-filter-unread" />
             <CheckRow variant="checkbox" title="Completed" checked={view.filters.includes('completed')} onClick={() => setView({ filters: toggle(view.filters, 'completed') })} testId="manga-filter-completed" />
             <CheckRow variant="checkbox" title="Downloaded" checked={view.filters.includes('downloaded')} onClick={() => setView({ filters: toggle(view.filters, 'downloaded') })} testId="manga-filter-downloaded" />
+            <CheckRow variant="checkbox" title="New Chapters" checked={newOnly} onClick={() => setView({ filters: toggle(view.filters, 'new') })} testId="manga-filter-new" />
           </Section>
           <Section header="Sort">
             {(Object.keys(SORT_LABEL) as Sort[]).map((s) => (
@@ -301,6 +399,15 @@ export function MangaLibraryScreen(): VNode {
         </div>
       </Sheet>
     </Screen>
+  );
+}
+
+function ToolbarButton(props: { icon: string; label: string; onClick: () => void; disabled?: boolean; destructive?: boolean; testId: string }): VNode {
+  return (
+    <button type="button" class={`toolbar-btn tap tap-dim${props.destructive ? ' is-destructive' : ''}`} onClick={props.onClick} disabled={props.disabled} data-testid={props.testId}>
+      <Icon name={props.icon} size={22} />
+      <span>{props.label}</span>
+    </button>
   );
 }
 

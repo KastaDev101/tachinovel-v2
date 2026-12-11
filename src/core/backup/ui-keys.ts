@@ -4,7 +4,7 @@
  * Never queues, logs, positions, demo switches or search history.
  */
 export const BACKUP_UI_KEYS = {
-  manga: ['tachinovel.v2.manga.prefs', 'tachinovel.v2.manga.libraryView'],
+  manga: ['tachinovel.v2.manga.prefs', 'tachinovel.v2.manga.libraryView', 'tachinovel.v2.manga.reader', 'tachinovel.v2.manga.browseGroup'],
   anime: ['tachinovel.v2.anime.libraryList'],
   ero: ['tachinovel.v2.galleryFilters', 'tachinovel.v2.feedMuted', 'tachinovel.v2.downloadWifiOnly'],
 } as const;

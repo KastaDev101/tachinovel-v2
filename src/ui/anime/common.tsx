@@ -140,13 +140,19 @@ export interface TileItem {
 }
 
 /** A cover tile: poster (badge top-left, "in library" mark, progress bar), title, one line below. */
-export function AnimeTile(props: { item: TileItem; onOpen: () => void; libraryKey?: string; testId?: string }): VNode {
+export function AnimeTile(props: { item: TileItem; onOpen: () => void; libraryKey?: string; testId?: string; /** Select mode: the check circle (on / off). */ selected?: boolean }): VNode {
   const { item } = props;
   const name = nameOf(item.entry.title, item.entry.key);
   const inLib = props.libraryKey ? animeLibraryKeys.value.has(props.libraryKey) : false;
+  const selecting = props.selected !== undefined;
   return (
-    <button type="button" class="an-tile tap tap-dim" onClick={props.onOpen} data-testid={props.testId ?? 'anime-tile'} data-id={item.id} aria-label={name}>
+    <button type="button" class={`an-tile tap tap-dim${props.selected ? ' is-selected' : ''}`} onClick={props.onOpen} data-testid={props.testId ?? 'anime-tile'} data-id={item.id} aria-label={name} aria-pressed={selecting ? props.selected : undefined}>
       <Poster src={animeImage(item.sourceId, item.entry.cover)} alt="">
+        {selecting && (
+          <span class={`select-mark${props.selected ? ' is-on' : ''}`} aria-hidden="true">
+            <Icon name={props.selected ? 'checkmark.circle.fill' : 'circle'} size={24} />
+          </span>
+        )}
         {item.badge && <span class="an-badge tabular">{item.badge}</span>}
         {inLib && (
           <span class="an-inlib" aria-label="In library">
@@ -168,7 +174,7 @@ export function entryLine(e: Pick<AnimeEntry, 'format' | 'year' | 'episodes' | '
 }
 
 /** The 3-column cover grid; long-press opens `onLongPress` for that tile. */
-export function AnimeGrid(props: { items: readonly TileItem[]; onOpen: (item: TileItem) => void; onLongPress?: (item: TileItem) => void; libraryKey?: (item: TileItem) => string; testId?: string; footer?: ComponentChildren }): VNode {
+export function AnimeGrid(props: { items: readonly TileItem[]; onOpen: (item: TileItem) => void; onLongPress?: (item: TileItem) => void; libraryKey?: (item: TileItem) => string; testId?: string; footer?: ComponentChildren; /** Select mode: the picked tile ids (each tile shows a check circle). */ selected?: ReadonlySet<string> }): VNode {
   const root = useRef<HTMLDivElement>(null);
   const itemsRef = useRef(props.items);
   itemsRef.current = props.items;
@@ -185,7 +191,7 @@ export function AnimeGrid(props: { items: readonly TileItem[]; onOpen: (item: Ti
   return (
     <div class="an-grid" ref={root} data-testid={props.testId}>
       {props.items.map((it) => (
-        <AnimeTile key={it.id} item={it} onOpen={() => props.onOpen(it)} {...(props.libraryKey ? { libraryKey: props.libraryKey(it) } : {})} />
+        <AnimeTile key={it.id} item={it} onOpen={() => props.onOpen(it)} {...(props.libraryKey ? { libraryKey: props.libraryKey(it) } : {})} {...(props.selected ? { selected: props.selected.has(it.id) } : {})} />
       ))}
       {props.footer}
     </div>

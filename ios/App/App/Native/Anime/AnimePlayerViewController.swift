@@ -2,9 +2,10 @@
 //  AnimePlayerViewController.swift — the native anime player ("mini Crunchyroll" on AVPlayer). The page decides
 //  WHAT plays (src/ui/anime/player.ts: variant, stream + headers, converted subtitle cues, skip times, the next
 //  episode); this controller plays it: AVPlayerLayer with the stream's Referer/Origin headers, subtitles drawn
-//  natively, Skip Intro / Credits (auto when the setting says so), the Up Next countdown, double-tap ±10 s,
-//  the scrubber with sprite previews, Sub | Dub, quality / speed / version menus, picture in picture, AirPlay,
-//  Now Playing + lock screen controls. Every choice that changes WHAT plays (another variant, the next episode,
+//  natively, Skip Intro / Credits (auto when the setting says so), the Up Next countdown, double-tap ± the
+//  Settings › Anime step, the scrubber with sprite previews, Sub | Dub, quality / speed / version menus, picture in
+//  picture (automatic when the app is left, if the setting allows), AirPlay, Now Playing + lock screen controls.
+//  Brightness / volume swipes, drag to seek and the lock: AnimePlayerGestures.swift. Every choice that changes WHAT plays (another variant, the next episode,
 //  a subtitle track) goes back to the page as an event; the page answers with load() / setSubtitles().
 //  Menus, remote commands and Now Playing: AnimePlayerViewController+Menus.swift.
 //
@@ -33,6 +34,8 @@ final class AnimePlayerViewController: UIViewController {
     let pictureOverlay = UIView()
     /// Smooth Motion over the playing episode (SuperRes.attach; a new one per item, nil when it doesn't run).
     var smoother: (any SuperResHandle)?
+    /// Brightness / volume swipes, drag to seek, the lock (AnimePlayerGestures.swift).
+    var touch: AnimePlayerTouch?
 
     var cues: [AnimeCueLine] = []
     var selectedTrack: String?
@@ -111,6 +114,7 @@ final class AnimePlayerViewController: UIViewController {
         ])
         wireGestures()
         wireControls()
+        touch = AnimePlayerTouch(host: self, surface: surface)
         startAudioSession()
         // Leaving the app (or a call) keeps where it stopped.
         let resign = UIApplication.willResignActiveNotification
@@ -173,6 +177,8 @@ final class AnimePlayerViewController: UIViewController {
         controls.seriesLabel.text = newConfig.seriesTitle
         controls.titleLabel.text = newConfig.title
         controls.nextButton.isHidden = newConfig.next == nil
+        controls.setStep(Int(newConfig.seekStep))
+        pip?.canStartPictureInPictureAutomaticallyFromInline = newConfig.autoPip
         refreshAudioSwitch()
         refreshMenus()
         updateNowPlaying(position: newConfig.startAt)
@@ -372,15 +378,31 @@ final class AnimePlayerViewController: UIViewController {
     @objc private func doubleTap(_ g: UITapGestureRecognizer) {
         let x = g.location(in: view).x
         let third = view.bounds.width / 3
-        if x < third { seek(to: currentTime - 10) } else if x > third * 2 { seek(to: currentTime + 10) } else { togglePlay() }
+        let step = config.seekStep
+        if x < third {
+            seek(to: currentTime - step)
+            touch?.flashJump(-step)
+        } else if x > third * 2 {
+            seek(to: currentTime + step)
+            touch?.flashJump(step)
+        } else {
+            togglePlay()
+        }
     }
 
     private func wireControls() {
         let c = controls
         c.closeButton.addAction(UIAction { [weak self] _ in self?.close() }, for: .touchUpInside)
         c.playPause.addAction(UIAction { [weak self] _ in self?.togglePlay() }, for: .touchUpInside)
-        c.back10.addAction(UIAction { [weak self] _ in self?.seek(to: (self?.currentTime ?? 0) - 10) }, for: .touchUpInside)
-        c.fwd10.addAction(UIAction { [weak self] _ in self?.seek(to: (self?.currentTime ?? 0) + 10) }, for: .touchUpInside)
+        c.back10.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.seek(to: self.currentTime - self.config.seekStep)
+        }, for: .touchUpInside)
+        c.fwd10.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.seek(to: self.currentTime + self.config.seekStep)
+        }, for: .touchUpInside)
+        c.lockButton.addAction(UIAction { [weak self] _ in self?.touch?.lock() }, for: .touchUpInside)
         c.nextButton.addAction(UIAction { [weak self] _ in self?.goNext(auto: false) }, for: .touchUpInside)
         c.pipButton.addAction(UIAction { [weak self] _ in self?.togglePictureInPicture() }, for: .touchUpInside)
         c.audioSwitch.addAction(UIAction { [weak self] _ in self?.audioSwitched() }, for: .valueChanged)
@@ -435,6 +457,8 @@ extension AnimePlayerViewController {
     }
 
     func showControls(autoHide: Bool = true) {
+        // Locked: the controls stay away until the press and hold.
+        guard touch?.isLocked != true else { return }
         controlsShown = true
         UIView.animate(withDuration: 0.2) { self.controls.alpha = 1 }
         setNeedsStatusBarAppearanceUpdate()
@@ -449,7 +473,7 @@ extension AnimePlayerViewController {
         }
     }
 
-    private func hideControls() {
+    func hideControls() {
         controlsShown = false
         hideGeneration += 1
         UIView.animate(withDuration: 0.25) { self.controls.alpha = 0 }
@@ -491,6 +515,7 @@ extension AnimePlayerViewController {
         resignObserver = nil
         statusObservation = nil
         pip?.stopPictureInPicture()
+        touch?.stop()
         smoother?.stop()
         smoother = nil
         restoreRemoteCommands()

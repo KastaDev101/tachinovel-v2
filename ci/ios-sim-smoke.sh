@@ -83,7 +83,7 @@ status=0
 shot 1-first-launch $((WAIT + 18)) || status=1        # v1 onboarding over the library
 shot 2-library "$WAIT" -tachiSmokeTab library || status=1
 shot 3-browse "$WAIT" -tachiSmokeTab browse || status=1
-shot 4-updates "$WAIT" -tachiSmokeTab updates || status=1
+shot 4-downloads "$WAIT" -tachiSmokeTab downloads || status=1
 shot 5-history "$WAIT" -tachiSmokeTab history || status=1
 shot 6-more "$WAIT" -tachiSmokeTab more || status=1
 # Web content recovery: Debug builds kill the web view's content process 6 s in, like iOS under memory

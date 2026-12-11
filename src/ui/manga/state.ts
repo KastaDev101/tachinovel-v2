@@ -21,7 +21,7 @@ export const mangaDemo = signal(demoSaved());
 export const demoChosen = signal(demoSaved());
 export const mangaLibrary = signal<MangaLibrary | null>(null);
 export const mangaSources = signal<MangaSource[] | null>(null);
-/** New chapters for the Updates tab's badge. */
+/** New chapters found since the Library was last on screen (the Library tab's dot). */
 export const mangaUnreadUpdates = signal(0);
 /** Bumped when reading progress or the library changed (Updates / History / series pages reload when shown). */
 export const mangaVersion = signal(0);

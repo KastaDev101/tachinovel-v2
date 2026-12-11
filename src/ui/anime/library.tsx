@@ -1,12 +1,15 @@
 /**
  * Anime › Library: the lists (Watching · Plan to Watch · Completed · Paused · Dropped) as tabs, a cover grid with
- * the next episode on each cover and how far into it, long-press to move or remove. On top: New Episodes of the
- * shows in the library (there is no Updates tab; "See All" opens the full list by day) and Continue Watching.
+ * the next episode on each cover and how far into it. Select (or a long-press) enters select mode: check circles,
+ * All / Invert, and a toolbar: Watched, Unwatched, List, Download (unwatched episodes), Migrate, Remove (with Undo).
+ * On top: New Episodes of the shows in the library (there is no Updates tab; "See All" opens the full list by day)
+ * and Continue Watching.
  * A show whose source is no longer installed (removed by hand, or parked out of the app file) stays with its progress,
- * labelled "Source removed": tapping it offers Find in Other Sources (a search by its name) or Remove from Library.
+ * labelled "Source removed": tapping it offers Migrate (to the same show on another source) or Remove from Library.
  */
 import type { VNode } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { BarButton } from '@v1/ui/components/controls.tsx';
 import { EmptyState, ErrorState, SkeletonGrid } from '@v1/ui/components/feedback.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
@@ -14,14 +17,19 @@ import { toUiError } from '@v1/ui/bridge/client.ts';
 import { UnderlineTab } from '@v1/ui/screens/library.tsx';
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
+import { tabBarHidden } from '@v1/ui/state/ui.ts';
 import { ANIME_LISTS, type AnimeLibraryEntry, type AnimeList, type AnimeUpdateEntry } from '../../core/anime/contract.ts';
 import { DiscoverRow } from '../discover/home.tsx';
 import { pushV2 } from '../shell/routes.tsx';
 import { selectAnimeTab } from '../shell/sections.ts';
 import { goneItems, SOURCE_REMOVED } from '../shell/source-removed.ts';
 import { AnimeGrid, animeImage, DemoNote, nameOf, Poster, ProgressBar, relSeconds, useAnimeReselect, useAsync, type TileItem } from './common.tsx';
-import { animeCall, animeChanged, animeLibrary, animeNewEpisodes, animeSources, animeVersion, loadAnimeLibrary, loadAnimeSources } from './data.ts';
+import { animeCall, animeChanged, animeLibrary, animeNewEpisodes, animeSources, animeVersion, countNewAnime, loadAnimeLibrary, loadAnimeSources } from './data.ts';
 import { playEpisode } from './player.ts';
+import { afterAnimeUpdateCheck } from './downloads.ts';
+import { newFilterRequest } from '../shell/new-chapters.ts';
+import { downloadUnwatched, markShowsWatched, selectionToast } from './library-select.ts';
+import { invertKeys } from '../shell/select-range.ts';
 
 export const LIST_LABEL: Record<AnimeList, string> = { watching: 'Watching', planning: 'Plan to Watch', completed: 'Completed', paused: 'Paused', dropped: 'Dropped' };
 const LIST_KEY = 'tachinovel.v2.anime.libraryList';
@@ -58,8 +66,26 @@ export function AnimeLibraryScreen(): VNode {
   const lib = animeLibrary.value;
   const [error, setError] = useState<ReturnType<typeof toUiError> | null>(null);
   const [list, setListState] = useState<AnimeList>(savedList);
+  /** Select mode: the picked tile ids (null = not selecting). */
+  const [selected, setSelected] = useState<Set<string> | null>(null);
+  const selecting = selected !== null;
+  const [busy, setBusy] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    tabBarHidden.value = selecting;
+  }, [selecting]);
+  useEffect(
+    () => () => {
+      tabBarHidden.value = false;
+    },
+    [],
+  );
   useAnimeReselect('library', scroller);
+  // A tapped update notification: back to the top, where the New Episodes row is.
+  const request = newFilterRequest.value;
+  useEffect(() => {
+    if (request?.section === 'anime') scroller.current?.scrollTo({ top: 0 });
+  }, [request]);
 
   useEffect(() => {
     if (!animeLibrary.peek())
@@ -73,7 +99,8 @@ export function AnimeLibraryScreen(): VNode {
   const updates = useAsync(() => animeCall<AnimeUpdateEntry[]>('anime.updates.list'), [version]);
   const fresh = useMemo(() => (updates.data ?? []).filter((u) => !u.watched && u.at * 1000 > Date.now() - 7 * 86400_000), [updates.data]);
   useEffect(() => {
-    if (updates.data) animeNewEpisodes.value = fresh.length;
+    // The badge: found since New Episodes was last opened, not watched (the row shows the whole last week).
+    if (updates.data) animeNewEpisodes.value = countNewAnime(updates.data);
   }, [fresh, updates.data]);
 
   const setList = (l: AnimeList): void => {
@@ -107,56 +134,76 @@ export function AnimeLibraryScreen(): VNode {
     [lib, gone],
   );
 
-  /** A show from a source that's gone: find it elsewhere (a search by its name), or remove it. Progress is kept. */
+  /** A show from a source that's gone: migrate it (watched marks, bookmarks, list and history follow), or remove it. */
   async function sourceRemoved(item: TileItem): Promise<void> {
     const e = (item as ReturnType<typeof tileOf>).lib;
-    const i = await actionSheet({ title: item.entry.title.english ?? e.name, message: 'Its source was removed. The show stays here with your progress.', actions: [{ title: 'Find in Other Sources' }, { title: 'Remove from Library', destructive: true }] });
-    if (i === 0) pushV2({ name: 'anime', to: { screen: 'search', query: e.name || nameOf(e.title) } });
-    else if (i === 1) await removeShow(e);
+    const i = await actionSheet({ title: item.entry.title.english ?? e.name, message: 'Its source was removed. The show stays here with your progress.', actions: [{ title: 'Migrate to Another Source' }, { title: 'Remove from Library', destructive: true }] });
+    if (i === 0) pushV2({ name: 'anime', to: { screen: 'migrate', sourceId: e.sourceId, key: e.key, title: e.name || nameOf(e.title) } });
+    else if (i === 1) await removeShows([e]);
   }
 
-  async function removeShow(e: AnimeLibraryEntry): Promise<void> {
+  /** Remove at once (optimistic), with Undo putting each back on its list. */
+  async function removeShows(list: readonly AnimeLibraryEntry[]): Promise<void> {
+    if (!list.length) return;
+    const out = new Set(list.map(ref));
+    const before = animeLibrary.peek();
+    if (before) animeLibrary.value = before.filter((e) => !out.has(ref(e)));
     try {
-      await animeCall('anime.library.remove', { sourceId: e.sourceId, key: e.key });
-      showToast('Removed from library', {
-        undo: () => void animeCall('anime.library.add', { sourceId: e.sourceId, entry: { key: e.key, title: e.title, ids: e.ids, ...(e.cover ? { cover: e.cover } : {}) }, list: e.list }).then(animeChanged),
+      for (const e of list) await animeCall('anime.library.remove', { sourceId: e.sourceId, key: e.key });
+      showToast(list.length === 1 ? 'Removed from library' : `Removed ${list.length} shows`, {
+        undo: () =>
+          void (async () => {
+            for (const e of list) await animeCall('anime.library.add', { sourceId: e.sourceId, entry: { key: e.key, title: e.title, ids: e.ids, ...(e.cover ? { cover: e.cover } : {}) }, list: e.list });
+            animeChanged();
+          })().catch(() => errorToast('Couldn’t put them back')),
       });
       animeChanged();
     } catch {
       errorToast('Couldn’t change the library');
+      void loadAnimeLibrary().catch(() => undefined);
     }
   }
 
-  async function menu(item: TileItem): Promise<void> {
-    const e = (item as ReturnType<typeof tileOf>).lib;
-    const others = ANIME_LISTS.filter((l) => l !== e.list);
-    const isGone = (item as ReturnType<typeof tileOf>).gone;
-    const i = await actionSheet({
-      title: item.entry.title.english ?? e.name,
-      actions: [...(isGone ? [{ title: 'Find in Other Sources' }] : []), ...others.map((l) => ({ title: `Move to ${LIST_LABEL[l]}` })), { title: 'Remove from Library', destructive: true }],
+  const toggleSel = (id: string): void =>
+    setSelected((cur) => {
+      const n = new Set(cur ?? []);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
     });
-    if (i < 0) return;
-    if (isGone && i === 0) {
-      pushV2({ name: 'anime', to: { screen: 'search', query: e.name || nameOf(e.title) } });
-      return;
-    }
+  const picked = (): AnimeLibraryEntry[] => shown.filter((it) => selected?.has(it.id)).map((it) => it.lib);
+  /** A bulk action: select mode ends, the action runs, a toast says what it did. */
+  async function bulk(run: (list: AnimeLibraryEntry[]) => Promise<string | null>): Promise<void> {
+    const sel = picked();
+    if (!sel.length || busy) return;
+    setBusy(true);
+    setSelected(null);
     try {
-      const to = others[isGone ? i - 1 : i];
-      if (to) {
-        await animeCall('anime.library.setList', { sourceId: e.sourceId, key: e.key, list: to });
-        showToast(`Moved to ${LIST_LABEL[to]}`);
-      } else {
-        await animeCall('anime.library.remove', { sourceId: e.sourceId, key: e.key });
-        showToast('Removed from library', {
-          undo: () =>
-            void animeCall('anime.library.add', { sourceId: e.sourceId, entry: { key: e.key, title: e.title, ids: e.ids, ...(e.cover ? { cover: e.cover } : {}) }, list: e.list }).then(animeChanged),
-        });
-      }
-      animeChanged();
+      const msg = await run(sel);
+      if (msg) showToast(msg);
     } catch {
       errorToast('Couldn’t change the library');
+    } finally {
+      setBusy(false);
+      animeChanged();
     }
   }
+  const moveTo = (): Promise<void> =>
+    bulk(async (sel) => {
+      const others = ANIME_LISTS.filter((l) => l !== list);
+      const j = await actionSheet({ title: sel.length === 1 ? `Move ${sel[0]?.name ?? ''} to` : `Move ${sel.length} shows to`, actions: others.map((l) => ({ title: LIST_LABEL[l] })) });
+      const to = others[j];
+      if (!to) return null;
+      for (const e of sel) await animeCall('anime.library.setList', { sourceId: e.sourceId, key: e.key, list: to });
+      return `Moved to ${LIST_LABEL[to]}`;
+    });
+  const migrate = (): void => {
+    const sel = picked();
+    const one = sel[0];
+    if (!one) return;
+    setSelected(null);
+    pushV2({ name: 'anime', to: { screen: 'migrate', sourceId: one.sourceId, key: one.key, title: one.name, ...(sel.length > 1 ? { keys: sel.map(ref) } : {}) } });
+  };
 
   let body: VNode;
   if (!lib && error) body = <ErrorState error={error} onRetry={() => void loadAnimeLibrary().then(() => setError(null), (e: unknown) => setError(toUiError(e)))} />;
@@ -210,25 +257,65 @@ export function AnimeLibraryScreen(): VNode {
           </section>
         )}
         {shown.length === 0 ? (
-          <EmptyState icon="tv" title={`Nothing in ${LIST_LABEL[list]}`} message="Long-press a show to move it between lists." testId="anime-list-empty" />
+          <EmptyState icon="tv" title={`Nothing in ${LIST_LABEL[list]}`} message="Select shows (or long-press one), then List moves them here." testId="anime-list-empty" />
         ) : (
-          <AnimeGrid items={shown} testId="anime-library-grid" onOpen={(it) => ((it as ReturnType<typeof tileOf>).gone ? void sourceRemoved(it) : pushV2({ name: 'anime', to: { screen: 'series', sourceId: (it as ReturnType<typeof tileOf>).lib.sourceId, key: it.entry.key } }))} onLongPress={(it) => void menu(it)} />
+          <AnimeGrid
+            items={shown}
+            testId="anime-library-grid"
+            {...(selected ? { selected } : {})}
+            onOpen={(it) => (selecting ? toggleSel(it.id) : (it as ReturnType<typeof tileOf>).gone ? void sourceRemoved(it) : pushV2({ name: 'anime', to: { screen: 'series', sourceId: (it as ReturnType<typeof tileOf>).lib.sourceId, key: it.entry.key } }))}
+            onLongPress={(it) => (selecting ? toggleSel(it.id) : setSelected(new Set([it.id])))}
+          />
         )}
       </>
     );
 
+  const ids = shown.map((it) => it.id);
+  const allPicked = selected !== null && ids.length > 0 && ids.every((k) => selected.has(k));
+  const n = selected?.size ?? 0;
+  const off = n === 0 || busy;
   return (
     <Screen
-      title="Library"
-      large
+      title={selecting ? (n > 0 ? `${n} Selected` : 'Select Shows') : 'Library'}
+      large={!selecting}
+      right={
+        selecting ? (
+          <BarButton text="Done" bold onClick={() => setSelected(null)} testId="anime-select-done" />
+        ) : shown.length > 0 ? (
+          <BarButton icon="checkmark.circle" label="Select" onClick={() => setSelected(new Set())} testId="anime-library-select" />
+        ) : undefined
+      }
+      {...(selected
+        ? {
+            left: (
+              <>
+                <BarButton text={allPicked ? 'None' : 'All'} label={allPicked ? 'Select none' : 'Select all'} onClick={() => setSelected(allPicked ? new Set() : new Set(ids))} testId="anime-select-all" />
+                <BarButton text="Invert" label="Invert selection" onClick={() => setSelected(new Set(invertKeys(ids, selected)))} testId="anime-select-invert" />
+              </>
+            ),
+            overlay: (
+              <div class="toolbar" role="toolbar" data-testid="anime-select-toolbar">
+                <SelButton icon="checkmark.circle" label="Watched" disabled={off} onClick={() => void bulk(async (sel) => selectionToast('Marked watched', await markShowsWatched(sel, gone, true)))} testId="anime-sel-watched" />
+                <SelButton icon="circle" label="Unwatched" disabled={off} onClick={() => void bulk(async (sel) => selectionToast('Marked unwatched', await markShowsWatched(sel, gone, false)))} testId="anime-sel-unwatched" />
+                <SelButton icon="list.bullet" label="List" disabled={off} onClick={() => void moveTo()} testId="anime-sel-list" />
+                <SelButton icon="arrow.down.circle" label="Download" disabled={off} onClick={() => void bulk(async (sel) => selectionToast('Queued', await downloadUnwatched(sel, gone)))} testId="anime-sel-download" />
+                <SelButton icon="arrow.triangle.2.circlepath" label="Migrate" disabled={off} onClick={migrate} testId="anime-sel-migrate" />
+                <SelButton icon="trash" label="Remove" destructive disabled={off} onClick={() => void bulk(async (sel) => (await removeShows(sel), null))} testId="anime-sel-remove" />
+              </div>
+            ),
+          }
+        : {})}
       scrollRef={scroller}
       testId="screen-anime-library"
       onRefresh={async () => {
+        // Pull to refresh is the update check (the background run's code path), then the library and its row reload.
+        await animeCall('anime.updates.list', { refresh: true }).catch(() => undefined);
         await loadAnimeLibrary().catch((e: unknown) => setError(toUiError(e)));
         animeChanged();
+        void afterAnimeUpdateCheck();
       }}
       accessory={
-        lib && lib.length > 0 ? (
+        lib && lib.length > 0 && !selecting ? (
           <div class="tabs-underline hscroll" role="tablist" data-testid="anime-list-tabs">
             <div class="tabs-underline-inner">
               {ANIME_LISTS.map((l) => (
@@ -243,5 +330,14 @@ export function AnimeLibraryScreen(): VNode {
       {body}
       <div class="list-bottom-pad" />
     </Screen>
+  );
+}
+
+function SelButton(props: { icon: string; label: string; onClick: () => void; disabled?: boolean; destructive?: boolean; testId: string }): VNode {
+  return (
+    <button type="button" class={`toolbar-btn tap tap-dim${props.destructive ? ' is-destructive' : ''}`} onClick={props.onClick} disabled={props.disabled} data-testid={props.testId}>
+      <Icon name={props.icon} size={22} />
+      <span>{props.label}</span>
+    </button>
   );
 }

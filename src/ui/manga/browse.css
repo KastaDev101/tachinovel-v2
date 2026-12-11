@@ -1,0 +1,195 @@
+/* Manhwa › Browse, layout C (browse.tsx; design docs/design/browse-groups, mockups 09–13). */
+
+/* ---- header: the search folds with the scroll (--mg-fold, `translate`), pills + context bar hide on scroll-down
+   (--mg-hide, `transform`, animated). The content's top inset (--accessory-h) never changes, so nothing shifts. ---- */
+.mg-c .navbar-bg,
+.mg-c .navbar-accessory {
+  translate: 0 calc(-1 * var(--mg-fold, 0px));
+  transition: transform 280ms var(--ease-ios), background-color 200ms ease, border-color 200ms ease, opacity 200ms ease;
+}
+
+.mg-c[data-bar='hidden'] .navbar-bg,
+.mg-c[data-bar='hidden'] .navbar-accessory {
+  transform: translate3d(0, calc(-1 * var(--mg-hide, 0px)), 0);
+}
+
+.mg-c-search {
+  opacity: max(0, calc(1 - var(--mg-fold-p, 0) * 1.6));
+}
+
+.mg-c-search[aria-hidden='true'] {
+  visibility: hidden;
+}
+
+/* pills: navigation, so bigger than genre chips; 36 pt to see, 44 pt to hit */
+.mg-pills {
+  padding-top: 10px;
+  transition: opacity 200ms ease, visibility 0s;
+}
+
+.mg-pills.is-empty {
+  padding: 0;
+}
+
+.mg-pill-row {
+  gap: 8px;
+  margin: -4px calc(-1 * var(--gutter));
+  padding: 4px var(--gutter);
+}
+
+.mg-pill {
+  position: relative;
+  height: 36px;
+  /* 16 px on a 440 pt phone; a little tighter on narrower ones so all four still fit (393 pt and up). */
+  padding: 0 clamp(12px, 3.6vw, 16px);
+  border-radius: 18px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.mg-pill::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+}
+
+.mg-pill.is-selected {
+  background: var(--tint);
+  color: var(--on-tint);
+}
+
+/* the context bar under the pills, once the grid is reached */
+.mg-ctx {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  padding: 0 calc(var(--gutter) - 6px) 0 var(--gutter);
+  background: var(--header-bg-scrolled);
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 180ms ease, visibility 0s 180ms;
+}
+
+.mg-c[data-grid] .mg-ctx {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 180ms ease, visibility 0s;
+}
+
+.mg-c[data-bar='hidden'] .mg-pills,
+.mg-c[data-bar='hidden'] .mg-ctx {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 200ms ease, visibility 0s 280ms;
+}
+
+.mg-ctx-t {
+  flex: 1;
+  min-width: 0;
+  color: var(--label);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.mg-sort {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 15px;
+  background: var(--fill-3);
+  color: var(--label);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.mg-sort::after {
+  content: '';
+  position: absolute;
+  inset: -7px -2px;
+}
+
+.mg-sort .icon {
+  margin: 0;
+  opacity: 0.7;
+}
+
+/* ---- one group's scroll: the home, then everything ---- */
+.mg-feed:not(.is-active) {
+  display: none;
+}
+
+.mg-everything {
+  margin: 18px 0 0;
+  padding-top: 6px;
+  border-top: var(--hairline) solid var(--separator);
+}
+
+.mg-everything > .dc-row-head {
+  align-items: center;
+}
+
+.mg-vgrid-wrap {
+  padding-top: 4px;
+}
+
+/* one virtual row: three fixed 2:3 covers and a fixed text box, so every row is the same height (gridRowHeight) */
+.novel-grid.mg-vrow {
+  padding: 0 10px;
+}
+
+.mg-vrow .grid-text {
+  box-sizing: border-box;
+  height: 60px;
+  overflow: hidden;
+}
+
+.mg-adult-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 2px var(--gutter) 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #d6336c 16%, transparent);
+  color: var(--label-2);
+  font-size: 13px;
+}
+
+.mg-adult-note .icon {
+  margin: 0;
+  color: #ff6b9a;
+}
+
+/* Reduce Motion (and the dev/test no-animations flag): the bar jumps instead of sliding. */
+.no-animations .mg-c .navbar-bg,
+.no-animations .mg-c .navbar-accessory,
+.no-animations .mg-pills,
+.no-animations .mg-ctx,
+.no-animations .mg-c[data-grid] .mg-ctx,
+.no-animations .mg-c[data-bar='hidden'] .mg-pills,
+.no-animations .mg-c[data-bar='hidden'] .mg-ctx {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mg-c .navbar-bg,
+  .mg-c .navbar-accessory,
+  .mg-pills,
+  .mg-ctx,
+  .mg-c[data-grid] .mg-ctx,
+  .mg-c[data-bar='hidden'] .mg-pills,
+  .mg-c[data-bar='hidden'] .mg-ctx {
+    transition: none;
+  }
+}

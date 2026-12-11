@@ -30,10 +30,19 @@ final class NativeHostAPI {
     /// Core-queue only.
     private var timers: [Int: DispatchWorkItem] = [:]
     private var nextTimer = 1
+    /// Core-queue only. Set when Live Reload replaced this core (CoreHost.restart): nothing reaches its JS any more.
+    private var retired = false
 
     init(host: CoreHost, launchReason: String) {
         self.host = host
         self.launchReason = launchReason
+    }
+
+    /// Core queue. Live Reload started another core: stop this one's timers and drop its late replies and events.
+    func retire() {
+        retired = true
+        for item in timers.values { item.cancel() }
+        timers.removeAll()
     }
 
     // MARK: - Helpers
@@ -55,7 +64,9 @@ final class NativeHostAPI {
 
     /// Invoke a JS callback `cb(error, result)` on the core queue.
     private func reply(_ cb: JSVal, error: String?, result: Any? = nil) {
+        nonisolated(unsafe) let api = self
         host.queue.async {
+            guard !api.retired else { return }
             if let error {
                 _ = cb.call(withArguments: [error, NSNull()])
             } else {
@@ -154,11 +165,13 @@ final class NativeHostAPI {
         set(obj, "log", fn(log))
 
         let emit: @convention(block) (String, String) -> Void = { [self] event, payload in
+            guard !retired else { return }
             host.emit(event, payload)
         }
         set(obj, "emit", fn(emit))
 
         let register: @convention(block) (JSVal) -> Void = { [self] handler in
+            guard !retired else { return }
             host.setHandler(handler)
         }
         set(obj, "register", fn(register))
@@ -316,7 +329,7 @@ final class NativeHostAPI {
             let id = nextTimer
             nextTimer += 1
             let item = DispatchWorkItem { [self] in
-                guard timers.removeValue(forKey: id) != nil else { return }
+                guard !retired, timers.removeValue(forKey: id) != nil else { return }
                 _ = cb.call(withArguments: [])
             }
             timers[id] = item
@@ -344,7 +357,7 @@ final class NativeHostAPI {
         if rel.hasPrefix("media-sources/") || rel.hasPrefix("manga-sources/") || rel.hasPrefix("anime-sources/") {
             return WebBundle.embeddedRoot.appendingPathComponent(rel)
         }
-        return WebBundle.current.root.appendingPathComponent("core", isDirectory: true).appendingPathComponent(rel)
+        return WebBundle.activeRoot.appendingPathComponent("core", isDirectory: true).appendingPathComponent(rel)
     }
 
     // MARK: - Crypto (web update signatures, src/core/ota/ota.ts)

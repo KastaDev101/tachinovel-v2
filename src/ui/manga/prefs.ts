@@ -6,7 +6,7 @@ import { signal } from '@preact/signals';
 import type { MangaViewer } from './types.ts';
 
 export type ReaderMode = 'webtoon' | 'ltr' | 'rtl' | 'double';
-export type TapZones = 'edges' | 'lr' | 'off';
+export type TapZones = 'edges' | 'lr' | 'kindle' | 'edge' | 'off';
 
 export interface MangaPrefs {
   /** 'auto' = the series' own way. */
@@ -21,6 +21,11 @@ export interface MangaPrefs {
   adult: boolean;
   /** Per-series mode picked in the reader ("sourceId:key" → mode). */
   perSeries: Record<string, ReaderMode>;
+  /**
+   * Settings › Manhwa › Sources ★ Preferred: source ids without "-manga" (preferred.ts). Absent until the owner
+   * changes it (the default six apply); kept in these prefs so a backup carries it.
+   */
+  preferred?: string[];
 }
 
 const KEY = 'tachinovel.v2.manga.prefs';
@@ -40,10 +45,11 @@ export function parsePrefs(raw: string | null): MangaPrefs {
     mode: v.mode === 'auto' || MODES.includes(v.mode as string) ? (v.mode as MangaPrefs['mode']) : DEFAULTS.mode,
     gap: typeof v.gap === 'boolean' ? v.gap : DEFAULTS.gap,
     preload: typeof v.preload === 'number' && v.preload >= 1 && v.preload <= 10 ? Math.round(v.preload) : DEFAULTS.preload,
-    tapZones: v.tapZones === 'lr' || v.tapZones === 'off' || v.tapZones === 'edges' ? v.tapZones : DEFAULTS.tapZones,
+    tapZones: (['edges', 'lr', 'kindle', 'edge', 'off'] as unknown[]).includes(v.tapZones) ? (v.tapZones as TapZones) : DEFAULTS.tapZones,
     keepAwake: typeof v.keepAwake === 'boolean' ? v.keepAwake : DEFAULTS.keepAwake,
     adult: typeof v.adult === 'boolean' ? v.adult : DEFAULTS.adult,
     perSeries: per,
+    ...(Array.isArray(v.preferred) ? { preferred: v.preferred.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length < 80).slice(0, 200) } : {}),
   };
 }
 

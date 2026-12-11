@@ -21,6 +21,7 @@
     "cap:copy": "npm run build && npx cap copy ios",
     "test:shell": "vitest run --config vitest.shell.config.ts",
     "crawl": "node tools/ui-crawler.ts",
+    "dev:phone": "node tools/dev-phone.ts",
     "sweep:galleries": "node tools/gallery-sweep.ts",
     "sweep:manga": "vitest run --config vitest.shell.config.ts tests/shell/manga.shell.ts tests/shell/sections.shell.ts",
     "ios:project": "node tools/ios-project.ts",

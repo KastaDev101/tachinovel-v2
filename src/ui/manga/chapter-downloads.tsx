@@ -8,6 +8,7 @@ import type { VNode } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Row, Section } from '@v1/ui/components/controls.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
+import { addRange } from '../shell/select-range.ts';
 import { Sheet } from '@v1/ui/components/sheet.tsx';
 import { plural } from '@v1/ui/lib/format.ts';
 import { confirmAlert } from '@v1/ui/state/actions.ts';
@@ -189,6 +190,8 @@ export function useChapterSelect(): {
   toggle: (key: string) => void;
   range: (key: string, order: readonly MangaChapter[]) => void;
   setAll: (keys: string[]) => void;
+  /** Start with this chapter picked (the long-press menu's Select). */
+  startWith: (key: string) => void;
 } {
   const [picked, setPicked] = useState<Set<string> | null>(null);
   const [last, setLast] = useState<string | null>(null);
@@ -208,20 +211,19 @@ export function useChapterSelect(): {
       setLast(key);
     },
     range: (key, order) => {
-      const next = new Set(picked ?? []);
-      const a = order.findIndex((c) => c.key === (last ?? key));
-      const b = order.findIndex((c) => c.key === key);
-      if (a < 0 || b < 0) return;
-      for (const c of order.slice(Math.min(a, b), Math.max(a, b) + 1)) next.add(c.key);
-      setPicked(next);
+      setPicked(addRange(picked ?? new Set(), order.map((c) => c.key), last, key));
       setLast(key);
     },
     setAll: (keys) => setPicked(new Set(keys)),
+    startWith: (key) => {
+      setPicked(new Set([key]));
+      setLast(key);
+    },
   };
 }
 
 /** The bar shown instead of Start / Resume while selecting. */
-export function SelectBar(props: { count: number; total: number; onAll: () => void; onDownload: () => void; onCancel: () => void }): VNode {
+export function SelectBar(props: { count: number; total: number; onAll: () => void; onDownload: () => void; onCancel: () => void; /** Read marks, bookmarks, invert (an action sheet). */ onMore?: () => void }): VNode {
   return (
     <div class="mg-select-bar" data-testid="manga-select-bar">
       <button type="button" class="btn btn-plain tap tap-dim" onClick={props.onCancel} data-testid="manga-select-cancel">
@@ -230,6 +232,11 @@ export function SelectBar(props: { count: number; total: number; onAll: () => vo
       <button type="button" class="btn btn-plain tap tap-dim" onClick={props.onAll} data-testid="manga-select-all">
         <span>{props.count === props.total ? 'Select None' : 'Select All'}</span>
       </button>
+      {props.onMore && (
+        <button type="button" class="btn btn-plain tap tap-dim mg-select-more" onClick={props.onMore} disabled={props.count === 0} aria-label="More actions" data-testid="manga-select-more">
+          <Icon name="ellipsis.circle" size={24} />
+        </button>
+      )}
       <button type="button" class="btn btn-filled btn-medium tap tap-fill" disabled={props.count === 0} onClick={props.onDownload} data-testid="manga-select-download">
         <Icon name="arrow.down.circle" size={16} />
         <span>Download{props.count ? ` ${props.count}` : ''}</span>

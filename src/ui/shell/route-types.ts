@@ -9,6 +9,7 @@ export type AnimeTo =
   | { screen: 'search'; query?: string }
   | { screen: 'genre'; genre: string }
   | { screen: 'updates' }
+  | { screen: 'migrate'; sourceId: string; key: string; title?: string; keys?: string[] }
   | { screen: 'player'; sourceId: string; key: string; episode: number };
 
 export type V2Route =
@@ -24,5 +25,7 @@ export type V2Route =
   | { name: 'mangaDownloads' }
   | { name: 'mangaForYou' }
   | { name: 'mangaCategories' }
+  | { name: 'mangaMigrate'; sourceId: string; key: string; title?: string }
+  | { name: 'mangaMigrateAll'; sourceId: string; keys?: string[] }
   | { name: 'settingsAnime' }
   | { name: 'anime'; to: AnimeTo };

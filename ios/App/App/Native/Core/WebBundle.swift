@@ -34,6 +34,10 @@ final class WebBundle: Sendable {
         (Bundle.main.resourceURL ?? Bundle.main.bundleURL).appendingPathComponent("public", isDirectory: true)
     }
 
+    /// The folder the UI and the core load from right now: Live Reload's PC build while it runs (LiveReload.swift;
+    /// it can start and stop without a relaunch), else `current.root`.
+    static var activeRoot: URL { LiveReload.activeRoot ?? current.root }
+
     private static func readJSON(_ url: URL) -> [String: Any]? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]

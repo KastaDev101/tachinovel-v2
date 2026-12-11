@@ -49,6 +49,11 @@ export const animeTab = signal<AnimeTab>(initial.anime);
 export const eroTab = signal<EroTab>(initial.ero);
 /** The bar shows the sections instead of the section's tabs. */
 export const switcherOpen = signal(false);
+/**
+ * Tabs of the shown section a tab swipe is peeking at (tab-swipe.ts): a section mounts these panes too, so the
+ * neighbour can slide in beside the finger. Empty when no swipe runs.
+ */
+export const swipePeek = signal<readonly string[]>([]);
 /** Tapping the active tab again (scroll to top), per section. */
 export const mangaReselect = signal<{ tab: MangaTab; n: number }>({ tab: 'library', n: 0 });
 export const animeReselect = signal<{ tab: AnimeTab; n: number }>({ tab: 'library', n: 0 });

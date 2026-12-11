@@ -14,9 +14,10 @@ import { actionSheet } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import type { AnimeSettings, AnimeSourceInfo, AnimeSubBackground, AnimeSubSize } from '../../core/anime/contract.ts';
 import { pushV2 } from '../shell/routes.tsx';
+import { UpdateChecksSection } from '../shell/update-checks.tsx';
 import { SourceIcon } from './browse.tsx';
 import { animeUiError } from './common.tsx';
-import { ANIME_QUALITIES } from './downloads.ts';
+import { ANIME_QUALITIES, sweepWatchedDownloads } from './downloads.ts';
 import { animeCall, animeDemo, animeDemoChosen, animeDisabled, animeSources, loadAnimeSources, resetAnimeDemo, setAnimeDemo, setAnimeSourceEnabled } from './data.ts';
 
 const QUALITY = ANIME_QUALITIES;
@@ -35,6 +36,16 @@ const COLORS = [
   { value: '#ffffff', label: 'White' },
   { value: '#ffe066', label: 'Yellow' },
   { value: '#9be7ff', label: 'Cyan' },
+];
+const STEPS = [5, 10, 15, 30].map((v) => ({ value: String(v), label: `${v} seconds` }));
+const KEEP = [0, 1, 2, 3, 5, 10].map((v) => ({ value: String(v), label: v ? `Newest ${v}` : 'No Limit' }));
+const DELAYS = [
+  { value: '0', label: 'Right Away' },
+  { value: '1', label: 'After 1 Hour' },
+  { value: '6', label: 'After 6 Hours' },
+  { value: '24', label: 'After 24 Hours' },
+  { value: '72', label: 'After 3 Days' },
+  { value: '168', label: 'After a Week' },
 ];
 const LANGS = [
   { value: 'en', label: 'English' },
@@ -112,6 +123,8 @@ export function AnimeSettingsScreen(): VNode {
   async function patch(p: Partial<AnimeSettings> | { style: Partial<AnimeSettings['style']> }): Promise<void> {
     try {
       setS(await animeCall<AnimeSettings>('anime.settings.set', p));
+      // Delete after watched turned on (or a shorter wait): episodes already due go now.
+      if ('deleteAfterWatched' in p || 'deleteDelayHours' in p) void sweepWatchedDownloads();
     } catch {
       errorToast('Couldn’t save that');
     }
@@ -130,6 +143,10 @@ export function AnimeSettingsScreen(): VNode {
             <SwitchRow title="Skip Credits Automatically" checked={s.autoSkipOutro} onChange={(v) => void patch({ autoSkipOutro: v })} testId="anime-set-autoskip-outro" />
             <SwitchRow title="Play Next Episode" subtitle={`After a ${s.countdown}-second countdown`} checked={s.autoNext} onChange={(v) => void patch({ autoNext: v })} testId="anime-set-autonext" />
             <SelectRow title="Countdown" value={String(s.countdown)} options={['3', '5', '8', '10', '15'].map((v) => ({ value: v, label: `${v} seconds` }))} onChange={(v) => void patch({ countdown: Number(v) })} testId="anime-set-countdown" />
+          </Section>
+          <Section header="Gestures" footer="Swipe up or down on the left for brightness, on the right for volume; drag sideways to seek. The lock button stops every touch until you press and hold.">
+            <SelectRow title="Double-Tap Skips" value={String(s.seekStep)} options={STEPS} onChange={(v) => void patch({ seekStep: Number(v) })} testId="anime-set-seekstep" />
+            <SwitchRow title="Picture in Picture Automatically" subtitle="When you leave the app while an episode plays" checked={s.autoPip} onChange={(v) => void patch({ autoPip: v })} testId="anime-set-autopip" />
           </Section>
           <Section header="Audio" footer="Each show remembers Sub or Dub once you pick it there.">
             <SelectRow title="Start Shows On" value={s.audio} options={[{ value: 'sub', label: 'Sub' }, { value: 'dub', label: 'Dub' }]} onChange={(v) => void patch({ audio: v })} testId="anime-set-audio" />
@@ -153,9 +170,19 @@ export function AnimeSettingsScreen(): VNode {
           <Section header="Content">
             <SwitchRow title="Show 18+ Titles" subtitle="In Browse and the recommendations, from sources that list them" checked={s.adult} onChange={(v) => void patch({ adult: v })} testId="anime-set-adult" />
           </Section>
+          <UpdateChecksSection section="anime" testPrefix="anime-set" />
           <Section header="Downloads" footer="Episodes are saved in the show’s Sub or Dub, with their subtitles and skip times, in the app only (not in iCloud backups).">
             <SelectRow title="Quality" value={s.downloadQuality} options={QUALITY} onChange={(v) => void patch({ downloadQuality: v })} testId="anime-set-download-quality" />
             <SwitchRow title="Wi-Fi Only" subtitle="Downloads wait for Wi-Fi" checked={s.downloadWifiOnly} onChange={(v) => void patch({ downloadWifiOnly: v })} testId="anime-set-download-wifi" />
+          </Section>
+          <Section
+            header="Automatic Downloads"
+            footer="New episodes of Watching shows are saved when an update check finds them; a show can turn it on or off for itself in its Download Episodes menu. The limit keeps only the newest auto-downloaded episodes of each show (older ones are deleted); episodes you save yourself never count."
+          >
+            <SwitchRow title="Auto-Download New Episodes" checked={s.autoDownload} onChange={(v) => void patch({ autoDownload: v })} testId="anime-set-autodownload" />
+            <SelectRow title="Keep per Show" value={String(s.autoDownloadKeep)} options={KEEP.some((k) => k.value === String(s.autoDownloadKeep)) ? KEEP : [...KEEP, { value: String(s.autoDownloadKeep), label: `Newest ${s.autoDownloadKeep}` }]} onChange={(v) => void patch({ autoDownloadKeep: Number(v) })} testId="anime-set-autodownload-keep" />
+            <SwitchRow title="Delete After Watched" subtitle="When marked watched or 90% played" checked={s.deleteAfterWatched} onChange={(v) => void patch({ deleteAfterWatched: v })} testId="anime-set-delete-watched" />
+            {s.deleteAfterWatched && <SelectRow title="Delete" value={String(s.deleteDelayHours)} options={DELAYS} onChange={(v) => void patch({ deleteDelayHours: Number(v) })} testId="anime-set-delete-delay" />}
           </Section>
           <Section
             header="Sources"

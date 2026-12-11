@@ -42,6 +42,10 @@ export function renderV2Route(route: V2Route): VNode {
       return <MangaLazy name="MangaForYouScreen" props={{}} />;
     case 'mangaCategories':
       return <MangaLazy name="MangaCategoriesScreen" props={{}} />;
+    case 'mangaMigrate':
+      return <MangaLazy name="MangaMigrateScreen" props={{ sourceId: route.sourceId, mangaKey: route.key, ...(route.title ? { title: route.title } : {}) }} />;
+    case 'mangaMigrateAll':
+      return <MangaLazy name="MangaMigrateAllScreen" props={{ sourceId: route.sourceId, ...(route.keys ? { keys: route.keys } : {}) }} />;
     case 'settingsAnime':
       return <AnimeLazy name="AnimeSettingsScreen" props={{}} testId="anime-loading-settings" />;
     case 'anime':

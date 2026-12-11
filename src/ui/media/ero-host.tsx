@@ -7,7 +7,7 @@ import type { VNode } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { pushV2 } from '../shell/routes.tsx';
 import type { BarTab } from '../shell/section-bar.tsx';
-import { eroReselect, eroTab, selectEroTab, type EroTab } from '../shell/sections.ts';
+import { eroReselect, eroTab, selectEroTab, swipePeek, type EroTab } from '../shell/sections.ts';
 import { buildEmbedded, buildEroHome, buildEroWatch, ensureEroSymbols, onGalleryStateChange, setEroPrivacy } from './ero-section.ts';
 import { openWatch, renderGalleries } from './media-ui.ts';
 
@@ -32,6 +32,8 @@ export function eroBarTabs(): BarTab[] {
       selectEroTab(t.id);
       if (t.id === 'watch') openWatch();
     },
+    // A tab swipe onto Watch shows its pane (the feeds) without starting a feed.
+    select: () => selectEroTab(t.id),
   }));
 }
 
@@ -41,6 +43,14 @@ export function EroSection({ active }: { active: boolean }): VNode {
   const built = useRef(new Set<EroTab>());
   const dirty = useRef(new Set<EroTab>());
   const lastShown = useRef<EroTab | null>(null);
+
+  const build = (t: EroTab, host: HTMLElement): void => {
+    built.current.add(t);
+    if (t === 'home') host.append(buildEroHome(() => pushV2({ name: 'settingsEro' })));
+    else if (t === 'watch') host.append(buildEroWatch());
+    else buildEmbedded(t, host);
+    dirty.current.delete(t);
+  };
 
   useEffect(() => {
     ensureEroSymbols();
@@ -64,11 +74,7 @@ export function EroSection({ active }: { active: boolean }): VNode {
     const cameBack = lastShown.current !== tab;
     lastShown.current = tab;
     if (!built.current.has(tab)) {
-      built.current.add(tab);
-      if (tab === 'home') host.append(buildEroHome(() => pushV2({ name: 'settingsEro' })));
-      else if (tab === 'watch') host.append(buildEroWatch());
-      else buildEmbedded(tab, host);
-      dirty.current.delete(tab);
+      build(tab, host);
       return;
     }
     if (tab === 'home' && cameBack) {
@@ -81,6 +87,16 @@ export function EroSection({ active }: { active: boolean }): VNode {
       buildEmbedded(tab, host);
     }
   }, [tab, active]);
+
+  // A tab swipe's neighbour (shell/tab-swipe.ts) is built when the swipe starts, so it slides in with its content.
+  const peek = swipePeek.value;
+  useEffect(() => {
+    if (!active) return;
+    for (const t of TABS) {
+      const host = panes.current.get(t.id);
+      if (host && peek.includes(t.id) && !built.current.has(t.id)) build(t.id, host);
+    }
+  }, [peek, active]);
 
   // Tapping the shown tab again: back to the top.
   useEffect(() => {

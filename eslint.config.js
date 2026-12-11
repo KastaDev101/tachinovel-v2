@@ -37,6 +37,7 @@ export default tseslint.config(
     ignores: [
       'vendor/**', 'node_modules/**', 'www/**', 'dist/**', '.cache/**', 'coverage/**',
       'ios/**', 'android/**', 'tests/fixtures/**',
+      'docs/design/**', // throwaway design mockups, not app code
     ],
   },
   js.configs.recommended,

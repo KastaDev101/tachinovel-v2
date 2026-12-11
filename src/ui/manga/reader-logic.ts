@@ -29,19 +29,29 @@ export function makeSpreads(pages: readonly MangaPageImage[], double: boolean): 
   return out;
 }
 
-/** Which tap zone a point is in: 'prev' | 'next' | 'menu' (x, y in 0..1 of the screen). */
-export function tapZone(x: number, y: number, zones: TapZones, rtl: boolean): 'prev' | 'next' | 'menu' {
+/**
+ * Which tap zone a point is in: 'prev' | 'next' | 'menu' (x, y in 0..1 of the screen). Layouts as in Mihon:
+ * edges = left/right thirds; lr = L shape; kindle = top third is the menu, below it the left third goes back and the
+ * rest goes on; edge = both side columns go on, the bottom of the middle goes back. Invert swaps back and on.
+ */
+export function tapZone(x: number, y: number, zones: TapZones, rtl: boolean, invert = false): 'prev' | 'next' | 'menu' {
   if (zones === 'off') return 'menu';
+  const midX = x > 0.33 && x < 0.67;
   let side: 'left' | 'right' | 'mid';
   if (zones === 'edges') side = x < 0.3 ? 'left' : x > 0.7 ? 'right' : 'mid';
-  else {
+  else if (zones === 'kindle') side = y < 0.33 ? 'mid' : x < 0.33 ? 'left' : 'right';
+  else if (zones === 'edge') {
+    // Both edges go on (whatever the direction), so it skips the direction swap below.
+    const z = !midX ? 'next' : y > 0.67 ? 'prev' : 'menu';
+    return z === 'menu' || !invert ? z : z === 'next' ? 'prev' : 'next';
+  } else {
     // L shape: the top band and the left column go back, the bottom band and the right column go on.
-    if (x > 0.33 && x < 0.67 && y > 0.33 && y < 0.67) side = 'mid';
+    if (midX && y > 0.33 && y < 0.67) side = 'mid';
     else if (y <= 0.33 || (x <= 0.33 && y < 0.67)) side = 'left';
     else side = 'right';
   }
   if (side === 'mid') return 'menu';
-  const forward = rtl ? side === 'left' : side === 'right';
+  const forward = (rtl ? side === 'left' : side === 'right') !== invert;
   return forward ? 'next' : 'prev';
 }
 

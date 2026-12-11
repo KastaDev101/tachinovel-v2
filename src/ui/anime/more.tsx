@@ -9,6 +9,7 @@ import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
 import { pushV2 } from '../shell/routes.tsx';
 import { lazyScreens, lazyScript } from '../shell/lazy-script.tsx';
+import type { AnimeMigrateUi } from './migrate-entry.ts';
 import type { AnimeMoreUi } from './more-entry.ts';
 
 /** ui-anime-more.js: Anime › Downloads and Settings › Anime. */
@@ -46,3 +47,8 @@ export function AnimeMoreScreen(): VNode {
 export const AnimeSettingsScreen = (): VNode => <MoreLazy name="AnimeSettingsScreen" props={{}} testId="anime-loading-settings" />;
 /** Anime › Downloads (downloads-screen.tsx). */
 export const AnimeDownloadsScreen = (): VNode => <MoreLazy name="AnimeDownloadsScreen" props={{}} />;
+/** ui-anime-migrate.js: Migrate (migrate-entry.ts), loaded when it opens. */
+export const animeMigrateScript = lazyScript<AnimeMigrateUi>('ui-anime-migrate.js', '__tnAnimeMigrateUi', 'The Migrate screen didn’t load');
+const MigrateLazy = lazyScreens(animeMigrateScript, { testId: 'anime-loading', message: 'The Migrate screen didn’t load.' });
+/** Migrate a show (or the library's selection) to another source (migrate.tsx). */
+export const AnimeMigrateScreen = (props: { sourceId: string; animeKey: string; title?: string; keys?: string[] }): VNode => <MigrateLazy name="AnimeMigrateScreen" props={props} />;

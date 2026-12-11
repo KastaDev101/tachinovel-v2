@@ -33,6 +33,10 @@ class MainViewController: CAPBridgeViewController {
             webView.navigationDelegate = wrapper
         }
         bridge?.registerPluginInstance(DiagFolderPlugin())
+        // Settings › Developer › Live Reload: the UI and core from the PC, its badge and reloads (LiveReloadPlugin.swift).
+        bridge?.registerPluginInstance(LiveReloadPlugin())
+        // Taps on update notifications open that section's Library (Capacitor's router stays the delegate).
+        bridge?.notificationRouter.localNotificationHandler = UpdateNotices.handler
         DiagnosticsFolder.shared.start(webView: webView)
         view.backgroundColor = UIColor(red: 0x1b / 255, green: 0x1b / 255, blue: 0x1f / 255, alpha: 1)
         #if DEBUG
@@ -64,10 +68,11 @@ class MainViewController: CAPBridgeViewController {
     }
     #endif
 
-    /// A staged web update (WebBundle.swift) replaces the app's own web assets for this launch.
+    /// A staged web update (WebBundle.swift) or Live Reload's PC build replaces the app's own web assets for this launch.
     override open func instanceDescriptor() -> InstanceDescriptor {
         let descriptor = super.instanceDescriptor()
-        if WebBundle.current.id != nil { descriptor.appLocation = WebBundle.current.root }
+        let root = WebBundle.activeRoot
+        if WebBundle.current.id != nil || root != WebBundle.current.root { descriptor.appLocation = root }
         return descriptor
     }
 
@@ -87,11 +92,14 @@ class MainViewController: CAPBridgeViewController {
     private static let videoProxy = GalleryVideoProxy()
     /// Downloaded gallery files, read from disk in ranges (GalleryLocalFiles.swift).
     private static let localFiles = GalleryLocalFiles()
+    /// The Manhwa reader's page images, fetched natively with their headers (MangaImageProxy.swift).
+    private static let mangaImages = MangaImageProxy()
 
     override open func webViewConfiguration(for instanceConfiguration: InstanceConfiguration) -> WKWebViewConfiguration {
         let config = super.webViewConfiguration(for: instanceConfiguration)
         config.setURLSchemeHandler(Self.videoProxy, forURLScheme: GalleryVideoProxy.scheme)
         config.setURLSchemeHandler(Self.localFiles, forURLScheme: GalleryLocalFiles.scheme)
+        config.setURLSchemeHandler(Self.mangaImages, forURLScheme: MangaImageProxy.scheme)
         // ProMotion: WebKit holds page animations near 60 fps unless told otherwise (Info.plist's
         // CADisableMinimumFrameDurationOnPhone lets the app itself run at 120 Hz). Only when this WebKit has it.
         let near60 = NSSelectorFromString("_setPreferPageRenderingUpdatesNear60FPSEnabled:")

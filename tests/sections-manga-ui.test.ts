@@ -5,7 +5,7 @@
  */
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_MORE_CHUNK, inChunk, MANGA_DEMO_CHUNK, MANGA_MORE_CHUNK } from '../tools/ui-chunk.ts';
+import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, inChunk, MANGA_BROWSE_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK } from '../tools/ui-chunk.ts';
 import type { MangaFilter as CoreFilter } from '../src/core/manga/contract.ts';
 import { chapterTitle, coreAnswer, filters, filterValues, viewerOf } from '../src/ui/manga/core-adapter.ts';
 import { cycleTri, EXCLUDED, triState, withPick } from '../src/ui/manga/filter-values.ts';
@@ -297,5 +297,22 @@ describe('lazy Manhwa script split', () => {
       expect(inChunk(f, ANIME_CHUNK)).toBe(false);
     }
     for (const f of [a('more.tsx'), a('web-player.tsx'), a('demo-store.ts'), core('anime', 'playback.ts'), core('anime', 'subtitles.ts')]) expect(inChunk(f, ANIME_CHUNK)).toBe(true);
+    // ui-manga-migrate.js / ui-anime-migrate.js: each section's Migrate screens with their own copy of the shared screen.
+    const mig = (f: string): string => path.join(root, 'src', 'ui', 'migrate', f);
+    for (const f of [m('migrate.tsx'), mig('migrate-screen.tsx'), mig('lines.ts')]) {
+      expect(inChunk(f, MANGA_MIGRATE_CHUNK)).toBe(true);
+      expect(inChunk(f)).toBe(false);
+      expect(inChunk(f, MANGA_MORE_CHUNK)).toBe(false);
+    }
+    for (const f of [a('migrate.tsx'), mig('migrate-screen.tsx'), mig('lines.ts')]) {
+      expect(inChunk(f, ANIME_MIGRATE_CHUNK)).toBe(true);
+      expect(inChunk(f, ANIME_CHUNK)).toBe(false);
+    }
+    // ui-manga-browse.js: the Browse tab; its rows and grid (discover.tsx) stay in ui-manga.js for Search and Genre.
+    for (const f of [m('browse.tsx'), m('browse.css'), m('browse-header.ts')]) {
+      expect(inChunk(f, MANGA_BROWSE_CHUNK)).toBe(true);
+      expect(inChunk(f)).toBe(false);
+    }
+    expect(inChunk(m('discover.tsx'))).toBe(true);
   });
 });

@@ -93,9 +93,9 @@ describe('VoiceOver names on the main screens (PC shell)', () => {
     await page.getByTestId('onboarding-skip').click();
     await page.getByTestId('onboarding').waitFor({ state: 'detached', timeout: 5000 });
     await audit('library');
-    for (const tab of ['updates', 'history', 'more']) {
+    for (const [tab, screen] of [['downloads', 'novel-downloads'], ['history', 'history'], ['more', 'more']] as const) {
       await page.getByTestId(`tab-${tab}`).click();
-      await page.getByTestId(`screen-${tab}`).waitFor({ timeout: 5000 });
+      await page.getByTestId(`screen-${screen}`).waitFor({ timeout: 5000 });
       await audit(tab);
     }
 

@@ -38,34 +38,40 @@ import { SettingsScreen } from '@v1/ui/screens/settings.tsx';
 import { SourceSettingsScreen } from '@v1/ui/screens/source-settings.tsx';
 import { SourceScreen } from '@v1/ui/screens/source.tsx';
 import { StatsScreen } from '@v1/ui/screens/stats.tsx';
-import { UpdatesScreen } from '@v1/ui/screens/updates.tsx';
 import { installLifecycle } from '@v1/ui/state/lifecycle.ts';
 import { activeTab, pop, popToRoot, push, selectTab, stack, type Route, type TabName } from '@v1/ui/state/nav.ts';
-import { boot, bootError, booted, installEventListeners, library, settings, updatesBadge } from '@v1/ui/state/store.ts';
+import { boot, bootError, booted, installEventListeners, library, settings } from '@v1/ui/state/store.ts';
 import { installBackLabels } from './back-label.ts';
 import { ensureShellSymbols } from './icons.ts';
 import { renderV2Route, type V2Route } from './routes.tsx';
 import { SectionBar, type BarTab } from './section-bar.tsx';
-import { activeSection, installSections, mangaTab, selectMangaTab, type SectionId } from './sections.ts';
+import { activeSection, installSections, mangaTab, selectMangaTab, swipePeek, type SectionId } from './sections.ts';
+import { installTabSwipe } from './tab-swipe.ts';
 import { NovelMoreScreen, SettingsHome } from './settings-screens.tsx';
+import { installNovelNewChapters, novelLibraryDot } from './new-chapters.ts';
+import { installNovelTabs, NOVEL_DOWNLOADS_SLOT, NovelDownloadsTab } from './novel-tabs.tsx';
 import { MangaLazy, mangaUpdatesBadge, preloadMangaUi } from '../manga/lazy.tsx';
 import { AnimeSection, animeBarTabs } from '../anime/section.tsx';
 import { preloadAnimeUi } from '../anime/lazy.tsx';
 import { EroSection, eroBarTabs } from '../media/ero-host.tsx';
 import './shell.css';
 
-const NOVEL_TABS: { name: TabName; label: string; icon: string; render: () => VNode }[] = [
-  { name: 'library', label: 'Library', icon: 'books.vertical.fill', render: () => <LibraryScreen /> },
-  { name: 'updates', label: 'Updates', icon: 'bolt.fill', render: () => <UpdatesScreen /> },
-  { name: 'browse', label: 'Browse', icon: 'safari', render: () => <BrowseScreen /> },
-  { name: 'history', label: 'History', icon: 'clock.fill', render: () => <HistoryScreen /> },
-  { name: 'more', label: 'More', icon: 'ellipsis.circle.fill', render: () => <NovelMoreScreen /> },
+/**
+ * Every section's bar is Library · Browse · Downloads · History · More (owner, 2026-12-10: no Updates tab; new chapters
+ * show in the Library). `id` is the bar's name for a tab; Downloads sits in v1's 'updates' slot (novel-tabs.tsx).
+ */
+const NOVEL_TABS: { name: TabName; id: string; label: string; icon: string; render: () => VNode }[] = [
+  { name: 'library', id: 'library', label: 'Library', icon: 'books.vertical.fill', render: () => <LibraryScreen /> },
+  { name: 'browse', id: 'browse', label: 'Browse', icon: 'safari', render: () => <BrowseScreen /> },
+  { name: NOVEL_DOWNLOADS_SLOT, id: 'downloads', label: 'Downloads', icon: 'arrow.down.circle', render: () => <NovelDownloadsTab /> },
+  { name: 'history', id: 'history', label: 'History', icon: 'clock.fill', render: () => <HistoryScreen /> },
+  { name: 'more', id: 'more', label: 'More', icon: 'ellipsis.circle.fill', render: () => <NovelMoreScreen /> },
 ];
 
 const MANGA_TABS: { name: (typeof mangaTab)['value']; label: string; icon: string }[] = [
   { name: 'library', label: 'Library', icon: 'books.vertical.fill' },
-  { name: 'updates', label: 'Updates', icon: 'bolt.fill' },
   { name: 'browse', label: 'Browse', icon: 'safari' },
+  { name: 'downloads', label: 'Downloads', icon: 'arrow.down.circle' },
   { name: 'history', label: 'History', icon: 'clock.fill' },
   { name: 'more', label: 'More', icon: 'ellipsis.circle.fill' },
 ];
@@ -76,10 +82,12 @@ function NovelSection({ active }: { active: boolean }): VNode {
   // (recovery.ts) and launch actions wait for its content even when the app reopens on another tab or section.
   const mounted = useRef(new Set<TabName>(['library']));
   if (active) mounted.current.add(tab);
+  // A tab swipe's neighbour (tab-swipe.ts) mounts when the swipe starts.
+  if (active) for (const id of swipePeek.value) mounted.current.add(NOVEL_TABS.find((t) => t.id === id)?.name ?? tab);
   return (
     <>
       {NOVEL_TABS.filter((t) => mounted.current.has(t.name)).map((t) => (
-        <div class={`tab-pane${active && t.name === tab ? ' is-active' : ''}`} key={t.name} inert={!active || t.name !== tab} data-tab={t.name}>
+        <div class={`tab-pane${active && t.name === tab ? ' is-active' : ''}`} key={t.name} inert={!active || t.name !== tab} data-tab={t.id}>
           {t.render()}
         </div>
       ))}
@@ -101,6 +109,11 @@ function SectionsRoot(): VNode {
 
   useEffect(() => ensureShellSymbols(), []);
 
+  // Swipe between the shown section's tabs (tab-swipe.ts), driven by the bar's own tab list.
+  const rootEl = useRef<HTMLDivElement>(null);
+  const barTabs = useRef<BarTab[]>([]);
+  useEffect(() => (rootEl.current ? installTabSwipe(rootEl.current, () => barTabs.current) : undefined), []);
+
   // The section that comes in fades in (opacity only, 200 ms): instant like a tab switch, but readable as a change.
   useLayoutEffect(() => {
     if (first.current) {
@@ -114,17 +127,19 @@ function SectionsRoot(): VNode {
   let tabs: BarTab[] = [];
   if (section === 'novels') {
     const tab = activeTab.value;
-    const badge = updatesBadge.value;
-    tabs = NOVEL_TABS.map((t) => ({ id: t.name, label: t.label, icon: t.icon, active: t.name === tab, testId: `tab-${t.name}`, onClick: () => selectTab(t.name), ...(t.name === 'updates' ? { badge } : {}) }));
+    const dot = novelLibraryDot.value;
+    tabs = NOVEL_TABS.map((t) => ({ id: t.id, label: t.label, icon: t.icon, active: t.name === tab, testId: `tab-${t.id}`, onClick: () => selectTab(t.name), ...(t.id === 'library' ? { dot } : {}) }));
   } else if (section === 'manhwa') {
     const tab = mangaTab.value;
-    const badge = mangaUpdatesBadge.value;
-    tabs = MANGA_TABS.map((t) => ({ id: t.name, label: t.label, icon: t.icon, active: t.name === tab, testId: `manga-tab-${t.name}`, onClick: () => selectMangaTab(t.name), ...(t.name === 'updates' ? { badge } : {}) }));
+    const dot = mangaUpdatesBadge.value > 0;
+    tabs = MANGA_TABS.map((t) => ({ id: t.name, label: t.label, icon: t.icon, active: t.name === tab, testId: `manga-tab-${t.name}`, onClick: () => selectMangaTab(t.name), ...(t.name === 'library' ? { dot } : {}) }));
   } else if (section === 'anime') {
     tabs = animeBarTabs();
   } else if (section === 'ero') {
     tabs = eroBarTabs();
   }
+
+  barTabs.current = tabs;
 
   const pane = (id: SectionId, body: VNode): VNode | null =>
     mounted.current.has(id) ? (
@@ -142,7 +157,7 @@ function SectionsRoot(): VNode {
     ) : null;
 
   return (
-    <div class="tabs-root sections-root" data-section={section}>
+    <div class="tabs-root sections-root" data-section={section} ref={rootEl}>
       {pane('novels', <NovelSection active={section === 'novels'} />)}
       {__FLAVOR__ === 'personal' && pane('manhwa', <MangaLazy name="MangaSection" props={{ active: section === 'manhwa' }} />)}
       {__FLAVOR__ === 'personal' && pane('anime', <AnimeSection active={section === 'anime'} />)}
@@ -204,6 +219,8 @@ function renderRoute(route: Route | V2Route): VNode {
     case 'mangaDownloads':
     case 'mangaForYou':
     case 'mangaCategories':
+    case 'mangaMigrate':
+    case 'mangaMigrateAll':
     case 'settingsAnime':
     case 'anime':
       return renderV2Route(route);
@@ -285,6 +302,8 @@ export function start(): void {
   installEventListeners();
   installLifecycle();
   installSections();
+  installNovelTabs();
+  installNovelNewChapters();
   installRunningDeepLinks();
   window.addEventListener('keydown', (e) => {
     if ((e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && !document.querySelector('.sheet-wrap, .mock-native')) {

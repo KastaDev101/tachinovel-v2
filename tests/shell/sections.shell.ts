@@ -49,9 +49,19 @@ describe('Main sections (PC shell)', () => {
   });
 
   it('opens on Web Novels with its own tabs behind the switcher', async () => {
-    expect(await visibleIds('tab-')).toEqual(['tab-library', 'tab-updates', 'tab-browse', 'tab-history', 'tab-more']);
+    // Every section's bar: Library · Browse · Downloads · History · More (no Updates tab).
+    expect(await visibleIds('tab-')).toEqual(['tab-library', 'tab-browse', 'tab-downloads', 'tab-history', 'tab-more']);
     await expect.poll(() => shell.page.locator(tid('section-switcher')).textContent()).toContain('Novels');
     await snap('novels-library');
+  });
+
+  it('Web Novels › Downloads is a tab (More › Downloads as a root screen)', async () => {
+    await shell.page.getByTestId('tab-downloads').click();
+    const dl = shell.page.locator(`.section-pane.is-active .tab-pane.is-active[data-tab="downloads"] ${tid('screen-novel-downloads')}`);
+    await dl.waitFor({ timeout: 5000 });
+    expect(await dl.getByTestId('nav-back').count()).toBe(0);
+    await snap('novels-downloads');
+    await shell.page.getByTestId('tab-library').click();
   });
 
   it('the switcher shows the five sections in order, and Escape puts the tabs back', async () => {

@@ -83,15 +83,31 @@ const sub = (parent: UiChunk, name: string, entry: string, files: readonly strin
   parent,
   files: [entry, ...files].map((f) => path.resolve(parent.dir, f)),
 });
-/** Manhwa › More's screens behind it: Downloads (+ its settings), Manhwa Settings (+ Sources), Categories, For You. */
-export const MANGA_MORE_CHUNK = sub(MANGA_CHUNK, 'manga-more', 'more-entry.ts', ['settings.tsx', 'downloads-screen.tsx', 'sources-settings.tsx', 'categories.tsx']);
+/**
+ * Manhwa › More's screens behind it: Downloads (+ its settings), Manhwa Settings (+ Sources), Categories, For You,
+ * and a series' Also On sheet.
+ * Settings › Update Checks (src/ui/shell/update-checks.tsx) is compiled into each too.
+ */
+export const MANGA_MORE_CHUNK = sub(MANGA_CHUNK, 'manga-more', 'more-entry.ts', ['settings.tsx', 'downloads-screen.tsx', 'sources-settings.tsx', 'categories.tsx', 'also-on-sheet.tsx', '../shell/update-checks.tsx']);
+/**
+ * Manhwa › Migrate (one series, a library selection, or every series of a source): its own script, loaded when a
+ * Migrate screen opens. The search-and-pick screens (src/ui/migrate) are compiled into Anime's too.
+ */
+export const MANGA_MIGRATE_CHUNK = sub(MANGA_CHUNK, 'manga-migrate', 'migrate-entry.ts', ['migrate.tsx', '../migrate/migrate-screen.tsx', '../migrate/migrate.css', '../migrate/lines.ts']);
+/**
+ * Manhwa › Browse (layout C: group pills, discovery home, the endless "Everything in" grid), fetched as soon as Manhwa
+ * opens. Its own script so ui-manga.js stays under its budget (2026-12-10).
+ */
+export const MANGA_BROWSE_CHUNK = sub(MANGA_CHUNK, 'manga-browse', 'browse-entry.ts', ['browse.tsx', 'browse.css', 'browse-header.ts']);
 /** Demo Sources (tests, sweeps, an older core): the fake sources and the download engine the demo runs. */
-export const MANGA_DEMO_CHUNK = sub(MANGA_CHUNK, 'manga-demo', 'demo-entry.ts', ['demo.ts', 'demo-downloads.ts', '../../core/manga/downloads.ts', '../../core/manga/download-settings.ts']);
+export const MANGA_DEMO_CHUNK = sub(MANGA_CHUNK, 'manga-demo', 'demo-entry.ts', ['demo.ts', 'demo-downloads.ts', '../../core/manga/downloads.ts', '../../core/manga/download-settings.ts', '../../core/manga/migrate.ts']);
 /** Anime › Downloads and Settings › Anime. */
-export const ANIME_MORE_CHUNK = sub(ANIME_CHUNK, 'anime-more', 'more-entry.ts', ['settings.tsx', 'settings.css', 'downloads-screen.tsx']);
+export const ANIME_MORE_CHUNK = sub(ANIME_CHUNK, 'anime-more', 'more-entry.ts', ['settings.tsx', 'settings.css', 'downloads-screen.tsx', '../shell/update-checks.tsx']);
+/** Anime › Migrate (one show or a library selection; src/ui/migrate's screens, like Manhwa's), loaded when it opens. */
+export const ANIME_MIGRATE_CHUNK = sub(ANIME_CHUNK, 'anime-migrate', 'migrate-entry.ts', ['migrate.tsx', '../migrate/migrate-screen.tsx', '../migrate/migrate.css', '../migrate/lines.ts']);
 /** The Anime demo: the real engine on a browser store (service, its downloads, the request pacer) and the fake site. */
-export const ANIME_DEMO_CHUNK = sub(ANIME_CHUNK, 'anime-demo', 'demo-entry.ts', ['demo.ts', '../../core/anime/service.ts', '../../core/anime/downloads.ts', '../../core/anime/wire.ts', '../../core/anime/errors.ts', '../../core/media/rate.ts']);
-export const SUB_CHUNKS: readonly UiChunk[] = [MANGA_MORE_CHUNK, MANGA_DEMO_CHUNK, ANIME_MORE_CHUNK, ANIME_DEMO_CHUNK];
+export const ANIME_DEMO_CHUNK = sub(ANIME_CHUNK, 'anime-demo', 'demo-entry.ts', ['demo.ts', '../../core/anime/service.ts', '../../core/anime/downloads.ts', '../../core/anime/wire.ts', '../../core/anime/errors.ts', '../../core/media/rate.ts', '../../core/updates/round-robin.ts']);
+export const SUB_CHUNKS: readonly UiChunk[] = [MANGA_MORE_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_BROWSE_CHUNK, MANGA_DEMO_CHUNK, ANIME_MORE_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_DEMO_CHUNK];
 export const UI_CHUNKS: readonly UiChunk[] = [MANGA_CHUNK, ANIME_CHUNK, ...SUB_CHUNKS];
 
 const posix = (p: string): string => p.replace(/\\/g, '/');

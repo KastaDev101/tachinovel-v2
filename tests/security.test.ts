@@ -82,7 +82,10 @@ describe('configuration guards', () => {
     expect(release.slice(0, release.indexOf('#endif'))).not.toContain('privacy: .public');
   });
 
-  it('App Transport Security has no exceptions', () => {
-    expect(read('ios/App/App/Info.plist')).not.toContain('NSAppTransportSecurity');
+  it('App Transport Security: only local networking (Live Reload to the PC), never arbitrary loads or domain exceptions', () => {
+    const plist = read('ios/App/App/Info.plist');
+    expect(plist).not.toMatch(/NSAllowsArbitraryLoads|NSExceptionDomains/);
+    const ats = /<key>NSAppTransportSecurity<\/key>\s*<dict>([\s\S]*?)<\/dict>/.exec(plist)?.[1] ?? '';
+    expect(ats.match(/<key>\w+<\/key>/g)).toEqual(['<key>NSAllowsLocalNetworking</key>']);
   });
 });

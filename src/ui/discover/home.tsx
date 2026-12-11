@@ -69,7 +69,8 @@ export function DiscoverHero(props: { slides: readonly HeroSlide[] | null; testI
     if (i !== active) setActive(Math.max(0, Math.min(slides.length - 1, i)));
   };
   return (
-    <section class="dc-hero" data-testid={props.testId ?? 'discover-hero'}>
+    // data-noswipe: the section's tab swipe (shell/tab-swipe.ts) never starts on the carousel, even with one slide.
+    <section class="dc-hero" data-noswipe data-testid={props.testId ?? 'discover-hero'}>
       <div class="dc-hero-track" ref={track} onScroll={onScroll}>
         {slides.map((s, i) => (
           <article class="dc-slide" key={s.id} data-testid="discover-hero-slide" aria-roledescription="slide" aria-label={s.title}>
@@ -133,7 +134,7 @@ export function DiscoverRow<T>(props: {
         )}
       </div>
       {props.note && <p class="dc-row-note">{props.note}</p>}
-      <div class={`dc-hrow hscroll${props.wide ? ' is-wide' : ''}`}>
+      <div class={`dc-hrow hscroll${props.wide ? ' is-wide' : ''}`} data-noswipe>
         {props.items
           ? props.items.map((it, i) => props.render(it, i))
           : Array.from({ length: props.wide ? 2 : 4 }, (_, i) => (

@@ -61,7 +61,7 @@ describe('Manhwa (PC shell, demo sources)', () => {
     await expect.poll(() => lib.locator('[data-testid="manga-library-grid"] .grid-hit').count(), { timeout: 10_000 }).toBeGreaterThan(0);
     await lib.getByTestId('manga-demo-note').waitFor({ timeout: 5000 });
     expect(await lib.locator('[data-testid^="manga-category-"]').count()).toBeGreaterThan(1);
-    expect(await shell.page.locator('[data-testid^="manga-tab-"] .tabbar-label').allTextContents()).toEqual(['Library', 'Updates', 'Browse', 'History', 'More']);
+    expect(await shell.page.locator('[data-testid^="manga-tab-"] .tabbar-label').allTextContents()).toEqual(['Library', 'Browse', 'Downloads', 'History', 'More']);
     await snap('library');
   });
 
@@ -130,7 +130,7 @@ describe('Manhwa (PC shell, demo sources)', () => {
     await r.getByTestId('manga-mode-webtoon').click().catch(() => undefined);
   });
 
-  it('back on the series, Resume moves on; History and Updates list it', async () => {
+  it('back on the series, Resume moves on; History lists it; the Library filters to New Chapters; Downloads is a tab', async () => {
     await back();
     // Resume now points past the chapter just finished (the list is newest first, so the read rows are far below).
     await expect.poll(() => top().getByTestId('manga-resume').textContent(), { timeout: 5000 }).toMatch(/Resume\s*Chapter \d+/);
@@ -138,13 +138,31 @@ describe('Manhwa (PC shell, demo sources)', () => {
     await shell.page.getByTestId('manga-tab-history').click();
     await expect.poll(() => pane('history').locator('[data-testid="manga-history-row"]').count(), { timeout: 5000 }).toBeGreaterThan(0);
     await snap('history');
-    await shell.page.getByTestId('manga-tab-updates').click();
-    await pane('updates').getByTestId('screen-manga-updates').waitFor({ timeout: 5000 });
-    await expect.poll(() => pane('updates').locator('[data-testid="manga-update-row"]').count(), { timeout: 5000 }).toBeGreaterThan(0);
-    await snap('updates');
+    // No Updates tab: found chapters are the Library's New Chapters filter (unread, found this week).
+    await shell.page.getByTestId('manga-tab-library').click();
+    const lib = pane('library');
+    const tiles = lib.locator('[data-testid="manga-library-grid"] .grid-hit');
+    await lib.getByTestId('manga-category-reading').click();
+    const before = await tiles.count();
+    await lib.getByTestId('manga-library-options').click();
+    const sheet = shell.page.getByTestId('manga-library-sheet');
+    await sheet.getByTestId('manga-filter-new').click();
+    await expect.poll(() => sheet.getByTestId('manga-filter-new').getAttribute('aria-checked')).toBe('true');
+    await shell.page.keyboard.press('Escape');
+    await expect.poll(() => tiles.count(), { timeout: 5000 }).toBeGreaterThan(0);
+    await snap('library-new');
+    await lib.getByTestId('manga-library-options').click();
+    await sheet.getByTestId('manga-filter-new').click();
+    await shell.page.keyboard.press('Escape');
+    await expect.poll(() => tiles.count(), { timeout: 5000 }).toBe(before);
+    // Downloads is a tab: a root screen (no back button).
+    await shell.page.getByTestId('manga-tab-downloads').click();
+    await pane('downloads').getByTestId('screen-manga-downloads').waitFor({ timeout: 8000 });
+    expect(await pane('downloads').getByTestId('nav-back').count()).toBe(0);
+    await snap('downloads-tab');
   });
 
-  it('Browse is a discovery home: hero, rows merged from the demo sources, genres; no source list', async () => {
+  it('Browse is a discovery home: hero, rows from the General demo sources, genres; no source list', async () => {
     await shell.page.getByTestId('manga-tab-browse').click();
     const b = pane('browse');
     await b.getByTestId('manga-discover').waitFor({ timeout: 8000 });
@@ -152,7 +170,8 @@ describe('Manhwa (PC shell, demo sources)', () => {
     const popular = b.getByTestId('manga-row-popular');
     await expect.poll(() => popular.locator('[data-testid="manga-tile"]').count(), { timeout: 8000 }).toBeGreaterThan(5);
     const ids = await popular.locator('[data-testid="manga-tile"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-id') ?? ''));
-    expect(new Set(ids.map((id) => id.split(':')[0])).size).toBeGreaterThan(1);
+    // General (the default Browse mode): untagged sources only; demo-manga is Manga, demo-color 18+ Romance.
+    expect(new Set(ids.map((id) => id.split(':')[0]))).toEqual(new Set(['demo-webtoon']));
     const names = await popular.locator('.gs-name').allTextContents();
     expect(new Set(names.map((n) => n.toLowerCase())).size).toBe(names.length);
     await b.getByTestId('manga-row-recommended').waitFor({ timeout: 8000 });
@@ -172,6 +191,9 @@ describe('Manhwa (PC shell, demo sources)', () => {
 
   it('global search shows one merged grid (library matches first)', async () => {
     const b = pane('browse');
+    // The search field folds away once Browse scrolls (the genre tap above scrolled it): back to the top first.
+    await b.locator('.screen-scroll').evaluate((el) => (el.scrollTop = 0));
+    await shell.page.waitForTimeout(300);
     const field = b.getByTestId('manga-global-search-field');
     await field.fill('the');
     await field.press('Enter');

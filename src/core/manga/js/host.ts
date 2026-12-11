@@ -9,6 +9,7 @@
 import { createMediaContext, evaluateMediaModule, MediaAdapterError, type MediaHostDeps } from '../../media/host.ts';
 import {
   MANGA_JS_FORMAT,
+  MANGA_SOURCE_TAGS,
   type MangaChapter,
   type MangaEntry,
   type MangaFilter,
@@ -23,9 +24,16 @@ import {
   type MangaPageResult,
   type MangaSource,
   type MangaSourceInfo,
+  type MangaSourceTag,
   type MangaStatus,
   type MangaViewer,
 } from '../contract.ts';
+
+/** The adapter's known source groups (romance, manga, mixed), each once; anything else is dropped. */
+export function sourceTags(v: unknown): MangaSourceTag[] {
+  if (!Array.isArray(v)) return [];
+  return MANGA_SOURCE_TAGS.filter((t) => v.includes(t));
+}
 
 const REQUIRED: readonly (keyof MangaJsAdapter)[] = ['popular', 'latest', 'search', 'details', 'chapters', 'pages'];
 const STATUSES: readonly MangaStatus[] = ['unknown', 'ongoing', 'completed', 'cancelled', 'hiatus'];
@@ -96,6 +104,9 @@ export function cleanEntry(raw: unknown): MangaEntry | null {
   const e: MangaEntry = { key, title };
   put(e, 'cover', url(raw.cover));
   if (STATUSES.includes(raw.status as MangaStatus)) e.status = raw.status as MangaStatus;
+  // List items may name the author and other titles (series matching across sources, src/ui/discover/series-match.ts).
+  put(e, 'authors', names(raw.author));
+  put(e, 'altTitles', texts(raw.altTitles, 8));
   return e;
 }
 
@@ -268,6 +279,7 @@ class JsMangaSource implements MangaSource {
     const icon = url(a.icon);
     const headers = headersOf(a.imageHeaders);
     const lang = text(a.lang, 20);
+    const groups = sourceTags(a.groups);
     this.info = {
       id: a.id,
       name: a.name.slice(0, 80),
@@ -282,6 +294,7 @@ class JsMangaSource implements MangaSource {
       ...(a.browser === 'pages' || a.browser === 'all' ? { browser: a.browser } : {}),
       ...(typeof a.sessionCookie === 'string' && COOKIE_NAME.test(a.sessionCookie) ? { sessionCookie: a.sessionCookie } : {}),
       ...(a.trial === true ? { trial: true, ...(typeof a.trialRank === 'number' && Number.isFinite(a.trialRank) ? { trialRank: a.trialRank } : {}) } : {}),
+      ...(groups.length ? { groups } : {}),
     };
   }
 

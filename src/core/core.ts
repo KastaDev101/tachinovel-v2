@@ -48,6 +48,17 @@ import { SourceSwitches } from './source-switches.ts';
 import { TrialVerdicts, type TrialVerdict } from './trial-verdicts.ts';
 import { type FollowEntry, type GenresResult, type HistoryEntry, type MediaHostLib, type MediaListPage, type ListPage, type MixPage, type MixPart, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, type EnhanceCleanup, MediaService, type MediaSourceInfo } from './media/service.ts';
 import { createRenderQueue } from './render-queue.ts';
+import type { RoundRobinResult } from './updates/round-robin.ts';
+import {
+  afterRun,
+  dueReason,
+  isUpdateSection,
+  SectionUpdateStore,
+  type SectionUpdateSettings,
+  UPDATE_SECTIONS,
+  updateNotice,
+  type UpdateSection,
+} from './updates/section-updates.ts';
 
 /** v2-only methods (not in v1's BridgeMethods). Same envelope format. */
 export interface V2Methods extends MangaMethods, AnimeMethods {
@@ -82,7 +93,20 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   /** PC sync: reading positions and the next chapters per recently read library novel (pc-sync.ts). */
   'pcsync.state': { args: void; result: PcSyncState };
   /** BGAppRefreshTask: check library updates within the time budget, then flush. */
-  'updates.backgroundCheck': { args: { budgetMs?: number }; result: { newChapters: number; checked: boolean } };
+  /**
+   * BGAppRefreshTask: check library updates within the time budget, then flush. Web Novels always; Manhwa and Anime
+   * when on and due (src/core/updates/section-updates.ts; `network` from native for their Wi-Fi-only setting).
+   * `notices`: one local notification per section that found something (its running total since Updates was opened).
+   */
+  'updates.backgroundCheck': {
+    args: { budgetMs?: number; network?: string };
+    result: { newChapters: number; checked: boolean; notices?: { section: UpdateSection; title: string; body: string }[] };
+  };
+  /** Settings › Manhwa / Anime › Update Checks (personal flavor). */
+  'updates.sections.get': { args: { section: UpdateSection }; result: SectionUpdateSettings };
+  'updates.sections.set': { args: { section: UpdateSection; settings: Partial<SectionUpdateSettings> }; result: SectionUpdateSettings };
+  /** The section's Updates screen was opened: its notification total starts over. */
+  'updates.sections.seen': { args: { section: UpdateSection }; result: void };
   /** App moved to background: flush debounced state now (native holds a background task assertion). */
   'app.background': { args: void; result: void };
   /** tachinovel://open?… deep link while running → v1's `app.deepLink` event (installed sources only). */
@@ -519,6 +543,41 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   // so a backup never has to load them.
   const animeOff = new SourceSwitches(platform.synced, 'anime/sources-off.json');
   const mangaOff = new SourceSwitches(platform.synced, 'manga/sources-off.json');
+  // Manhwa / Anime update checks (src/core/updates/section-updates.ts): one runner for the pull-to-refresh and the
+  // background run; the sources turned off and the ongoing-only setting apply to both.
+  const sectionUpdates = new SectionUpdateStore({ synced: platform.synced, local: platform.local });
+  const sectionRunOpts = async (section: UpdateSection): Promise<{ disabled: ReadonlySet<string>; ongoingOnly: boolean }> => ({
+    disabled: new Set(await (section === 'manga' ? mangaOff : animeOff).disabled()),
+    ongoingOnly: (await sectionUpdates.settings(section)).ongoingOnly,
+  });
+  /** A finished check: round-robin state (+ the notification total for background runs). */
+  const recordRun = async (section: UpdateSection, r: RoundRobinResult, o: { fullPass: boolean; notify: boolean }): Promise<void> => {
+    await sectionUpdates.setState(section, afterRun(await sectionUpdates.state(section), r, platform.now(), o)).catch((err: unknown) => platform.log('warn', `${section} update check: state not saved: ${errorMessage(err)}`));
+  };
+  /** The background run of one section: when on, due and allowed on this network; the notice when it found something. */
+  const backgroundSection = async (section: UpdateSection, deadline: number, network: string | undefined): Promise<{ section: UpdateSection; title: string; body: string } | null> => {
+    // Never opened (no library file): nothing to check, and the engine is never loaded for it.
+    if (!platform.synced.exists(`${section}/library.json`)) return null;
+    const settings = await sectionUpdates.settings(section);
+    const state = await sectionUpdates.state(section);
+    const why = dueReason(settings, state, platform.now(), network);
+    if (why !== 'due') {
+      platform.log('info', `${section} update check skipped (${why})`);
+      return null;
+    }
+    const opts = { ...(await sectionRunOpts(section)), ...(state.cursor !== undefined ? { cursor: state.cursor } : {}), deadline, concurrency: 2 };
+    const r = section === 'manga' ? await manga.runUpdateCheck(opts) : await (await anime()).runUpdateCheck(opts);
+    await recordRun(section, r, { fullPass: false, notify: true });
+    platform.log('info', `${section} update check: ${r.checked} checked, ${r.failed} failed, ${r.newItems} new${r.complete ? '' : ' (time up; the next run goes on)'}`);
+    if (r.newItems <= 0) return null;
+    const notice = updateNotice(section, (await sectionUpdates.state(section)).pending);
+    return notice ? { section, ...notice } : null;
+  };
+  const updateSection = (v: { section?: unknown } | undefined): UpdateSection => {
+    personal();
+    if (!isUpdateSection(v?.section)) throw Object.assign(new Error('section must be manga or anime'), { code: 'INVALID_ARGS' });
+    return v.section;
+  };
   const mangaTrial = new TrialVerdicts(platform.synced, (line) => platform.log('info', line));
   // One log line per launch with the verdicts so far (the coordinator reads them from app.log).
   if (__FLAVOR__ === 'personal') void mangaTrial.get().catch(() => undefined);
@@ -740,10 +799,31 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       const budget = Math.max(1000, Math.min(args?.budgetMs ?? 25_000, 25_000));
       const check = v1['library.checkUpdates'] as (a: unknown) => Promise<{ newChapters: number }>;
       const timedOut = platform.sleep(budget).then(() => null);
-      const result = await Promise.race([check({}).catch(() => null), timedOut]);
+      // Manhwa and Anime alongside, stopping a moment before the budget so their files are written in time.
+      const deadline = platform.now() + Math.max(500, budget - 1500);
+      const network = typeof args?.network === 'string' ? args.network : undefined;
+      const sections =
+        __FLAVOR__ === 'personal'
+          ? Promise.all(
+              UPDATE_SECTIONS.map((s) =>
+                backgroundSection(s, deadline, network).catch((err: unknown) => {
+                  platform.log('warn', `${s} update check failed: ${errorMessage(err)}`);
+                  return null;
+                }),
+              ),
+            )
+          : Promise.resolve([]);
+      const [result, found] = await Promise.all([Promise.race([check({}).catch(() => null), timedOut]), Promise.race([sections, platform.sleep(budget).then(() => [])])]);
+      const notices: { section: UpdateSection; title: string; body: string }[] = [];
+      for (const n of found) if (n) notices.push(n);
       if (ota) await Promise.race([ota.check({ now: Date.now() }), platform.sleep(5000)]);
       await app.flush();
-      return result ? { newChapters: result.newChapters, checked: true } : { newChapters: 0, checked: false };
+      return { ...(result ? { newChapters: result.newChapters, checked: true } : { newChapters: 0, checked: false }), ...(notices.length ? { notices } : {}) };
+    },
+    'updates.sections.get': (args) => sectionUpdates.settings(updateSection(args)),
+    'updates.sections.set': (args) => sectionUpdates.setSettings(updateSection(args), args?.settings),
+    'updates.sections.seen': async (args) => {
+      await sectionUpdates.seen(updateSection(args));
     },
     'app.background': async () => {
       await app.flush();
@@ -880,10 +960,19 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'manga.progress.set': (args) => mw(() => (sid(args), manga.progressSet(args))),
     'manga.progress.mark': (args) => mw(() => manga.progressMark(sid(args), args.key, args.chapters, args.read === true)),
     'manga.progress.get': (args) => mw(() => manga.progressGet(sid(args), args.key)),
+    'manga.bookmarks.set': (args) => mw(() => manga.bookmarksSet(sid(args), args.key, args.chapterKeys, args.bookmarked === true)),
+    'manga.migrate': (args) => mw(() => (personal(), manga.tracked(typeof args?.to?.sourceId === 'string' ? args.to.sourceId : '', 'user', () => manga.migrate(args)))),
     'manga.history.list': (args) => mw(() => (personal(), manga.historyList(args?.limit))),
     'manga.history.remove': (args) => mw(() => (personal(), manga.historyRemove(args))),
     'manga.updates.list': (args) => mw(() => (personal(), manga.updatesList(args?.limit))),
-    'manga.updates.check': () => mw(() => (personal(), manga.checkUpdates())),
+    // Pull to refresh: the same check as the background run, every series now (state kept so the next run goes on from here).
+    'manga.updates.check': () =>
+      mw(async () => {
+        personal();
+        const r = await manga.runUpdateCheck(await sectionRunOpts('manga'));
+        await recordRun('manga', r, { fullPass: true, notify: false });
+        return { checked: r.checked, newChapters: r.newItems, failed: r.failed };
+      }),
     'manga.import.tachimanga': () => mw(() => (personal(), manga.importTachimanga())),
     'manga.downloads.list': () => md((d) => d.list()),
     'manga.downloads.series': (args) => md((d) => (sid(args), d.series(args.sourceId, args.key))),
@@ -922,9 +1011,16 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'anime.progress.set': (args) => aw((a) => (sid(args), a.progressSet(args))),
     'anime.progress.get': (args) => aw((a) => a.progressGet(sid(args), args.key)),
     'anime.progress.mark': (args) => aw((a) => a.progressMark(sid(args), args.key, args.episodes, args.watched === true)),
+    'anime.bookmarks.set': (args) => aw((a) => a.bookmarksSet(sid(args), args.key, args.episodes, args.bookmarked === true)),
+    'anime.migrate': (args) => aw((a) => a.migrate(args)),
     'anime.history.list': (args) => aw((a) => a.historyList(args?.limit)),
     'anime.history.remove': (args) => aw((a) => a.historyRemove(args)),
-    'anime.updates.list': (args) => aw((a) => a.updates(args?.refresh === true)),
+    'anime.updates.list': (args) =>
+      aw(async (a) => {
+        const refresh = args?.refresh === true;
+        const opts = await sectionRunOpts('anime');
+        return a.updates(refresh, refresh ? { ...opts, onRun: (r) => void recordRun('anime', r, { fullPass: true, notify: false }) } : opts);
+      }),
     'anime.prefs.get': (args) => aw((a) => a.prefsGet(sid(args), args.key)),
     'anime.prefs.set': (args) => aw((a) => a.prefsSet(sid(args), args.key, args.prefs)),
     'anime.settings.get': () => aw((a) => a.settings()),
@@ -950,6 +1046,9 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'anime.downloads.resume': (args) => aw((a) => a.downloads.resume(args?.ids, args?.running)),
     'anime.downloads.remove': (args) => aw((a) => a.downloads.remove(args?.ids)),
     'anime.downloads.local': (args) => aw((a) => a.downloads.local(args?.sourceId, args?.key, args?.episode)),
+    // Auto-download (update checks call it, or AnimeService.animeAutoDownloadNew) and delete after watched.
+    'anime.downloads.autoNew': (args) => aw((a) => a.downloads.autoNew(args)),
+    'anime.downloads.sweep': (args) => aw((a) => a.downloads.sweep(args)),
     // More › Developer › WebAssembly Probe: can this JavaScriptCore run Aidoku sources? Core context + a fresh one.
     'diagnostics.wasmProbe': () =>
       wasmProbeReport({

@@ -14,6 +14,7 @@ import { wasmApi } from '../manga/wasm-probe.ts';
 import { MangaDownloads, type MangaDownloadsDeps } from '../manga/downloads.ts';
 import { adoptImported, applyTachimanga, importTachimanga, readTachimanga } from '../manga/tachimanga.ts';
 import { collectBackup, restoreBackup } from '../backup/sections.ts';
+import { moveHistory, planMigration } from '../manga/migrate.ts';
 
 export type MangaJsLibDeps = Omit<MediaHostDeps, 'loadHtml' | 'wrapHtml' | 'aesCbcDecrypt'>;
 
@@ -31,6 +32,9 @@ export interface MangaHostLib {
   /** The Manhwa / Anime / ERO parts of backups (backup/sections.ts), here for core.js's size budget. */
   collectBackup: typeof collectBackup;
   restoreBackup: typeof restoreBackup;
+  /** Source migration (manga/migrate.ts): the target's reading state and history from the old series'. */
+  planMigration: typeof planMigration;
+  moveHistory: typeof moveHistory;
 }
 
 function createMangaDownloads(deps: MangaDownloadsDeps): MangaDownloads {
@@ -65,4 +69,4 @@ function createJsMangaSource(code: string, deps: MangaJsLibDeps, label?: string)
   );
 }
 
-export { readAidokuPackage, createAidokuSource, createJsMangaSource, createMangaDownloads, readTachimanga, applyTachimanga, importTachimanga, adoptImported, collectBackup, restoreBackup };
+export { readAidokuPackage, createAidokuSource, createJsMangaSource, createMangaDownloads, readTachimanga, applyTachimanga, importTachimanga, adoptImported, collectBackup, restoreBackup, planMigration, moveHistory };

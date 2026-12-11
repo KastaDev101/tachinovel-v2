@@ -15,7 +15,9 @@ import { DemoNote } from './common.tsx';
 import { demoChosen, loadMangaSources, mangaLibrary, setDemoSources } from './data.ts';
 import { MangaSourcesSection } from './sources-settings.tsx';
 import { MODE_LABEL, mangaPrefs, setMangaPrefs } from './prefs.ts';
+import { readerStore, resetSeriesSettings } from './reader-prefs.ts';
 import { MangaDownloadSettings } from './downloads-screen.tsx';
+import { UpdateChecksSection } from '../shell/update-checks.tsx';
 
 /** Back to the shell, on Manhwa › Browse. */
 function toBrowse(): void {
@@ -56,6 +58,8 @@ export function MangaSettingsScreen(): VNode {
             options={[
               { value: 'edges', label: 'Left & Right' },
               { value: 'lr', label: 'L-Shaped' },
+              { value: 'kindle', label: 'Kindle-ish' },
+              { value: 'edge', label: 'Edge' },
               { value: 'off', label: 'Off (bars only)' },
             ]}
             onChange={(v) => setMangaPrefs({ tapZones: v })}
@@ -75,12 +79,18 @@ export function MangaSettingsScreen(): VNode {
             <Row title={`Reset ${Object.keys(p.perSeries).length} Series Modes`} tint onClick={() => setMangaPrefs({ perSeries: {} })} testId="mangaset-reset-modes" />
           </Section>
         )}
+        {Object.keys(readerStore.value.series).length > 0 && (
+          <Section footer="Series with their own reader settings (scale, crop, background…) go back to All Series.">
+            <Row title={`Reset ${Object.keys(readerStore.value.series).length} Series Reader Settings`} tint onClick={() => resetSeriesSettings()} testId="mangaset-reset-reader" />
+          </Section>
+        )}
         <Section header="Content">
           <SwitchRow title="Show 18+ Titles" subtitle="On the Browse home and in the recommendations" checked={p.adult} onChange={(v) => setMangaPrefs({ adult: v })} testId="mangaset-adult" />
         </Section>
         <Section header="Library">
           <Row title="Categories" value={String(mangaLibrary.value?.categories.length ?? 0)} chevron onClick={() => pushV2({ name: 'mangaCategories' })} testId="mangaset-categories" />
         </Section>
+        <UpdateChecksSection section="manga" testPrefix="mangaset" />
         <MangaDownloadSettings />
         <MangaSourcesSection />
         <Section header="Demo" footer="Demo Sources: three made-up sources with generated pages, for trying the reader. No site is contacted.">

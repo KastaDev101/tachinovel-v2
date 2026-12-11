@@ -18,6 +18,8 @@
  *   manga.history.list {limit} → MangaHistoryEntry[]             manga.updates.list {limit} → MangaUpdate[]
  *   manga.updates.check → {newChapters}                          manga.add {url?} / manga.remove {sourceId}
  *   manga.verify {sourceId} → {passed}
+ *   manga.bookmarks.set {sourceId, key, chapterKeys, bookmarked} → {changed}
+ *   manga.migrate {from, to, dryRun?} → MangaMigrateSummary
  */
 
 export interface MangaListing {
@@ -68,7 +70,12 @@ export interface MangaSource {
   /** A candidate the owner is reviewing (Settings › Manhwa › Candidates: Keep / Drop), in `trialRank` order. */
   trial?: boolean;
   trialRank?: number;
+  /** Source groups besides General (Browse chips, Settings › Manhwa › Sources); none = General. */
+  groups?: MangaSourceTag[];
 }
+
+/** A source group an adapter can name, besides General (no groups) and ERO (18+); 'mixed' = General search only. */
+export type MangaSourceTag = 'romance' | 'manga' | 'mixed';
 
 export type MangaViewer = 'webtoon' | 'rtl' | 'ltr';
 
@@ -79,6 +86,8 @@ export interface MangaSummary {
   cover?: string;
   author?: string;
   nsfw?: boolean;
+  /** Other titles it goes by (adapters that give them): the merged screens match series across sources by them too. */
+  altTitles?: string[];
 }
 
 export interface MangaListPage {
@@ -112,6 +121,22 @@ export interface MangaChapter {
   pageCount?: number;
   /** Every page is saved on this phone (Manhwa › Downloads). */
   downloaded?: boolean;
+  /** Bookmarked (the chapter list's Bookmarked filter). */
+  bookmarked?: boolean;
+}
+
+/**
+ * manga.migrate {from: {sourceId, key, title}, to: {sourceId, key, title, cover?, author?}, dryRun?}: what moving the
+ * series carries (a dry run counts it without changing anything). `entry`: the library entry on the target.
+ */
+export interface MangaMigrateSummary {
+  chapters: number;
+  read: number;
+  carried: number;
+  bookmarks: number;
+  bookmarksCarried: number;
+  resume?: { key: string; title: string };
+  entry?: MangaLibraryEntry;
 }
 
 export interface MangaPageImage {

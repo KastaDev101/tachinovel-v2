@@ -23,11 +23,13 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import path from 'node:path';
 import { packagesFromInputs, readNotices, reflow } from './third-party.ts';
 import { appShellPlugin, corePatches, licensesPatch, PC_NARRATOR_PATCHES, phoneClientPlugin, root, v1AliasPlugin, v1PatchPlugin, v1Root, v1Src } from './v1.ts';
-import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_MORE_CHUNK, ANIME_SCRIPT, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MORE_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, type UiChunk } from './ui-chunk.ts';
+import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_SCRIPT, MANGA_BROWSE_CHUNK, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, type UiChunk } from './ui-chunk.ts';
 import { audioPatches } from './v1-audio.ts';
+import { tabPatches } from './v1-tabs.ts';
 import { otaPatches } from './v1-ota.ts';
 import { backupPatches } from './v1-backup.ts';
 import { qaPatches } from './v1-qa.ts';
+import { shellPatches } from './v1-shell.ts';
 import { wordingPatches } from './v1-wording.ts';
 
 export type Flavor = 'personal' | 'store';
@@ -74,6 +76,12 @@ const BUDGETS_KB: Record<string, number> = {
   // Below ui-manga.js (2026-12-10 split, tools/ui-chunk.ts), each loaded on first use:
   // Manhwa › More › Downloads, Manhwa Settings (+ Sources, download settings), Categories, For You (20.9 KB).
   [MANGA_MORE_CHUNK.script]: 30,
+  // Manhwa › Migrate (2026-12-10): one series, a library selection or a whole source to other sources, with the
+  // shared search-and-pick screens (src/ui/migrate); its own script so ui-manga-more.js keeps its budget.
+  [MANGA_MIGRATE_CHUNK.script]: 30,
+  // Manhwa › Browse, layout C (2026-12-10): group pills, the discovery home per group, the endless grid; fetched as
+  // soon as Manhwa opens.
+  [MANGA_BROWSE_CHUNK.script]: 30,
   // Demo Sources: the made-up sources and the download engine the demo runs (src/core/manga/downloads.ts; 31.5 KB).
   [MANGA_DEMO_CHUNK.script]: 40,
   // The Anime screens and the web fallback player, loaded on first use (tools/ui-chunk.ts), 2026-12-10.
@@ -83,6 +91,8 @@ const BUDGETS_KB: Record<string, number> = {
   [ANIME_SCRIPT]: 180,
   // Below ui-anime.js (2026-12-10 split), each loaded on first use: Anime › Downloads and Settings › Anime (16.5 KB).
   [ANIME_MORE_CHUNK.script]: 25,
+  // Anime › Migrate (2026-12-10): the same shared screens (src/ui/migrate) with the Anime side.
+  [ANIME_MIGRATE_CHUNK.script]: 30,
   // The Anime demo: the real engine (src/core/anime/service.ts + downloads.ts, the request pacer) on a browser
   // store and the made-up site (46.8 KB).
   [ANIME_DEMO_CHUNK.script]: 60,
@@ -221,7 +231,7 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
       phoneClientPlugin(),
       appShellPlugin(),
       shareInPlugin(sharedAll),
-      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...audioPatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
+      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...audioPatches(), ...tabPatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
     ],
     jsx: 'automatic',
     jsxImportSource: 'preact',
@@ -349,8 +359,10 @@ export function parseArgs(argv: string[]): BuildOptions {
  * `packages`: the npm packages bundled into www/ (UI, core, lazy libraries); tests/third-party.test.ts
  * checks each has a notice in THIRD_PARTY_NOTICES.md. Built-in plugins keep their libraries external.
  */
-export async function buildAll(opts: BuildOptions): Promise<{ info: BuildInfo; sizes: SizeRow[]; packages: string[] }> {
-  const info = buildInfo(opts);
+export async function buildAll(opts: BuildOptions, fixedInfo?: BuildInfo): Promise<{ info: BuildInfo; sizes: SizeRow[]; packages: string[] }> {
+  // `fixedInfo`: Live Reload (tools/dev-phone.ts) keeps one stamp for every rebuild, so core.js only changes when core
+  // code does (a UI-only change then reloads the page without restarting the core).
+  const info = fixedInfo ?? buildInfo(opts);
   const packages = new Set<string>();
   const out = opts.outDir;
   rmSync(out, { recursive: true, force: true });

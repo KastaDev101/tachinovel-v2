@@ -2,7 +2,8 @@
 import type { TabName } from '@v1/ui/state/nav.ts';
 
 export type SectionId = 'novels' | 'manhwa' | 'anime' | 'ero' | 'settings';
-export type MangaTab = 'library' | 'updates' | 'browse' | 'history' | 'more';
+/** Every section's bar is Library · Browse · Downloads · History · More (owner, 2026-12-10: no Updates tab). */
+export type MangaTab = 'library' | 'browse' | 'downloads' | 'history' | 'more';
 /** Anime's bar (owner, 2026-12-10): no Updates tab (new episodes show in Library); Downloads is a tab. */
 export type AnimeTab = 'library' | 'browse' | 'downloads' | 'history' | 'more';
 export type EroTab = 'home' | 'saved' | 'downloads' | 'recent' | 'watch';
@@ -40,7 +41,8 @@ export interface SavedSections {
 }
 
 const NOVEL_TABS: readonly TabName[] = ['library', 'updates', 'browse', 'history', 'more'];
-const MANGA_TABS: readonly MangaTab[] = ['library', 'updates', 'browse', 'history', 'more'];
+// Web Novels' Downloads tab is v1's 'updates' slot (src/ui/shell/novel-tabs.tsx). Manhwa's old 'updates' → Library.
+const MANGA_TABS: readonly MangaTab[] = ['library', 'browse', 'downloads', 'history', 'more'];
 const ANIME_TABS: readonly AnimeTab[] = ['library', 'browse', 'downloads', 'history', 'more'];
 const ERO_TABS: readonly EroTab[] = ['home', 'saved', 'downloads', 'recent', 'watch'];
 

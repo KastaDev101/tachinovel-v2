@@ -1,8 +1,8 @@
 //
 //  AnimePlayerControls.swift — the anime player's on-screen controls (views and layout only; the controller in
-//  AnimePlayerViewController.swift wires them): close, titles, subtitles / settings menus, AirPlay, picture in
-//  picture, back / play / forward, Sub | Dub, the scrubber with its preview, Next Episode; plus the Skip button
-//  and the Up Next card, which also show while the controls are hidden.
+//  AnimePlayerViewController.swift wires them): close, titles, lock, subtitles / settings menus, AirPlay, picture in
+//  picture, back / play / forward (by the Settings › Anime step), Sub | Dub, the scrubber with its preview, Next
+//  Episode; plus the Skip button and the Up Next card, which also show while the controls are hidden.
 //
 
 import AVKit
@@ -14,6 +14,7 @@ final class AnimePlayerControls: UIView {
     let captionsButton = AnimePlayerControls.iconButton("captions.bubble", size: 20, label: "Subtitles")
     let settingsButton = AnimePlayerControls.iconButton("gearshape", size: 20, label: "Quality and speed")
     let pipButton = AnimePlayerControls.iconButton("pip.enter", size: 20, label: "Picture in Picture")
+    let lockButton = AnimePlayerControls.iconButton("lock", size: 19, label: "Lock the screen")
     let routePicker = AVRoutePickerView()
     let seriesLabel = UILabel()
     let titleLabel = UILabel()
@@ -72,6 +73,15 @@ final class AnimePlayerControls: UIView {
         return button
     }
 
+    /// The back / forward buttons jump `step` seconds (5, 10, 15 or 30: the symbols that exist).
+    func setStep(_ step: Int) {
+        let config = UIImage.SymbolConfiguration(pointSize: 30, weight: .semibold)
+        back10.setImage(UIImage(systemName: "gobackward.\(step)", withConfiguration: config), for: .normal)
+        fwd10.setImage(UIImage(systemName: "goforward.\(step)", withConfiguration: config), for: .normal)
+        back10.accessibilityLabel = "Back \(step) seconds"
+        fwd10.accessibilityLabel = "Forward \(step) seconds"
+    }
+
     func setPlaying(_ playing: Bool) {
         let name = playing ? "pause.fill" : "play.fill"
         playPause.setImage(UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: 40, weight: .semibold)), for: .normal)
@@ -89,7 +99,7 @@ final class AnimePlayerControls: UIView {
         routePicker.tintColor = .white
         routePicker.activeTintColor = .systemBlue
         routePicker.prioritizesVideoDevices = true
-        let top = UIStackView(arrangedSubviews: [closeButton, titles, pipButton, routePicker, captionsButton, settingsButton])
+        let top = UIStackView(arrangedSubviews: [closeButton, titles, lockButton, pipButton, routePicker, captionsButton, settingsButton])
         top.alignment = .center
         top.spacing = 6
         titles.setContentHuggingPriority(.defaultLow, for: .horizontal)

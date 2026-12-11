@@ -57,6 +57,14 @@ if [ -n "${IOS_DIST_P12_BASE64:-}" ] && [ -n "${IOS_PROFILE_BASE64:-}" ]; then
   EXTRA_ARCHIVE=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=Apple Distribution" "PROVISIONING_PROFILE_SPECIFIER=$PROFILE_NAME")
 fi
 
+# Live Reload (Settings › Developer, LiveReload.swift) is personal-flavor only: the store build carries neither its
+# local-network permission text nor its local-networking ATS key.
+if [ "${FLAVOR:-personal}" != "personal" ]; then
+  for key in NSLocalNetworkUsageDescription NSAppTransportSecurity; do
+    /usr/libexec/PlistBuddy -c "Delete :$key" ios/App/App/Info.plist 2>/dev/null || true
+  done
+fi
+
 # ExportOptions: upload straight to App Store Connect (TestFlight picks the build up after processing).
 EXPORT_OPTIONS="$OUT/ExportOptions.plist"
 cat > "$EXPORT_OPTIONS" <<PLIST

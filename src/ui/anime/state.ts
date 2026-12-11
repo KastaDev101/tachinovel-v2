@@ -21,7 +21,7 @@ export const animeDemo = signal(demoSaved());
 export const animeDemoChosen = signal(demoSaved());
 export const animeLibrary = signal<AnimeLibraryEntry[] | null>(null);
 export const animeSources = signal<AnimeSourceInfo[] | null>(null);
-/** New episodes for the Updates tab's badge. */
+/** New episodes found since the Library was last on screen (the Library tab's dot). */
 export const animeNewEpisodes = signal(0);
 /** Bumped when watch progress or the library changed (Updates / History / series pages reload when shown). */
 export const animeVersion = signal(0);

@@ -563,6 +563,8 @@ export async function demoCall<T>(method: string, raw: unknown): Promise<T> {
     'anime.progress.set': () => s.progressSet(a as never),
     'anime.progress.get': () => s.progressGet(a.sourceId, a.key),
     'anime.progress.mark': () => s.progressMark(a.sourceId, a.key, a['episodes'], a['watched'] === true),
+    'anime.bookmarks.set': () => s.bookmarksSet(a.sourceId, a.key, a['episodes'], a['bookmarked'] === true),
+    'anime.migrate': () => s.migrate(raw as never),
     'anime.history.list': () => s.historyList(a['limit'] as number),
     'anime.history.remove': () => s.historyRemove(a),
     'anime.updates.list': () => s.updates(a['refresh'] === true),
@@ -579,6 +581,8 @@ export async function demoCall<T>(method: string, raw: unknown): Promise<T> {
     'anime.downloads.resume': () => s.downloads.resume(a['ids'], a['running']),
     'anime.downloads.remove': () => s.downloads.remove(a['ids']),
     'anime.downloads.local': () => s.downloads.local(a.sourceId, a.key, a['episode']),
+    'anime.downloads.autoNew': () => s.downloads.autoNew(raw),
+    'anime.downloads.sweep': () => s.downloads.sweep(raw),
   };
   const run = table[method];
   if (!run) throw Object.assign(new Error(`Unknown method ${method}`), { code: 'UNKNOWN_METHOD' });

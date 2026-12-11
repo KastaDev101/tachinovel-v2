@@ -750,6 +750,91 @@
   right: 14%;
 }
 
+/* The brightness swipe: the page can't set the screen's brightness, so it dims the picture. */
+.an-dim {
+  position: absolute;
+  inset: 0;
+  background: #000;
+  pointer-events: none;
+}
+
+/* A swipe's level (brightness, volume) or a drag's seek target, mid-screen while it moves. */
+.an-hud {
+  position: absolute;
+  z-index: 4;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 150px;
+  padding: 10px 16px;
+  border-radius: 14px;
+  background: rgb(0 0 0 / 0.62);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.an-hud[data-kind='seek'] {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.an-hud-delta {
+  color: rgb(255 255 255 / 0.7);
+  font-size: 13px;
+}
+
+.an-hud-bar {
+  position: relative;
+  flex: 1;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 0.3);
+}
+
+.an-hud-bar > span {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: #fff;
+}
+
+/* Locked: one layer over everything takes every touch; a press and hold unlocks. */
+.an-lock-shield {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.an-lock-hint {
+  position: absolute;
+  top: calc(var(--safe-top, 0px) + 14px);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.62);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateX(-50%);
+  transition: opacity 0.2s ease-out;
+}
+
+.an-lock-hint.is-on {
+  opacity: 1;
+}
+
 @keyframes an-flash {
   0% {
     opacity: 0;
@@ -1228,4 +1313,40 @@
 .an-dl.is-paused .an-lrow-title,
 .an-dl.is-failed .an-lrow-title {
   color: var(--label-2);
+}
+
+/* Episode select mode and bookmarks (series.tsx). */
+.an-select-bar {
+  position: absolute;
+  right: var(--gutter);
+  bottom: calc(var(--safe-bottom) + 14px);
+  left: var(--gutter);
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 58px;
+  padding: 0 8px;
+  border-radius: 18px;
+  background: var(--bg-elevated, var(--bg-2));
+  box-shadow: var(--shadow-float);
+}
+
+.an-select-bar .btn {
+  min-height: 44px;
+}
+
+/* the whole row (episode and its download button) is tinted while picked */
+.an-ep-wrap.is-selected {
+  background: var(--tint-container, var(--fill));
+}
+
+.an-ep-bookmark {
+  margin-left: 4px;
+  color: var(--tint);
+}
+
+.an-sort.is-on {
+  color: var(--tint);
 }

@@ -4,11 +4,12 @@
  * Manhwa opens. What it imports from ui-manga.js (data, downloads queue, prefs) is that script's own copy, handed over
  * through chunk-registry.ts; what it imports from the main bundle comes through shared-registry.ts.
  */
+import { MangaAlsoOnList } from './also-on-sheet.tsx';
 import { MangaCategoriesScreen } from './categories.tsx';
 import { MangaDownloadsScreen } from './downloads-screen.tsx';
 import { MangaForYouScreen, MangaSettingsScreen } from './settings.tsx';
 
-export const mangaMoreUi = { MangaForYouScreen, MangaDownloadsScreen, MangaSettingsScreen, MangaCategoriesScreen };
+export const mangaMoreUi = { MangaForYouScreen, MangaDownloadsScreen, MangaSettingsScreen, MangaCategoriesScreen, MangaAlsoOnList };
 export type MangaMoreUi = typeof mangaMoreUi;
 
 (globalThis as { __tnMangaMoreUi?: MangaMoreUi }).__tnMangaMoreUi = mangaMoreUi;

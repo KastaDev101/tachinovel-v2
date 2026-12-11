@@ -53,7 +53,12 @@ final class NativeHTTP {
         let timeout = max(1, (req.timeoutMs ?? 15_000) / 1000)
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = (req.method ?? "GET").uppercased()
-        for (k, v) in req.headers ?? [:] { request.setValue(v, forHTTPHeaderField: k) }
+        for (k, v) in req.headers ?? [:] {
+            // The core's fixed default agent becomes the app's real one (BrowserFetcher.swift): the web views send it
+            // too, so a site check's clearance cookie (bound to the agent) is valid for these requests.
+            let value = k.lowercased() == "user-agent" && v == legacyUserAgent ? pluginUserAgent : v
+            request.setValue(value, forHTTPHeaderField: k)
+        }
         if let body = req.body { request.httpBody = Data(body.utf8) }
         let wantsBase64 = req.responseType == "base64"
 

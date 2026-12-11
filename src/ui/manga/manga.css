@@ -233,6 +233,94 @@ button.mg-transition {
   max-width: 50%;
 }
 
+/* Scale (reader-prefs.ts): every mode but Fit Screen lets a page bigger than the screen scroll inside its spread.
+   Sizes are in viewport units because the spread's own size depends on the page. */
+.mg-paged {
+  --mg-h: calc(100dvh - var(--safe-top) - var(--safe-bottom));
+}
+
+.mg-paged:not(.fit-screen) .mg-spread {
+  display: block;
+  overflow: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mg-paged:not(.fit-screen) .mg-zoom {
+  width: max-content;
+  height: max-content;
+  min-width: 100%;
+  min-height: 100%;
+}
+
+.mg-paged:not(.fit-screen) .mg-zoom .mg-page {
+  max-width: none;
+  max-height: none;
+}
+
+.fit-width .mg-zoom .mg-page {
+  width: 100vw;
+}
+
+.fit-width .mg-zoom.is-double .mg-page {
+  width: 50vw;
+}
+
+.fit-height .mg-zoom .mg-page,
+.fit-smart .mg-zoom .mg-page.is-wide {
+  width: auto;
+  height: var(--mg-h);
+}
+
+.fit-smart .mg-zoom .mg-page:not(.is-wide) {
+  max-width: 100vw;
+  max-height: var(--mg-h);
+}
+
+.fit-smart .mg-zoom.is-double .mg-page:not(.is-wide) {
+  max-width: 50vw;
+}
+
+/* Webtoon side padding, and the strip hides what a side-cropped page leaves outside it. */
+.mg-strip {
+  overflow: hidden;
+  padding-right: var(--mg-side, 0);
+  padding-left: var(--mg-side, 0);
+}
+
+/* Crop Borders, paged: the page waits (invisible) a moment for its crop on the first look. */
+.mg-page.is-hold {
+  opacity: 0;
+}
+
+/* Background (white, or Auto on a light page edge): the reader's own text turns dark; the bars stay as they are. */
+.mg-reader.is-lightbg .mg-scroll,
+.mg-reader.is-lightbg .mg-paged {
+  --rd-fg: #1c1c1e;
+  --rd-fg2: rgba(60, 60, 67, 0.7);
+  --rd-sep: rgba(60, 60, 67, 0.3);
+}
+
+.mg-reader.is-gray .mg-strip,
+.mg-reader.is-gray .mg-track {
+  filter: grayscale(1);
+}
+
+.mg-pagenum {
+  pointer-events: none;
+}
+
+.mg-auto {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px 6px;
+}
+
+.mg-auto .slider {
+  flex: 1;
+}
+
 .mg-endcard {
   display: flex;
   flex-direction: column;
@@ -408,4 +496,120 @@ button.mg-transition {
 
 .mg-dl-row.is-failed .row-subtitle {
   color: var(--red, #ff3b30);
+}
+
+/* Chapter bookmarks (series.tsx) and the select bar's more button (chapter-downloads.tsx). */
+.chapter-bookmark {
+  flex: none;
+  margin-left: 6px;
+  color: var(--tint);
+}
+
+.mg-select-more {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* Source-group chips (group-chips.tsx): Browse's modes, Settings › Manhwa › Sources' segments. The padding leaves room
+   for each chip's 44-tall tap area (shell.css) inside the scrolling row. */
+.mg-group-chips {
+  gap: 8px;
+  margin-inline: calc(-1 * var(--gutter));
+  padding: 8px var(--gutter);
+  margin-block: -8px;
+}
+
+/* Merged Browse tiles (discover.tsx): the shown source's logo in the cover's top-right corner, "+N" more sources. */
+.mg-tile-src {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  pointer-events: none;
+}
+
+.mg-tile-src .mg-srcicon {
+  font-size: 11px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.mg-tile-more {
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+/* Search: "Results from 5 of 6 sources" and the ones that couldn't be searched. */
+.mg-gs-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding: 2px 16px 10px;
+  font-size: 13px;
+  color: var(--label-2);
+}
+
+.mg-gs-fails {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--tint);
+  font-size: 13px;
+}
+
+.mg-gs-errors {
+  flex-basis: 100%;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.mg-recent-icon {
+  color: var(--label-2);
+}
+
+/* Series page: "Also on" (the same series on other sources). */
+.mg-also-badges {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.mg-also-row .row-subtitle {
+  font-variant-numeric: tabular-nums;
+}
+
+.mg-pref-star {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  color: var(--label-3);
+}
+
+.mg-pref-star.is-on {
+  color: var(--yellow);
+}
+
+.mg-pref-star.mg-also-star {
+  width: auto;
+  height: auto;
+  margin-left: 4px;
+  vertical-align: -1px;
 }

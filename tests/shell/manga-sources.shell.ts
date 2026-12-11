@@ -1,8 +1,10 @@
 /**
  * Settings › Manhwa sources and the 18+ rules in the built UI (PC shell, personal flavor, Demo Sources on: made-up
  * sources only, no site is contacted):
- * - the All · General · ERO segments (ERO = 18+ sources) and Candidates (trial sources in review order, Keep / Drop);
- * - Browse's ERO chip (18+ sources only), gone with Show 18+ Titles off;
+ * - the All · General · Romance · Manga · ERO chips (ERO = 18+ sources; Romance / Manga = the source's groups) and
+ *   Candidates (trial sources in review order, Keep / Drop);
+ * - Browse's group pills General · Romance · Manga · ERO 18+: each fills its home from its sources only; ERO (and the
+ *   18+ Romance demo source) gone with Show 18+ Titles off, falling back to General;
  * - a library series whose source is gone stays, labelled "Source removed".
  */
 import path from 'node:path';
@@ -49,7 +51,7 @@ describe('Manhwa sources: ERO, Candidates, Source removed (PC shell, demo source
     await buildAll({ flavor: 'personal', ads: false, dev: false, outDir: www });
     shell = await startPcShell({
       wwwDir: www,
-      // The one action sheet (a series whose source is gone): Find in Other Sources.
+      // The one action sheet (a series whose source is gone): Migrate to Another Source.
       core: { routes: {}, answers: [0] },
       initStorage: { 'tachinovel.v2.manga.demoOn': '1', 'tachinovel.v2.manga.demoCandidates': '1', 'tachinovel.v2.manga.demo': DEMO_STATE, 'tachinovel.v2.readerTips': '1' },
     });
@@ -64,28 +66,32 @@ describe('Manhwa sources: ERO, Candidates, Source removed (PC shell, demo source
     await shell?.close();
   });
 
-  it('a library series whose source is gone stays, labelled Source removed, and offers Find / Remove', async () => {
+  it('a library series whose source is gone stays, labelled Source removed, and offers Migrate / Remove', async () => {
     const lib = pane('library');
     await lib.getByTestId('screen-manga-library').waitFor({ timeout: 10_000 });
     const gone = lib.locator('[data-testid="manga-library-grid"] .grid-hit[data-key="demo-gone:s1"]');
     await gone.waitFor({ timeout: 10_000 });
     await expect.poll(() => gone.locator('.grid-subtitle').textContent(), { timeout: 5000 }).toBe('Source removed');
     expect(await lib.locator('[data-testid="manga-library-grid"] .grid-hit[data-key="demo-webtoon:s0"] .grid-subtitle', { hasText: 'Source removed' }).count()).toBe(0);
-    // Tap: the action sheet (answered: Find in Other Sources) opens a search for its title.
+    // Tap: the action sheet (answered: its first action, Migrate to Another Source) opens the migrate screen.
     await gone.click();
-    await top().getByTestId('screen-manga-search').waitFor({ timeout: 5000 });
+    await top().getByTestId('screen-migrate').waitFor({ timeout: 5000 });
     await back();
   });
 
-  it('segments: All, General (no 18+), ERO (18+ only), Candidates in review order with Keep / Drop', async () => {
+  it('groups: All, General (no 18+, no group), Romance, Manga, ERO (18+ only), Candidates in review order with Keep / Drop', async () => {
     const set = await openSettings();
     const seg = set.getByTestId('manga-source-groups');
-    expect(await seg.locator('.segmented-item').allTextContents()).toEqual(['All', 'General', 'ERO', 'Candidates']);
+    expect(await seg.locator('.mg-group-chip').allTextContents()).toEqual(['All', 'General', 'Romance', 'Manga', 'ERO', 'Candidates']);
     await expect.poll(() => rowIds(set), { timeout: 5000 }).toEqual(['demo-webtoon', 'demo-manga', 'demo-color', 'demo-cand-b', 'demo-cand-a']);
     await seg.getByRole('tab', { name: 'ERO' }).click();
     await expect.poll(() => rowIds(set), { timeout: 5000 }).toEqual(['demo-color']);
+    await seg.getByRole('tab', { name: 'Romance' }).click();
+    await expect.poll(() => rowIds(set), { timeout: 5000 }).toEqual(['demo-color']);
+    await seg.getByRole('tab', { name: 'Manga' }).click();
+    await expect.poll(() => rowIds(set), { timeout: 5000 }).toEqual(['demo-manga']);
     await seg.getByRole('tab', { name: 'General' }).click();
-    await expect.poll(() => rowIds(set), { timeout: 5000 }).toEqual(['demo-webtoon', 'demo-manga', 'demo-cand-b', 'demo-cand-a']);
+    await expect.poll(() => rowIds(set), { timeout: 5000 }).toEqual(['demo-webtoon', 'demo-cand-b', 'demo-cand-a']);
     await seg.getByRole('tab', { name: 'Candidates' }).click();
     await expect.poll(() => rowIds(set), { timeout: 5000 }).toEqual(['demo-cand-a', 'demo-cand-b']);
     await expect.poll(() => set.getByTestId('manga-trial-count').textContent(), { timeout: 5000 }).toContain('0 of 2 reviewed');
@@ -101,25 +107,33 @@ describe('Manhwa sources: ERO, Candidates, Source removed (PC shell, demo source
     await back();
   });
 
-  it('Browse shows an ERO chip (18+ sources only) while Show 18+ Titles is on; off hides it', async () => {
+  it('Browse groups: General by default, each pill fills the home from its own sources; 18+ off drops ERO and falls back', async () => {
     await shell.page.getByTestId('manga-tab-browse').click();
     const b = pane('browse');
-    const chip = b.locator('[data-testid="manga-genres"] [data-testid="discover-genre-chip"][data-genre="ERO"]');
-    await chip.waitFor({ timeout: 15_000 });
-    expect(await b.locator('[data-testid="manga-genres"] [data-testid="discover-genre-chip"]').first().getAttribute('data-genre')).toBe('ERO');
-    await chip.click();
-    const g = top().getByTestId('screen-manga-genre');
-    await g.waitFor({ timeout: 5000 });
-    await expect.poll(() => g.locator('[data-testid="manga-genre-grid"] .grid-hit').count(), { timeout: 10_000 }).toBeGreaterThan(0);
-    const keys = await g.locator('[data-testid="manga-genre-grid"] .grid-hit').evaluateAll((els) => els.map((e) => e.getAttribute('data-key') ?? ''));
-    expect(keys.every((k) => k.startsWith('demo-color:'))).toBe(true);
-    await back();
-    // Show 18+ Titles off: no ERO chip.
+    const modes = b.getByTestId('manga-browse-groups');
+    await modes.waitFor({ timeout: 15_000 });
+    expect(await modes.locator('.mg-pill').allTextContents()).toEqual(['General', 'Romance', 'Manga', 'ERO 18+']);
+    expect(await modes.getAttribute('data-group')).toBe('general');
+    // Each group seen stays mounted (hidden): read the shown one.
+    const popular = () => b.locator('.mg-feed.is-active [data-testid="manga-row-popular"] [data-testid="manga-tile"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-id') ?? ''));
+    const only = async (prefixes: string[]): Promise<boolean> => {
+      const ids = await popular();
+      return ids.length > 0 && ids.every((id) => prefixes.some((p) => id.startsWith(p)));
+    };
+    // General: the untagged sources that are on (demo-cand-b was dropped above, so it is off).
+    await expect.poll(() => only(['demo-webtoon:', 'demo-cand-a:']), { timeout: 15_000 }).toBe(true);
+    await modes.getByRole('tab', { name: 'Manga' }).click();
+    await expect.poll(() => only(['demo-manga:']), { timeout: 15_000 }).toBe(true);
+    await modes.getByRole('tab', { name: 'ERO' }).click();
+    await expect.poll(() => only(['demo-color:']), { timeout: 15_000 }).toBe(true);
+    expect(await shell.page.evaluate(() => localStorage.getItem('tachinovel.v2.manga.browseGroup'))).toBe('ero');
+    // Show 18+ Titles off: ERO and the 18+ Romance demo source go; the saved ERO mode falls back to General.
     const set = await openSettings();
     await set.getByTestId('mangaset-adult').click();
     await back();
     await shell.page.getByTestId('manga-tab-browse').click();
-    await b.locator('[data-testid="manga-genres"] [data-testid="discover-genre-chip"]').first().waitFor({ timeout: 15_000 });
-    expect(await chip.count()).toBe(0);
+    await expect.poll(() => modes.locator('.mg-pill').allTextContents(), { timeout: 15_000 }).toEqual(['General', 'Manga']);
+    expect(await modes.getAttribute('data-group')).toBe('general');
+    await expect.poll(() => only(['demo-webtoon:', 'demo-cand-a:']), { timeout: 15_000 }).toBe(true);
   });
 });

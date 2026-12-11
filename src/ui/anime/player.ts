@@ -14,7 +14,7 @@ import { audioChoices, cleanSkips, firstStream, isWatched, nextEpisode, outroSta
 import { pushV2 } from '../shell/routes.tsx';
 import { animeUiError } from './common.tsx';
 import { animeCall, animeChanged, animeDemo } from './data.ts';
-import { savedCuesFor, savedEpisode } from './downloads.ts';
+import { savedCuesFor, savedEpisode, setAnimePlaying, sweepWatchedDownloads } from './downloads.ts';
 import { adoptNativeFit, videoFit } from '../native/video-fit.ts';
 import { TachiNative, type GalleryPowerState } from '../native/prelude.ts';
 
@@ -53,6 +53,10 @@ export interface NativeOpenOptions {
   savedQuality?: string;
   /** The app-wide Fill / Fit choice (native/video-fit.ts): true = fill the screen. */
   fill: boolean;
+  /** Seconds a double-tap and the back / forward buttons jump (Settings › Anime › Player). */
+  seekStep: number;
+  /** Picture in Picture starts by itself when the app is left during playback. */
+  autoPip: boolean;
 }
 
 interface AnimePlayerPlugin {
@@ -358,6 +362,8 @@ export class PlayerSession {
       maxHeight: qualityCapFor(st, onCellular),
       ...(s.saved ? { savedQuality: s.saved } : {}),
       fill: videoFit() === 'fill',
+      seekStep: st.seekStep || 10,
+      autoPip: st.autoPip !== false,
     };
   }
 }
@@ -440,6 +446,7 @@ async function openNative(session: PlayerSession): Promise<void> {
   if (!opts) return;
   await closeNativeListeners();
   native = session;
+  setAnimePlaying('native', true);
   const h = (p: Promise<PluginListenerHandle>): void => void p.then((x) => nativeHandles.push(x));
   h(AnimePlayer.addListener('progress', (e) => void session.progress(e.position, e.duration, e.paused === true)));
   h(
@@ -467,8 +474,11 @@ async function openNative(session: PlayerSession): Promise<void> {
   h(AnimePlayer.addListener('subtitleTrack', (e) => void session.selectTrack(e.id)));
   h(
     AnimePlayer.addListener('closed', (e) => {
-      void session.progress(e.position, e.duration, true);
-      void closeNativeListeners();
+      // Saved, then delete after watched may take the episode just finished (nothing plays any more).
+      void session
+        .progress(e.position, e.duration, true)
+        .then(() => closeNativeListeners())
+        .then(() => sweepWatchedDownloads());
     }),
   );
   h(AnimePlayer.addListener('error', (e) => showToast(e.message || 'The episode stopped playing', { tone: 'error' })));
@@ -501,5 +511,6 @@ async function closeNativeListeners(): Promise<void> {
   const list = nativeHandles;
   nativeHandles = [];
   native = null;
+  setAnimePlaying('native', false);
   await Promise.all(list.map((x) => x.remove().catch(() => undefined)));
 }

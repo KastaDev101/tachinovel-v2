@@ -245,7 +245,7 @@ about 15 minutes, mostly the first simulator boot.
 |---|---|---|---|
 | `web` | ubuntu | none | typecheck, both flavors, tests, project check |
 | `shell` | ubuntu | none | PC shell test in Playwright's Linux WebKit; artifact `shell-screenshots` |
-| `ios-compile` | macos-26 (Xcode 26.6 default, https://github.com/actions/runner-images) | none | `cap sync` + unsigned simulator build, then the **simulator smoke test** (`ci/ios-sim-smoke.sh`): boot the newest iPhone simulator, install, launch, screenshot first launch / Library / Browse / Updates / History / More (+ a live Stonescape list in the personal flavor); fails if the app is not running afterwards. Artifacts `simulator-screenshots` (incl. `app-log.txt` with the core's os_log lines) and `xcodebuild-simulator-log` |
+| `ios-compile` | macos-26 (Xcode 26.6 default, https://github.com/actions/runner-images) | none | `cap sync` + unsigned simulator build, then the **simulator smoke test** (`ci/ios-sim-smoke.sh`): boot the newest iPhone simulator, install, launch, screenshot first launch / Library / Browse / Downloads / History / More (+ a live Stonescape list in the personal flavor); fails if the app is not running afterwards. Artifacts `simulator-screenshots` (incl. `app-log.txt` with the core's os_log lines) and `xcodebuild-simulator-log` |
 | `ios-ipa` | macos-26 | none | push to `main` / manual only: unsigned **device** build (`iphoneos`, arm64, `CODE_SIGNING_ALLOWED=NO`) packaged as `Payload/App.app` → artifact **`TachiNovel-<version>-<run>-unsigned.ipa`** (uploaded unzipped), for AltStore/SideStore |
 | `testflight` | macos-26 | ASC API key, team id | archive + export with `destination=upload` → App Store Connect → TestFlight; only on tags `v*` or manual dispatch with `upload=true`; skips without secrets |
 
@@ -280,7 +280,18 @@ Build numbers come from `GITHUB_RUN_NUMBER`.
 - **Library updates:** `BGAppRefreshTask` (~30 s at system-chosen times,
   https://developer.apple.com/documentation/backgroundtasks/choosing-background-strategies-for-your-app)
   runs v1's update check with a 22–25 s budget and posts a local notification (provisional
-  authorization: quiet delivery, no prompt). Capacitor's notification delegate is left alone.
+  authorization: quiet delivery, no prompt). Capacitor's notification delegate is left alone; taps reach
+  `UpdateNotices` as its local-notification handler and open that section's Updates (LaunchActions "updates.<section>").
+- **Manhwa / Anime updates** (personal flavor, `src/core/updates/`): the same run checks them alongside when on and due
+  (Settings › Manhwa / Anime › Update Checks: on/off, interval 4 h–weekly, Wi-Fi only, ongoing only). One scheduler
+  (`round-robin.ts`) for the pull-to-refresh and the background: a few series at a time, a deadline, and a cursor so a run
+  the budget cut short goes on next time. Sources turned off or not installed are skipped. One notification per section
+  with its running total since the Library was last on screen ("3 new chapters in 2 series"), replacing the previous one.
+- **No Updates tabs** (owner, 2026-12-10): every section's bar is Library · Browse · Downloads · History · More. New
+  chapters show as the covers' unread badges, a Library filter "New Chapters" (unread, found this week), and a dot on the
+  Library tab (found since the Library was last on screen); a notification tap opens that Library with the filter on.
+  Web Novels' Downloads tab is v1's More › Downloads page in v1's 'updates' slot (`src/ui/shell/novel-tabs.tsx`,
+  patches in `tools/v1-tabs.ts`); Anime's new episodes are the row at the top of its Library.
 - **Chapter audio (audio downloads, "Prepare for the drive"):** `BGProcessingTask` `app.tachinovel.drive-prep`
   (Native/Narration/DrivePrep.swift). It needs external power when every request waits for charging, and the network
   only while a chapter's text still has to be fetched (texts are saved with the render's work). Renders are resumable

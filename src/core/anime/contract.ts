@@ -366,6 +366,18 @@ export interface AnimeSeriesProgress {
   /** By episode number (as a string key). */
   episodes: Record<string, AnimeEpisodeProgress>;
   last?: number;
+  /** Bookmarked episode numbers (the episode list's Bookmarked filter); synced and in backups (unioned on merge). */
+  bookmarks?: number[];
+}
+
+/** anime.migrate: what moving a show to another source carries (episodes match by number; a dry run only counts). */
+export interface AnimeMigrateResult {
+  watched: number;
+  carried: number;
+  bookmarks: number;
+  /** The episode to watch next on the target. */
+  next?: number;
+  entry?: AnimeLibraryEntry;
 }
 
 /** Remembered per series: the last audio picked (starts on sub), auto-skip, subtitle language. */
@@ -374,6 +386,10 @@ export interface AnimeSeriesPrefs {
   autoSkip?: boolean;
   /** Subtitle language code; '' = off. */
   subLang?: string;
+  /** Queue new episodes as they come out (anime/downloads.ts autoNew); unset = Settings › Anime › Downloads. */
+  autoDownload?: boolean;
+  /** Delete saved episodes once watched (anime/downloads.ts sweep); unset = Settings › Anime › Downloads. */
+  deleteAfterWatched?: boolean;
 }
 
 export interface AnimeHistoryEntry {
@@ -394,6 +410,8 @@ export interface AnimeUpdateEntry extends AnimeAiring {
   name: string;
   /** This episode is already watched. */
   watched: boolean;
+  /** When this phone first saw it (ms): the badge counts what was found since New Episodes was last opened. */
+  foundAt?: number;
 }
 
 export type AnimeQuality = 'auto' | '1080' | '720' | '480';
@@ -430,6 +448,18 @@ export interface AnimeSettings {
   downloadQuality: AnimeQuality;
   /** Downloads wait for Wi-Fi (never use cellular). On by default. */
   downloadWifiOnly: boolean;
+  /** Seconds a double-tap (and the player's back / forward buttons) jumps: 5, 10, 15 or 30. */
+  seekStep: number;
+  /** Picture in Picture starts by itself when the app is left during playback. */
+  autoPip: boolean;
+  /** Default for every show without its own choice: queue new episodes of Watching shows as they come out. */
+  autoDownload: boolean;
+  /** Auto-downloaded episodes kept per show, the newest ones (0 = no limit). Episodes saved by hand never count. */
+  autoDownloadKeep: number;
+  /** Default for every show without its own choice: delete a saved episode once it is watched (or 90% played). */
+  deleteAfterWatched: boolean;
+  /** Hours a watched episode stays saved before it is deleted (0 = right after watching). */
+  deleteDelayHours: number;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -476,6 +506,21 @@ export interface AnimeDownload {
   subs?: AnimeSubKind;
   skips?: AnimeSkip[];
   skipsFrom?: 'site' | 'aniskip';
+  /** Queued by auto-download (new episodes): only these count towards (and are trimmed by) the keep-newest limit. */
+  auto?: boolean;
+}
+
+/** A new episode offered to auto-download (the update check knows its number, sometimes its title and still). */
+export type AnimeNewEpisode = number | { number: number; title?: string; image?: string; duration?: number };
+
+/** What auto-download did with the new episodes of one show. */
+export interface AnimeAutoDownloadResult {
+  /** Episodes put in the queue. */
+  queued: number[];
+  /** Older auto-downloaded episodes dropped by the keep-newest limit (their files are deleted by the page). */
+  removed: string[];
+  /** Why nothing was queued: auto-download is off for the show, or nothing new was left to fetch. */
+  reason?: 'off' | 'nothing-new';
 }
 
 /** What the native downloader fetches for one episode (anime.downloads.start). */
@@ -505,6 +550,7 @@ export interface AnimeEpisodeWithState extends AnimeEpisode {
   position?: number;
   /** 0..1 progress for the tile's bar. */
   progress?: number;
+  bookmarked?: boolean;
 }
 
 export interface AnimeDetailsResult extends AnimeDetails {
@@ -559,6 +605,16 @@ export interface AnimeMethods {
   };
   'anime.progress.get': { args: { sourceId: string; key: string }; result: AnimeSeriesProgress };
   'anime.progress.mark': { args: { sourceId: string; key: string; episodes: number[]; watched: boolean }; result: { changed: number } };
+  /** Bookmark / un-bookmark episodes (the episode list's long-press and select mode). */
+  'anime.bookmarks.set': { args: { sourceId: string; key: string; episodes: number[]; bookmarked: boolean }; result: { changed: number } };
+  /**
+   * Move a show to another source (a "Source removed" one too): watched marks, positions and bookmarks by episode
+   * number, its list and dates, history rows and the show's own audio/subtitle choices. `dryRun`: count only.
+   */
+  'anime.migrate': {
+    args: { from: { sourceId: string; key: string }; to: { sourceId: string; entry: AnimeEntry }; dryRun?: boolean };
+    result: AnimeMigrateResult;
+  };
   'anime.history.list': { args: { limit?: number } | undefined; result: AnimeHistoryEntry[] };
   'anime.history.remove': { args: { sourceId: string; key: string } | { all: true }; result: { removed: number } };
   /** New episodes for library series (each source's "recent" feed, one request per source, cached 10 min). */
@@ -601,6 +657,21 @@ export interface AnimeMethods {
   'anime.downloads.resume': { args: { ids: string[]; running?: string[] }; result: { changed: number } };
   /** Forget downloads (queued, failed or saved) and their subtitles; the UI deletes the native files. */
   'anime.downloads.remove': { args: { ids: string[] }; result: { removed: string[] } };
+  /**
+   * Auto-download: queue the new episodes of one show (`seriesId` = sourceId + U+0001 + key, or sourceId and key) when
+   * auto-download is on for it, in its sub/dub at the download quality, newest first up to the keep limit. Called by
+   * the update check (manual refresh and background); each episode number is offered once, so a deleted one stays gone.
+   */
+  'anime.downloads.autoNew': {
+    args: { seriesId?: string; sourceId?: string; key?: string; newEpisodes: AnimeNewEpisode[]; name?: string; cover?: string; mal?: number };
+    result: AnimeAutoDownloadResult;
+  };
+  /**
+   * Delete after watched: drops saved episodes that are watched (or 90% played) once the delay has passed, plus
+   * anything trimmed earlier while the page was away. Returns every dropped id: the page deletes their files.
+   * `settled` = no episode is playing (else episodes played in the last 10 minutes are left alone).
+   */
+  'anime.downloads.sweep': { args: { settled?: boolean } | undefined; result: { removed: string[] } };
   /** A saved episode to play offline (its file, subtitle cues and skip times), or null. */
   'anime.downloads.local': { args: { sourceId: string; key: string; episode: number }; result: { item: AnimeDownload; cues: AnimeCue[] } | null };
 }

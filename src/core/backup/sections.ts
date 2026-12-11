@@ -4,6 +4,8 @@
  * "<store>/<path>"), plus the screen settings the web view keeps (ui-keys.ts, keyed "ui/<key>"). Downloaded files,
  * download queues, caches and installed source code are never in it.
  *
+ * Bookmarks (chapters and episodes) live in the progress files: they travel with them and are unioned on merge.
+ *
  * Restore, per section the backup holds (a section it doesn't hold is left alone, e.g. ERO when it was left out):
  *   replace  every file of the section becomes the backup's (files the backup lacks are removed);
  *   merge    current data is kept and the backup's is folded in: lists are unioned (newer wins per item), reads and
@@ -77,11 +79,13 @@ const mark = (readField: string) => (c: unknown, b: unknown): unknown => {
   return { ...newer, [readField]: x[readField] === true || y[readField] === true };
 };
 
-const seriesMarks = (inner: string, readField: string, last: string) => (c: unknown, b: unknown): unknown => {
+/** A series' progress: marks per chapter/episode unioned, this device's last one, bookmarks (`books`) unioned. */
+const seriesMarks = (inner: string, readField: string, last: string, books?: string) => (c: unknown, b: unknown): unknown => {
   const x = obj(c);
   const y = obj(b);
   const merged = rec(inner, mark(readField))(x, y);
-  return { ...merged, ...(x[last] !== undefined ? { [last]: x[last] } : y[last] !== undefined ? { [last]: y[last] } : {}) };
+  const marks = books ? [...new Set([...vals(x[books]), ...vals(y[books])])].filter((k) => typeof k === 'string' || typeof k === 'number') : [];
+  return { ...merged, ...(x[last] !== undefined ? { [last]: x[last] } : y[last] !== undefined ? { [last]: y[last] } : {}), ...(books && marks.length ? { [books]: marks } : {}) };
 };
 
 /** An array value as unknown[] (anything else: empty). */
@@ -117,16 +121,18 @@ interface Spec {
 const SPECS: Record<BackupSection, Spec[]> = {
   manga: [
     { store: 'synced', path: 'manga/library.json', merge: mangaLibrary },
-    { store: 'synced', path: 'manga/progress.json', merge: rec('series', seriesMarks('chapters', 'read', 'lastChapterKey')) },
+    { store: 'synced', path: 'manga/progress.json', merge: rec('series', seriesMarks('chapters', 'read', 'lastChapterKey', 'bookmarks')) },
     { store: 'synced', path: 'manga/history.json', merge: list('entries', refKey, 300) },
     { store: 'synced', path: 'manga/trial-verdicts.json', merge: rec('verdicts') },
+    { store: 'synced', path: 'manga/update-settings.json', merge: keepCurrent },
   ],
   anime: [
     { store: 'synced', path: 'anime/library.json', merge: rec('entries') },
-    { store: 'synced', path: 'anime/progress.json', merge: rec('series', seriesMarks('episodes', 'watched', 'last')) },
+    { store: 'synced', path: 'anime/progress.json', merge: rec('series', seriesMarks('episodes', 'watched', 'last', 'bookmarks')) },
     { store: 'synced', path: 'anime/history.json', merge: list('entries', refKey, 300) },
     { store: 'synced', path: 'anime/prefs.json', merge: rec('series') },
     { store: 'synced', path: 'anime/settings.json', merge: keepCurrent },
+    { store: 'synced', path: 'anime/update-settings.json', merge: keepCurrent },
   ],
   ero: [
     { store: 'local', path: 'media/state.json', merge: list('follows', (x) => `${str(x.sourceId)}|${str(obj(x.group).kind)}|${str(obj(x.group).id)}`, 100_000) },

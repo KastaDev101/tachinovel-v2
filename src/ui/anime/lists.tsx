@@ -14,7 +14,8 @@ import type { AnimeHistoryEntry, AnimeUpdateEntry } from '../../core/anime/contr
 import { clock } from '../../core/anime/playback.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { animeImage, DemoNote, nameOf, Poster, ProgressBar, relSeconds, useAnimeReselect, useAsync } from './common.tsx';
-import { animeCall, animeChanged, animeNewEpisodes, animeVersion } from './data.ts';
+import { animeCall, animeChanged, animeVersion, markAnimeUpdatesSeen } from './data.ts';
+import { afterAnimeUpdateCheck } from './downloads.ts';
 import { playEpisode } from './player.ts';
 
 function dayLabel(ms: number, now = Date.now()): string {
@@ -51,7 +52,8 @@ export function AnimeUpdatesScreen(): VNode {
   const r = useAsync(() => animeCall<AnimeUpdateEntry[]>('anime.updates.list'), []);
   useVersionReload(r.reload);
   useEffect(() => {
-    if (r.data) animeNewEpisodes.value = r.data.filter((u) => !u.watched && u.at * 1000 > Date.now() - 7 * 86400_000).length;
+    // Open: what was found so far counts as seen (the badge and the background notification's total start over).
+    if (r.data) markAnimeUpdatesSeen();
   }, [r.data]);
   const groups = useMemo(() => groupByDay(r.data ?? [], (u) => u.at * 1000), [r.data]);
 
@@ -91,7 +93,7 @@ export function AnimeUpdatesScreen(): VNode {
     );
 
   return (
-    <Screen title="New Episodes" back testId="screen-anime-updates" onRefresh={async () => void (await animeCall('anime.updates.list', { refresh: true }).then(() => r.reload()))}>
+    <Screen title="New Episodes" back testId="screen-anime-updates" onRefresh={async () => void (await animeCall('anime.updates.list', { refresh: true }).then(() => Promise.all([r.reload(), afterAnimeUpdateCheck()])))}>
       <DemoNote />
       {body}
       <div class="list-bottom-pad" />

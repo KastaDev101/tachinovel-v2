@@ -20,6 +20,18 @@
   right: calc(12px + var(--safe-right));
 }
 
+/* A Library tab's "new chapters" dot (same place as v1's count badge). */
+.tabbar-dot {
+  position: absolute;
+  top: -1px;
+  left: 21px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--red);
+  box-shadow: 0 0 0 1.5px var(--tabbar-bg, transparent);
+}
+
 .sb-row {
   position: absolute;
   inset: 4px;
@@ -66,6 +78,50 @@
 
 .sb-switch .tabbar-label {
   font-weight: 600;
+}
+
+/* One selected pill that slides between the tabs (section-bar.tsx usePill; a tab swipe drives it with the finger).
+   The tabs' own pills step aside once it is placed. */
+.sb-pill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  border-radius: calc((var(--tab-h) - 8px) / 2);
+  background: var(--tab-selected);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 350ms var(--ease-ios);
+}
+
+.sb-tabs[data-pill] > .sb-pill {
+  opacity: 1;
+}
+
+.sb-tabs[data-pill] > .tabbar-item::before {
+  display: none;
+}
+
+.no-animations .sb-pill {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sb-pill {
+    transition: none;
+  }
+}
+
+/* Tab swipe (tab-swipe.ts): the neighbour beside the finger shows while the swipe runs; only transforms move. */
+.sections-root > .section-pane > .tab-pane[data-swipe-peek] {
+  visibility: visible;
+  content-visibility: visible;
+  background: var(--bg);
+}
+
+.sections-root.is-tab-swiping > .section-pane.is-active > .tab-pane:is(.is-active, [data-swipe-peek]) {
+  will-change: transform;
 }
 
 /* A clear layer over the screen while the switcher is open: a tap anywhere closes it. */
@@ -165,9 +221,13 @@
 }
 
 /* ---- Settings › Manhwa › Sources (manga/sources-settings.tsx; here, not in manga.css, to keep the ui-manga chunk in budget) ---- */
-/* Settings › Manhwa › Sources: All · General · ERO. */
+/* Settings › Manhwa › Sources: All · General · Romance · Manga · ERO · Candidates (a scrolling chip row, edge to edge). */
 .mg-src-groups {
   padding: 8px 16px;
+}
+.mg-src-groups .mg-group-chips {
+  margin-inline: -16px;
+  padding-inline: 16px;
 }
 /* Candidates: Keep / Drop on each row. */
 .mg-trial-btns {

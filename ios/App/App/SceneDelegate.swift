@@ -15,6 +15,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         for context in connectionOptions.urlContexts { DeepLinks.open(context.url) }
         // Started from the app icon's long-press menu (DeveloperOptions.swift: "Voice Speed Test").
         if let item = connectionOptions.shortcutItem { LaunchActions.perform(item) }
+        // Started by a tap on an update notification (BackgroundRefresh.swift): that section's Library, New Chapters on.
+        if let response = connectionOptions.notificationResponse { UpdateNotices.open(response) }
     }
 
     /// The app icon's long-press menu while the app was running.
@@ -48,6 +50,8 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 enum DeepLinks {
     static func open(_ url: URL) {
         if NephisModelPack.handles(url) { return NephisModelPack.open(url) }
+        // tachinovel://live?host=…&code=… from the PC's QR code (npm run dev:phone): Live Reload pairing.
+        if LiveReload.handles(url) { return LiveReload.openLink(url) }
         guard url.scheme == "tachinovel", let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return }
         var args: [String: Any] = [:]
         for item in items {

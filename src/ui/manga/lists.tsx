@@ -1,4 +1,4 @@
-/** Manhwa › Updates (new chapters of library series, by day) and Manhwa › History (what was read, newest first). */
+/** Manhwa › History (what was read, newest first). New chapters show in the Library (no Updates tab since 2026-12-10). */
 import type { VNode } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { toUiError } from '@v1/ui/bridge/client.ts';
@@ -7,17 +7,17 @@ import { Cover } from '@v1/ui/components/cover.tsx';
 import { EmptyState, ErrorState, SkeletonRows } from '@v1/ui/components/feedback.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
-import { dayLabel, groupByDay, timeOfDay } from '@v1/ui/lib/format.ts';
+import { dayLabel, timeOfDay } from '@v1/ui/lib/format.ts';
 import { confirmAlert } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import { pushV2 } from '../shell/routes.tsx';
-import { mangaTab, selectMangaTab } from '../shell/sections.ts';
+import { mangaTab } from '../shell/sections.ts';
 import { DemoNote, useAsync, useMangaReselect } from './common.tsx';
-import { countNew, mangaCall, mangaChanged, mangaUnreadUpdates, mangaVersion, markUpdatesSeen, updatesSeenAt } from './data.ts';
-import type { MangaHistoryEntry, MangaUpdate } from './types.ts';
+import { mangaCall, mangaVersion } from './data.ts';
+import type { MangaHistoryEntry } from './types.ts';
 
 /** Reloads when the tab shows again after something changed (reading, library). */
-function useReloadWhenShown(tab: 'updates' | 'history', reload: () => Promise<void>): void {
+function useReloadWhenShown(tab: 'history', reload: () => Promise<void>): void {
   const seen = useRef(mangaVersion.peek());
   const shown = mangaTab.value === tab;
   const version = mangaVersion.value;
@@ -27,70 +27,6 @@ function useReloadWhenShown(tab: 'updates' | 'history', reload: () => Promise<vo
       void reload();
     }
   }, [shown, version]);
-}
-
-export function MangaUpdatesScreen(): VNode {
-  const data = useAsync(() => mangaCall<MangaUpdate[]>('manga.updates.list', { limit: 200 }), []);
-  useReloadWhenShown('updates', data.reload);
-  const scroller = useRef<HTMLDivElement>(null);
-  useMangaReselect('updates', scroller);
-  // What was new when the tab opened stays marked until it is left; the badge clears.
-  const shown = mangaTab.value === 'updates';
-  const seenAt = useRef(updatesSeenAt());
-  useEffect(() => {
-    if (shown) {
-      seenAt.current = updatesSeenAt();
-      markUpdatesSeen();
-    }
-  }, [shown]);
-  useEffect(() => {
-    if (data.data && !shown) mangaUnreadUpdates.value = countNew(data.data);
-  }, [data.data]);
-  const refresh = async (): Promise<void> => {
-    await mangaCall('manga.updates.check').catch(() => undefined);
-    await data.reload();
-    mangaChanged();
-  };
-  const now = Date.now();
-
-  let body: VNode;
-  if (!data.data && data.status === 'error' && data.error) body = <ErrorState error={data.error} onRetry={() => void data.reload()} />;
-  else if (!data.data) body = <SkeletonRows count={6} thumb />;
-  else if (data.data.length === 0) body = <EmptyState icon="bolt.fill" title="No Updates Yet" message="New chapters of series in your library show up here." action={{ label: 'Browse Sources', onClick: () => selectMangaTab('browse') }} testId="manga-updates-empty" />;
-  else
-    body = (
-      <div class="mg-list" data-testid="manga-updates-list">
-        {groupByDay(data.data, (u) => u.foundAt, now).map((g) => (
-          <div key={g.key}>
-            <div class="day-header upd-day-header">
-              <h3 class="upd-day-label">{g.label}</h3>
-            </div>
-            {g.items.map((u) => (
-              <button
-                type="button"
-                key={`${u.sourceId}:${u.key}:${u.chapterKey}`}
-                class={`media-row upd-main mg-row tap tap-row${u.read === true ? ' is-read' : ''}${u.read === undefined && u.foundAt > seenAt.current ? ' is-new' : ''}`}
-                onClick={() => pushV2({ name: 'mangaReader', sourceId: u.sourceId, key: u.key, chapterKey: u.chapterKey, title: u.title })}
-                data-testid="manga-update-row"
-              >
-                <Cover src={u.cover} title={u.title} class="cover-thumb" />
-                <span class="media-main">
-                  <span class="media-title ellipsis">{u.title}</span>
-                  <span class="media-sub ellipsis">{u.chapterTitle}</span>
-                </span>
-                <span class="media-meta tabular">{timeOfDay(u.foundAt)}</span>
-              </button>
-            ))}
-          </div>
-        ))}
-      </div>
-    );
-  return (
-    <Screen title="Updates" large scrollRef={scroller} onRefresh={refresh} testId="screen-manga-updates">
-      <DemoNote />
-      {body}
-    </Screen>
-  );
 }
 
 export function MangaHistoryScreen(): VNode {

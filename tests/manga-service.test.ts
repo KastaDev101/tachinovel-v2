@@ -370,6 +370,15 @@ describe('MangaService: sources that leave the app file (owner parks them)', () 
     expect(list.find((s) => s.id === 'test.js')?.trial).toBeUndefined();
   });
 
+  it("an adapter's groups reach the source info (known names only); none = no field (General)", async () => {
+    const { svc } = setup();
+    await svc.add({ code: JS_SOURCE.replace("id: 'test.js', name: 'JS Demo'", "id: 'msite95-manga', name: 'Rom', groups: ['romance', 'nope']") });
+    await svc.add({ code: JS_SOURCE });
+    const list = await svc.sources();
+    expect(list.find((s) => s.id === 'msite95-manga')?.groups).toEqual(['romance']);
+    expect(list.find((s) => s.id === 'test.js')?.groups).toBeUndefined();
+  });
+
   it('retired.json: a source parked before the marker knew it is uninstalled once; a copy added by hand later stays', async () => {
     const local = store();
     const first = setup({ local });

@@ -23,9 +23,20 @@ enum WebFetchError: LocalizedError {
     }
 }
 
-/// Keep in sync with v1 src/plugin-host/net.ts IPHONE_SAFARI_UA.
-let pluginUserAgent =
+/// The core's fixed default (v1 src/plugin-host/net.ts IPHONE_SAFARI_UA). NativeHTTP swaps it for `pluginUserAgent`.
+let legacyUserAgent =
     "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.6 Mobile/15E148 Safari/604.1"
+
+/// The app's one user agent: what Safari on THIS iPhone sends (Version = the iOS version; from iOS 26 Safari keeps
+/// "iPhone OS 18_6" in the OS part). Every web view and every native request uses it, because a site check's clearance
+/// cookie is bound to the agent, and a fixed "Version/18.6" on a newer WebKit doesn't match what the page's own script
+/// sees, so Cloudflare's check could loop forever in the verify sheet (12-10: manga site 36 never finished).
+let pluginUserAgent: String = {
+    let v = ProcessInfo.processInfo.operatingSystemVersion
+    let os = v.majorVersion >= 26 ? "18_6" : "\(v.majorVersion)_\(v.minorVersion)"
+    return "Mozilla/5.0 (iPhone; CPU iPhone OS \(os) like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) " +
+        "Version/\(v.majorVersion).\(v.minorVersion) Mobile/15E148 Safari/604.1"
+}()
 
 private let challengeCheckJS =
     "(function(){var t=document.title||'';var cf=/just a moment|attention required|checking your browser|please wait|verify you are human/i.test(t)" +
@@ -427,11 +438,23 @@ private final class RenderJob {
     }
 }
 
-/// Visible "solve the browser check" sheet (sources.solveChallenge).
+/// Visible "solve the browser check" sheet (sources.solveChallenge). The user passes the check himself; the sheet only
+/// watches: a check that was on screen and is gone on two looks a second apart closes it by itself as passed (12-10:
+/// it used to wait for Done, and Done also wanted the page fully loaded, which a site's app page may never report).
+/// Pages that never showed a check (a chapter read on its site) stay open until Done.
 final class ChallengeViewController: UIViewController {
     private let url: URL
     private let completion: (Bool) -> Void
     private let web: WKWebView
+    private var sawCheck = false
+    private var clearLooks = 0
+    private var answered = false
+
+    /// A bot check's title or markup still on screen (the page's own load state doesn't matter here).
+    private static let checkShownJS =
+        "(function(){var t=document.title||'';return (/just a moment|attention required|checking your browser|verify you are human/i.test(t)" +
+        "||!!document.querySelector('#challenge-form,#challenge-stage,#cf-challenge-running,.cf-browser-verification,#turnstile-wrapper'))" +
+        "?'challenge':'ok';})()"
 
     /// Queued like every other modal (PresentationQueue); answered once, after the sheet is gone.
     static func present(urlString: String, completion: @escaping (Bool) -> Void) {
@@ -468,16 +491,42 @@ final class ChallengeViewController: UIViewController {
         view = web
         navigationItem.rightBarButtonItem = UIBarButtonItem(barButtonSystemItem: .done, target: self, action: #selector(done))
         web.load(URLRequest(url: url))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.watch() }
+    }
+
+    private func watch() {
+        guard !answered else { return }
+        web.evaluateJavaScript(Self.checkShownJS) { [weak self] value, _ in
+            guard let self, !self.answered else { return }
+            switch (value as? String) ?? "" {
+            case "challenge":
+                self.sawCheck = true
+                self.clearLooks = 0
+            case "ok" where self.sawCheck:
+                self.clearLooks += 1
+            default:
+                break
+            }
+            if self.clearLooks >= 2 { return self.answer(solved: true) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.watch() }
+        }
     }
 
     @objc private func done() {
         navigationItem.rightBarButtonItem?.isEnabled = false // a double tap must not answer twice
-        web.evaluateJavaScript(challengeCheckJS) { [weak self] value, _ in
+        web.evaluateJavaScript(Self.checkShownJS) { [weak self] value, _ in
             guard let self else { return }
-            let solved = (value as? String) == "ok"
-            syncWebCookies(to: self.url.host) {
-                self.dismiss(animated: true) { self.completion(solved) }
-            }
+            self.answer(solved: (value as? String) == "ok")
+        }
+    }
+
+    /// Once: the web view's cookies for the site (the clearance) into the app's jar, then the sheet goes.
+    private func answer(solved: Bool) {
+        guard !answered else { return }
+        answered = true
+        navigationItem.rightBarButtonItem?.isEnabled = false
+        syncWebCookies(to: url.host) {
+            self.dismiss(animated: true) { self.completion(solved) }
         }
     }
 }

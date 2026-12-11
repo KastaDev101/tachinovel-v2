@@ -2,6 +2,7 @@
  * More › Developer (cleanup 1, 2026-10-15): the voice's test tools and internals, out of More › Voices and the Listen
  * player so the app looks finished. Shown while Developer options are on (dev-flags.ts: tap the version in More › About
  * 7 times; the switch at the bottom of About turns them off). An iOS grouped list, in the Voices screens' style:
+ *   - PC (personal flavor): Live Reload, the app's UI and core from the PC over Wi-Fi (live-reload.ts);
  *   - Nephis: Voice Speed Test, Voice Test, 15-Minute Test, Voice Packs, Studio (Automatic / Off, for the pack in use:
  *     ExpressiveVoice.studioEnable, NephisStudioSwitch), Where Her Studio Runs (Core ML placement, on demand);
  *   - Delivery Internals: Natural Delivery, AI Scene Reading, Studio Sound (automatic unless switched off here), Reset
@@ -19,6 +20,7 @@ import { Narration, type VoiceSettingsInfo } from './narration.ts';
 import { chapterMoodTest, sceneReadingTest } from './voice-lab.ts';
 import { normalizePacks, openVoicePacks, packsSummary } from './voice-packs.ts';
 import { openVoiceSpeedTest } from './voice-speed.ts';
+import { openLiveReloadScreen } from './live-reload.ts';
 import { chipSummary, copyText, openVoiceTest } from './voice-test.ts';
 import { callCore } from '../capacitor-client.ts';
 import { chevron, esc, panel, segmented, skeleton, switchInput, toast, unavailable } from './panel.ts';
@@ -38,6 +40,8 @@ function wasmLine(name: string, r: unknown): string {
 
 /** Her packs and studio exist in the personal flavor only (NephisModelPack.swift). */
 const PACKS = __FLAVOR__ === 'personal';
+/** Live Reload (the app from the PC over Wi-Fi) is personal-flavor only (LiveReload.swift). */
+const LIVE = __FLAVOR__ === 'personal';
 
 /** The pack in use as ExpressiveVoice.status reports it; null: none installed; undefined: not known (yet). */
 export interface PackState {
@@ -127,6 +131,7 @@ export function openDeveloperScreen(): void {
     const natural = d?.natural !== false;
     const dev = developer();
     p.body.innerHTML = `
+      ${LIVE ? `<div class="sec">PC</div><div class="card" data-testid="dev-pc">${row('live', 'Live Reload', 'Load the app from your PC (npm run dev:phone) over home Wi-Fi')}</div>` : ''}
       <div class="sec">Nephis</div>
       <div class="card" data-testid="dev-nephis">
         ${row('speed', 'Voice Speed Test', 'Times her voice on a 45-second passage, then saves the report')}
@@ -198,6 +203,8 @@ export function openDeveloperScreen(): void {
     if (el.dataset.act === 'retry') return void load();
     if (!info) return;
     switch (el.dataset.act ?? '') {
+      case 'live':
+        return openLiveReloadScreen();
       case 'speed':
         return openVoiceSpeedTest();
       case 'test':

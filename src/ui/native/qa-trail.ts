@@ -29,6 +29,8 @@ function describeAnime(to: AnimeTo): string {
       return `anime: player ${to.key} ep ${to.episode} (${to.sourceId})`;
     case 'source':
       return `anime: source ${to.sourceId}`;
+    case 'migrate':
+      return `anime: migrate ${to.key} (${to.sourceId})`;
   }
 }
 
@@ -41,11 +43,14 @@ export function describeRoute(r: Route | V2Route): string {
       return `mangaSeries: ${r.preview?.title ?? r.key} (${r.sourceId})`;
     case 'mangaReader':
       return `mangaReader: ${r.title ?? r.key} › ${r.chapterKey} (${r.sourceId})`;
+    case 'mangaMigrate':
+      return `mangaMigrate: ${r.key} (${r.sourceId})`;
     case 'mangaSearch': // no query text
     case 'mangaGenre':
     case 'mangaDownloads':
     case 'mangaForYou':
     case 'mangaCategories':
+    case 'mangaMigrateAll':
     case 'settingsNovels':
     case 'settingsManga':
     case 'settingsAnime':

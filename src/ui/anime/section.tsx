@@ -1,13 +1,13 @@
 /**
  * The Anime section (owner, 2026-12-10): its own bottom bar, Library · Browse · Downloads · History · More. No
- * Updates tab: new episodes of followed shows show as a row at the top of Library (and as the Library tab's badge).
+ * Updates tab: new episodes of followed shows show as a row at the top of Library (and as the Library tab's dot).
  * Browse is a discovery home (no source lists); sources are managed in Settings › Anime. This file stays in the main
  * bundle (the bar and the panes); each pane's screen comes from the lazy Anime script (lazy.tsx → entry.ts), so the
  * main page stays in its budget.
  */
 import type { VNode } from 'preact';
 import { useRef } from 'preact/hooks';
-import { animeTab, selectAnimeTab, type AnimeTab } from '../shell/sections.ts';
+import { animeTab, selectAnimeTab, swipePeek, type AnimeTab } from '../shell/sections.ts';
 import { AnimeLazy, animeUpdatesBadge } from './lazy.tsx';
 
 export const ANIME_TABS: { name: AnimeTab; label: string; icon: string }[] = [
@@ -18,10 +18,11 @@ export const ANIME_TABS: { name: AnimeTab; label: string; icon: string }[] = [
   { name: 'more', label: 'More', icon: 'ellipsis.circle.fill' },
 ];
 
-export function animeBarTabs(): { id: string; label: string; icon: string; active: boolean; testId: string; onClick: () => void; badge?: number }[] {
+export function animeBarTabs(): { id: string; label: string; icon: string; active: boolean; testId: string; onClick: () => void; dot?: boolean }[] {
   const tab = animeTab.value;
-  const badge = animeUpdatesBadge.value;
-  return ANIME_TABS.map((t) => ({ id: t.name, label: t.label, icon: t.icon, active: t.name === tab, testId: `anime-tab-${t.name}`, onClick: () => selectAnimeTab(t.name), ...(t.name === 'library' && badge > 0 ? { badge } : {}) }));
+  // The Library tab's dot: episodes found since the Library was last on screen (anime/data.ts).
+  const dot = animeUpdatesBadge.value > 0;
+  return ANIME_TABS.map((t) => ({ id: t.name, label: t.label, icon: t.icon, active: t.name === tab, testId: `anime-tab-${t.name}`, onClick: () => selectAnimeTab(t.name), ...(t.name === 'library' ? { dot } : {}) }));
 }
 
 const PANES: { name: AnimeTab; render: () => VNode }[] = [
@@ -36,6 +37,8 @@ export function AnimeSection({ active }: { active: boolean }): VNode {
   const tab = animeTab.value;
   const mounted = useRef(new Set<AnimeTab>());
   if (active) mounted.current.add(tab);
+  // A tab swipe's neighbour (shell/tab-swipe.ts) mounts when the swipe starts.
+  if (active) for (const id of swipePeek.value) if (PANES.some((p) => p.name === id)) mounted.current.add(id as AnimeTab);
   return (
     <>
       {PANES.filter((p) => mounted.current.has(p.name)).map((p) => (

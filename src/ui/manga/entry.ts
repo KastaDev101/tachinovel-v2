@@ -6,7 +6,7 @@
  * below it (more-entry.ts, demo-entry.ts), which take this script's modules through chunk-registry.ts.
  */
 import './chunk-registry.ts';
-import { MangaCategoriesScreen, MangaDownloadsScreen, MangaForYouScreen, MangaSettingsScreen } from './more.tsx';
+import { MangaCategoriesScreen, MangaDownloadsScreen, MangaForYouScreen, MangaMigrateAllScreen, MangaMigrateScreen, MangaSettingsScreen } from './more.tsx';
 import { MangaReaderScreen } from './reader.tsx';
 import { MangaGenreScreen, MangaGlobalSearchScreen } from './discover.tsx';
 import { MangaSection } from './section.tsx';
@@ -25,6 +25,8 @@ export const mangaUi = {
   MangaForYouScreen,
   MangaSettingsScreen,
   MangaCategoriesScreen,
+  MangaMigrateScreen,
+  MangaMigrateAllScreen,
 };
 export type MangaUi = typeof mangaUi;
 

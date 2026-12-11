@@ -149,8 +149,17 @@ export interface MangaSourceInfo {
   /** A candidate source the owner is reviewing (Settings › Manhwa › Candidates: Keep or Drop), in this order. */
   trial?: boolean;
   trialRank?: number;
+  /** Source groups besides General (Browse chips, Settings › Manhwa › Sources); none = General. */
+  groups?: MangaSourceTag[];
   addedAt: number;
 }
+
+/**
+ * The source groups an adapter can name (`groups`), besides General (no groups) and ERO (`adult`). 'mixed' = general and
+ * romance together: left out of General discovery rows and recommendations, still searched in General.
+ */
+export type MangaSourceTag = 'romance' | 'manga' | 'mixed';
+export const MANGA_SOURCE_TAGS: readonly MangaSourceTag[] = ['romance', 'manga', 'mixed'];
 
 /** The engine contract every kind implements (aidoku/runner.ts, js/host.ts, pc/host.ts). */
 export interface MangaSource {
@@ -199,6 +208,9 @@ export interface MangaJsEntry {
   title: string;
   cover?: string;
   status?: MangaStatus;
+  /** Optional on list items too: the merged Browse screens match one series across sources by them. */
+  author?: string;
+  altTitles?: string[];
 }
 
 export interface MangaJsDetails extends MangaJsEntry {
@@ -253,6 +265,8 @@ export interface MangaJsAdapter {
   /** A candidate under review (Settings › Manhwa › Candidates), shown in `trialRank` order. */
   trial?: boolean;
   trialRank?: number;
+  /** Source groups besides General: 'romance', 'manga', 'mixed' (unknown names are ignored). */
+  groups?: string[];
   filters?: MangaJsFilterDef[];
   filterData?(): Promise<MangaJsFilterDef[]>;
   popular(page: number, filters?: MangaJsFilters): Promise<MangaJsList>;
@@ -324,6 +338,23 @@ export interface MangaChapterProgress {
 export interface MangaProgress {
   chapters: Record<string, MangaChapterProgress>;
   lastChapterKey?: string;
+  /** Bookmarked chapter keys (the chapter list's Bookmarked filter); synced and in backups (unioned on merge). */
+  bookmarks?: string[];
+}
+
+/** manga.migrate: what moving a series to another source carries (a dry run counts the same, changing nothing). */
+export interface MangaMigrateResult {
+  /** Chapters the target source lists. */
+  chapters: number;
+  /** Read chapters before, and how many of them found their chapter on the target (by number, then title). */
+  read: number;
+  carried: number;
+  bookmarks: number;
+  bookmarksCarried: number;
+  /** Where reading resumes on the target. */
+  resume?: { key: string; title?: string; number?: number };
+  /** The library entry on the target (when the series was in the library). */
+  entry?: MangaLibraryEntry;
 }
 
 export interface MangaHistoryEntry {
@@ -373,6 +404,7 @@ export interface MangaChapterWithState extends MangaChapter {
   page?: number;
   /** Every page is saved on this phone (Manhwa › Downloads). */
   downloaded?: boolean;
+  bookmarked?: boolean;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -526,6 +558,18 @@ export interface MangaMethods {
   /** Mark several chapters read/unread at once (chapter list multi-select). */
   'manga.progress.mark': { args: { sourceId: string; key: string; chapters: MangaChapter[]; read: boolean }; result: { changed: number } };
   'manga.progress.get': { args: { sourceId: string; key: string }; result: MangaProgress };
+  /** Bookmark / un-bookmark chapters (the chapter list's long-press, swipe and select mode). */
+  'manga.bookmarks.set': { args: { sourceId: string; key: string; chapterKeys: string[]; bookmarked: boolean }; result: { changed: number } };
+  /**
+   * Move a series to another source (a "Source removed" or Tachimanga "Source missing" entry too): read marks, the
+   * reading position and bookmarks follow by chapter number, then title; the library entry keeps its categories and
+   * dates; history rows move. `dryRun`: count what would carry, change nothing. Downloads stay (the page deletes them
+   * when asked).
+   */
+  'manga.migrate': {
+    args: { from: { sourceId: string; key: string; title?: string }; to: { sourceId: string; manga: MangaEntry }; dryRun?: boolean };
+    result: MangaMigrateResult;
+  };
   'manga.history.list': { args: { limit?: number } | undefined; result: MangaHistoryEntry[] };
   'manga.history.remove': { args: { sourceId: string; key: string } | { all: true }; result: { removed: number } };
   'manga.updates.list': { args: { limit?: number } | undefined; result: MangaUpdateEntry[] };

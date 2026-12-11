@@ -13,6 +13,7 @@ import type {
   MangaHistoryEntry as CoreHistory,
   MangaLibrary as CoreLibrary,
   MangaLibraryEntry as CoreLibraryEntry,
+  MangaMigrateResult as CoreMigrate,
   MangaPage,
   MangaPageResult,
   MangaProgress,
@@ -20,7 +21,7 @@ import type {
   MangaUpdateEntry,
   MangaViewer as CoreViewer,
 } from '../../core/manga/contract.ts';
-import type { MangaChapter, MangaDetails, MangaFilter, MangaHistoryEntry, MangaLibrary, MangaLibraryEntry, MangaListPage, MangaPageImage, MangaSource, MangaSummary, MangaUpdate, MangaViewer } from './types.ts';
+import type { MangaChapter, MangaDetails, MangaFilter, MangaHistoryEntry, MangaLibrary, MangaLibraryEntry, MangaListPage, MangaMigrateSummary, MangaPageImage, MangaSource, MangaSummary, MangaUpdate, MangaViewer } from './types.ts';
 import { rangeEnd, splitTri, type MangaFilterPicks } from './filter-values.ts';
 import { withPackedIcons } from '../shell/packed-icons.ts';
 
@@ -99,6 +100,7 @@ function summary(sourceId: string, e: MangaEntry): MangaSummary {
     ...(e.cover ? { cover: e.cover } : {}),
     ...(e.authors?.length ? { author: e.authors.join(', ') } : {}),
     ...(e.contentRating === 'nsfw' ? { nsfw: true } : {}),
+    ...(e.altTitles?.length ? { altTitles: e.altTitles.slice(0, 8) } : {}),
   };
 }
 
@@ -117,6 +119,7 @@ function source(s: MangaSourceInfo): MangaSource {
     repo: KIND_LABEL[s.kind] ?? s.kind,
     kind: s.kind,
     ...(s.trial ? { trial: true, ...(s.trialRank !== undefined ? { trialRank: s.trialRank } : {}) } : {}),
+    ...(s.groups?.length ? { groups: [...s.groups] } : {}),
   };
 }
 
@@ -268,6 +271,7 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
           ...(read ? { read: true } : {}),
           ...(at !== undefined && !read ? { lastPage: at } : {}),
           ...(downloaded ? { downloaded: true } : {}),
+          ...(c.bookmarked ? { bookmarked: true } : {}),
         };
       });
     }
@@ -367,6 +371,28 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
       const e = entryOf(a);
       const manga = { ...e, title: e.title || str(a, 'title') || key, ...(str(a, 'cover') && !e.cover ? { cover: str(a, 'cover') } : {}) };
       return call('manga.downloads.add', { sourceId, manga, chapters: await chaptersFor(call, { ...a, sourceId, key }, keys) });
+    }
+    case 'manga.migrate': {
+      // The target as the search found it (its entry is kept by key); the result's entry in the screens' shape.
+      const from = (a.from ?? {}) as Args;
+      const to = (a.to ?? {}) as Args;
+      const toSid = str(to, 'sourceId');
+      const known = entryOf({ sourceId: toSid, key: str(to, 'key'), title: str(to, 'title') });
+      const manga: MangaEntry = { ...known, title: known.title || str(to, 'title'), ...(str(to, 'cover') && !known.cover ? { cover: str(to, 'cover') } : {}) };
+      const r = await call<CoreMigrate>('manga.migrate', {
+        from: { sourceId: str(from, 'sourceId'), key: str(from, 'key'), ...(str(from, 'title') ? { title: str(from, 'title') } : {}) },
+        to: { sourceId: toSid, manga },
+        ...(a.dryRun === true ? { dryRun: true } : {}),
+      });
+      return {
+        chapters: r.chapters,
+        read: r.read,
+        carried: r.carried,
+        bookmarks: r.bookmarks,
+        bookmarksCarried: r.bookmarksCarried,
+        ...(r.resume ? { resume: { key: r.resume.key, title: chapterTitle(r.resume) } } : {}),
+        ...(r.entry ? { entry: libraryEntry(r.entry) } : {}),
+      } satisfies MangaMigrateSummary;
     }
     case 'manga.verify':
       // url: a chapter that reads on the site opens its own page in the in-app sheet (verify.ts readOnSite).

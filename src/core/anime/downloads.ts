@@ -10,6 +10,12 @@
  *            most 3 tries); a full iPhone (NO_SPACE) waits for space without using up a try
  *   prune    the native side deletes saved episodes this list doesn't know (src/ui/anime/downloads.ts at start)
  *   pause / resume / remove
+ *   autoNew  auto-download: the update check offers a show's new episodes; queued when it's on for the show (its own
+ *            choice, else the setting for Watching shows), newest first up to the keep limit; each number is offered
+ *            once (a deleted episode stays deleted); older auto-downloaded ones past the limit are dropped
+ *   sweep    delete after watched: saved episodes watched (or 90% played) for longer than the delay are dropped;
+ *            dropped ids (also the ones autoNew trimmed) go back to the page, which deletes their files (if the page
+ *            isn't there, e.g. a background check, the next launch's prune deletes them)
  *
  * Files (device only, like the downloads themselves): local anime/downloads.json + anime/downloads/<id>.json.
  */
@@ -21,9 +27,13 @@ import type {
   AnimeCue,
   AnimeDownload,
   AnimeDownloadPlan,
+  AnimeAutoDownloadResult,
   AnimeDownloadsState,
+  AnimeLibraryEntry,
+  AnimeNewEpisode,
   AnimeQuality,
   AnimeSeriesPrefs,
+  AnimeSeriesProgress,
   AnimeSettings,
   AnimeSources,
 } from './contract.ts';
@@ -36,6 +46,10 @@ export interface AnimeDownloadsDeps {
   prefsGet(sourceId: string, key: string): Promise<AnimeSeriesPrefs>;
   streams(args: { sourceId: string; key: string; episode: number; mal?: number; length?: number }): Promise<AnimeSources>;
   subtitle(sourceId: string, url: string, headers: Record<string, string>): Promise<{ cues: AnimeCue[] }>;
+  /** One show's watch progress (delete after watched, and auto-download skips watched episodes). */
+  progressGet?(sourceId: string, key: string): Promise<AnimeSeriesProgress>;
+  /** The show's library entry, or null (auto-download's default covers Watching shows). */
+  libraryEntry?(sourceId: string, key: string): Promise<Pick<AnimeLibraryEntry, 'list' | 'name' | 'cover' | 'ids'> | null>;
 }
 
 const FILE = 'anime/downloads.json';
@@ -45,10 +59,87 @@ const MAX_ITEMS = 3000;
 const SAVE_PROGRESS_MS = 4000;
 /** Failures worth another try later (the connection, the site busy, the app closed mid-transfer). */
 const RETRYABLE = new Set(['NETWORK', 'TIMEOUT', 'CLOUDFLARE', 'INTERRUPTED', 'TOO_MANY_REQUESTS']);
+/** Watched enough to delete (the player's "watched" is 90% or the outro; a saved mark counts too). */
+export const DELETE_AT_FRACTION = 0.9;
+/** An episode played this recently may still be on screen (or in Picture in Picture): not deleted unless settled. */
+export const PLAYING_GRACE_MS = 10 * 60_000;
 
 interface DownloadsFile {
   schemaVersion: 1;
   items: AnimeDownload[];
+  /** Per show (sourceId + U+0001 + key): the highest episode number auto-download was offered. */
+  seen?: Record<string, number>;
+  /** Dropped while the page wasn't there to delete the files (sweep hands them over). */
+  purge?: string[];
+}
+
+const showRef = (sourceId: string, key: string): string => `${sourceId}\u0001${key}`;
+
+/**
+ * Auto-download's pick for one show: the offered episodes to queue (never offered before, not saved or queued, not
+ * watched; newest first, at most `keep` when there is a limit) and the auto-downloaded ones the limit then drops
+ * (the oldest past the newest `keep`). Downloads made by hand are never counted or dropped.
+ */
+export function autoDownloadPick(input: {
+  items: readonly AnimeDownload[];
+  offered: readonly number[];
+  seen: number | undefined;
+  watched: ReadonlySet<number>;
+  keep: number;
+}): { queue: number[]; trim: AnimeDownload[] } {
+  const have = new Set(input.items.map((x) => x.episode));
+  let queue = [...new Set(input.offered)]
+    .filter((n) => Number.isFinite(n) && n >= 0 && (input.seen === undefined || n > input.seen) && !have.has(n) && !input.watched.has(n))
+    .sort((a, b) => b - a);
+  const keep = Math.max(0, Math.floor(input.keep));
+  if (!keep) return { queue, trim: [] };
+  queue = queue.slice(0, keep);
+  const auto = input.items.filter((x) => x.auto === true && x.status !== 'failed');
+  const ranked = [...queue.map((n) => ({ n, item: null as AnimeDownload | null })), ...auto.map((x) => ({ n: x.episode, item: x }))].sort((a, b) => b.n - a.n);
+  const trim = ranked.slice(keep).flatMap((r) => (r.item ? [r.item] : []));
+  return { queue, trim };
+}
+
+/** Watched for deleting: marked watched, or played to 90%. */
+export function watchedForDelete(p: { position: number; duration: number; watched: boolean } | undefined): boolean {
+  if (!p) return false;
+  return p.watched || (p.duration > 0 && p.position / p.duration >= DELETE_AT_FRACTION);
+}
+
+/**
+ * Delete after watched: the saved episodes due now. A show's own choice wins over the setting (`enabled`); the delay
+ * runs from the last time the episode was played or marked; one played in the last 10 minutes is left alone unless
+ * `settled` (nothing is playing).
+ */
+export function dueForDeletion(
+  items: readonly AnimeDownload[],
+  ctx: { now: number; delayMs: number; settled: boolean; enabled(item: AnimeDownload): boolean; progress(item: AnimeDownload): AnimeSeriesProgress | undefined },
+): AnimeDownload[] {
+  return items.filter((item) => {
+    if (item.status !== 'done' || !ctx.enabled(item)) return false;
+    const p = ctx.progress(item)?.episodes[String(item.episode)];
+    if (!p || !watchedForDelete(p)) return false;
+    const since = ctx.now - (finite(p.at) ?? 0);
+    if (!ctx.settled && since < PLAYING_GRACE_MS) return false;
+    return since >= Math.max(0, ctx.delayMs);
+  });
+}
+
+/** The offered episodes: numbers, or { number, title?, image?, duration? }. */
+function newEpisodes(v: unknown): { number: number; title?: string; image?: string; duration?: number }[] {
+  if (!Array.isArray(v)) return [];
+  const out: { number: number; title?: string; image?: string; duration?: number }[] = [];
+  for (const raw of v.slice(0, 500) as AnimeNewEpisode[]) {
+    const e = typeof raw === 'number' ? { number: raw } : isObj(raw) ? raw : null;
+    if (!e || finite(e.number) === undefined) continue;
+    out.push({
+      number: e.number,
+      ...(typeof e.title === 'string' ? { title: e.title } : {}),
+      ...(typeof e.image === 'string' ? { image: e.image } : {}),
+      ...(finite(e.duration) ? { duration: e.duration } : {}),
+    });
+  }
+  return out;
 }
 
 class DownloadsError extends Error {
@@ -86,7 +177,12 @@ export class AnimeDownloads {
       if (text) {
         try {
           const parsed = JSON.parse(text) as Partial<DownloadsFile>;
-          if (parsed && parsed.schemaVersion === 1 && Array.isArray(parsed.items)) v = { schemaVersion: 1, items: parsed.items.filter((x) => isObj(x) && isDownloadId(x.id)) };
+          if (parsed && parsed.schemaVersion === 1 && Array.isArray(parsed.items)) {
+            v = { schemaVersion: 1, items: parsed.items.filter((x) => isObj(x) && isDownloadId(x.id)) };
+            if (isObj(parsed.seen)) v.seen = Object.fromEntries(Object.entries(parsed.seen).filter((e): e is [string, number] => finite(e[1]) !== undefined));
+            const purge = ids(parsed.purge).filter(isDownloadId);
+            if (purge.length) v.purge = purge;
+          }
         } catch {
           await this.d.local.writeText(`${FILE}.damaged`, text).catch(() => undefined);
         }
@@ -125,7 +221,7 @@ export class AnimeDownloads {
     return { items, bytes: items.reduce((n, x) => n + (finite(x.bytes) ?? 0), 0), wifiOnly: settings.downloadWifiOnly };
   }
 
-  async add(args: unknown): Promise<{ added: number; items: AnimeDownload[] }> {
+  async add(args: unknown, opts: { auto?: boolean } = {}): Promise<{ added: number; items: AnimeDownload[] }> {
     const a = isObj(args) ? args : {};
     const sourceId = typeof a.sourceId === 'string' && a.sourceId ? a.sourceId : null;
     const key = typeof a.key === 'string' && a.key ? a.key : null;
@@ -171,6 +267,7 @@ export class AnimeDownloads {
         ...(typeof e.title === 'string' ? { episodeTitle: e.title.slice(0, 300) } : {}),
         ...(typeof e.image === 'string' && e.image.length < 4096 && !e.image.startsWith('data:') ? { image: e.image } : {}),
         ...(finite(e.duration) ? { duration: e.duration as number } : {}),
+        ...(opts.auto ? { auto: true } : {}),
       };
       f.items.push(item);
       added.push(item);
@@ -357,6 +454,89 @@ export class AnimeDownloads {
       }
     }
     return { removed: gone.map((x) => x.id) };
+  }
+
+  /**
+   * Auto-download (the update check's hook, also `animeAutoDownloadNew`): queues a show's new episodes when it's on
+   * for the show, honouring the show's sub/dub, the download quality and the keep-newest limit. Wi-Fi only and a full
+   * iPhone are the queue's own rules (the transfer waits for Wi-Fi; NO_SPACE waits for space).
+   */
+  async autoNew(args: unknown): Promise<AnimeAutoDownloadResult> {
+    const a = isObj(args) ? args : {};
+    const [refSource, refKey] = typeof a.seriesId === 'string' ? a.seriesId.split('\u0001') : [];
+    const sourceId = typeof a.sourceId === 'string' && a.sourceId ? a.sourceId : refSource;
+    const key = typeof a.key === 'string' && a.key ? a.key : refKey;
+    if (!sourceId || !key) throw new DownloadsError('seriesId (or sourceId and key) is required');
+    const offered = newEpisodes(a.newEpisodes ?? a.episodes);
+    const [f, settings, prefs, entry] = await Promise.all([
+      this.load(),
+      this.d.settings(),
+      this.d.prefsGet(sourceId, key).catch((): AnimeSeriesPrefs => ({})),
+      this.d.libraryEntry ? this.d.libraryEntry(sourceId, key).catch(() => null) : Promise.resolve(null),
+    ]);
+    const on = prefs.autoDownload ?? (settings.autoDownload && entry?.list === 'watching');
+    if (!on) return { queued: [], removed: [], reason: 'off' };
+    const ref = showRef(sourceId, key);
+    const progress = this.d.progressGet ? await this.d.progressGet(sourceId, key).catch(() => null) : null;
+    const watched = new Set(Object.entries(progress?.episodes ?? {}).flatMap(([n, p]) => (p.watched ? [Number(n)] : [])));
+    const show = f.items.filter((x) => x.sourceId === sourceId && x.key === key);
+    const pick = autoDownloadPick({ items: show, offered: offered.map((e) => e.number), seen: f.seen?.[ref], watched, keep: settings.autoDownloadKeep });
+    if (offered.length) (f.seen ??= {})[ref] = Math.max(f.seen[ref] ?? -1, ...offered.map((e) => e.number));
+    let queued: number[] = [];
+    if (pick.queue.length) {
+      const name = (typeof a.name === 'string' && a.name) || entry?.name || show.find((x) => x.name)?.name || '';
+      const cover = (typeof a.cover === 'string' && a.cover) || entry?.cover || show.find((x) => x.cover)?.cover;
+      const mal = finite(a.mal) ?? entry?.ids.mal;
+      const wanted = new Set(pick.queue);
+      const r = await this.add({ sourceId, key, name, ...(cover ? { cover } : {}), ...(mal ? { mal } : {}), episodes: offered.filter((e) => wanted.has(e.number)) }, { auto: true });
+      queued = r.items.map((x) => x.episode).sort((x, y) => y - x);
+    }
+    const removed: string[] = [];
+    if (pick.trim.length) {
+      const gone = (await this.remove(pick.trim.map((x) => x.id))).removed;
+      removed.push(...gone);
+      f.purge = [...new Set([...(f.purge ?? []), ...gone])].slice(-MAX_ITEMS);
+    }
+    await this.save();
+    if (queued.length || removed.length) this.d.log('info', `anime auto-download: queued ${queued.length}, dropped ${removed.length} past the keep limit`);
+    return { queued, removed, ...(queued.length ? {} : { reason: 'nothing-new' as const }) };
+  }
+
+  /**
+   * Delete after watched (and the hand-over of ids dropped while the page was away). `settled`: nothing is playing,
+   * so an episode just finished may go now.
+   */
+  async sweep(args?: unknown): Promise<{ removed: string[] }> {
+    const settled = isObj(args) && args.settled === true;
+    const f = await this.load();
+    const settings = await this.d.settings();
+    let due: AnimeDownload[] = [];
+    const done = f.items.filter((x) => x.status === 'done');
+    if (this.d.progressGet && done.length) {
+      const progressGet = (sourceId: string, key: string): Promise<AnimeSeriesProgress | undefined> => this.d.progressGet?.(sourceId, key) ?? Promise.resolve(undefined);
+      const shows = [...new Map(done.map((x) => [showRef(x.sourceId, x.key), x])).values()];
+      const rules = new Map<string, { on: boolean; progress: AnimeSeriesProgress | undefined }>();
+      for (const x of shows) {
+        const prefs = await this.d.prefsGet(x.sourceId, x.key).catch((): AnimeSeriesPrefs => ({}));
+        const on = prefs.deleteAfterWatched ?? settings.deleteAfterWatched;
+        rules.set(showRef(x.sourceId, x.key), { on, progress: on ? await progressGet(x.sourceId, x.key).catch(() => undefined) : undefined });
+      }
+      due = dueForDeletion(done, {
+        now: this.d.now(),
+        delayMs: Math.max(0, settings.deleteDelayHours) * 3_600_000,
+        settled,
+        enabled: (x) => rules.get(showRef(x.sourceId, x.key))?.on === true,
+        progress: (x) => rules.get(showRef(x.sourceId, x.key))?.progress,
+      });
+    }
+    const gone = due.length ? (await this.remove(due.map((x) => x.id))).removed : [];
+    const handed = f.purge ?? [];
+    if (handed.length) {
+      delete f.purge;
+      await this.save();
+    }
+    if (gone.length) this.d.log('info', `anime downloads: deleted ${gone.length} watched episode${gone.length === 1 ? '' : 's'}`);
+    return { removed: [...new Set([...handed, ...gone])] };
   }
 
   /** A saved episode to play offline: the file, its subtitle cues, skip times. null when it isn't saved. */

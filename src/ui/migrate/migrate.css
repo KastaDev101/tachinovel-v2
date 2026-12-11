@@ -1,0 +1,188 @@
+/* Source migration (src/ui/migrate/migrate-screen.tsx), shared by Manhwa and Anime. */
+
+.mig2-from {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 4px var(--gutter) 8px;
+  padding: 12px;
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.mig2-thumb {
+  flex: none;
+  width: 44px;
+  border-radius: 6px;
+}
+
+.mig2-from .mig2-thumb {
+  width: 54px;
+  border-radius: 8px;
+}
+
+.mig2-from-text,
+.mig2-pair-text,
+.mig2-batch-title {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mig2-label {
+  font-size: var(--fs-footnote);
+  font-weight: 500;
+  color: var(--tint);
+}
+
+.mig2-title {
+  font-size: var(--fs-headline);
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.mig2-meta {
+  font-size: var(--fs-footnote);
+  color: var(--label-2);
+}
+
+.mig2-row {
+  min-height: 72px;
+}
+
+.badge.mig2-badge {
+  height: 22px;
+  padding: 0 7px;
+  background: var(--tint);
+  color: var(--on-tint);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mig2-searching {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px var(--gutter);
+  color: var(--label-2);
+  font-size: var(--fs-subhead);
+}
+
+.mig2-sheet {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: var(--safe-bottom);
+}
+
+.mig2-pair {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px var(--gutter) 10px;
+}
+
+.mig2-arrow {
+  flex: none;
+  color: var(--label-2);
+}
+
+.mig2-confidence {
+  margin: 0 var(--gutter);
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.mig2-confidence-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-weight: 600;
+}
+
+.mig2-confidence.is-high .mig2-confidence-title {
+  color: var(--green);
+}
+
+.mig2-confidence.is-medium .mig2-confidence-title {
+  color: var(--orange);
+}
+
+.mig2-confidence.is-low .mig2-confidence-title {
+  color: var(--red);
+}
+
+.mig2-signals {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-subhead);
+  color: var(--label-2);
+}
+
+.mig2-signals li {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.mig2-signals .is-ok .icon {
+  color: var(--green);
+}
+
+.mig2-signals .is-off .icon {
+  color: var(--orange);
+}
+
+.mig2-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 52px;
+  padding: 12px var(--gutter);
+}
+
+.mig2-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0 0 0 18px;
+  font-size: var(--fs-callout);
+  line-height: 22px;
+}
+
+.mig2-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px var(--gutter) 12px;
+}
+
+.mig2-go {
+  width: 100%;
+  min-height: 50px;
+}
+
+.mig2-status {
+  margin: 6px var(--gutter) 2px;
+  color: var(--label-2);
+  font-size: var(--fs-footnote);
+}
+
+.mig2-mark.is-moved {
+  color: var(--green);
+}
+
+.mig2-mark.is-failed {
+  color: var(--orange);
+}

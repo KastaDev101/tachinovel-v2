@@ -3,14 +3,17 @@
  * sources). Each installed source with its icon, language, version and an 18+ mark; a switch turns it on or off
  * (off = installed but left out of Browse, search and genres); tap to browse its own catalogue; Edit shows a
  * remove button on every row (with a confirm); Add Source takes an Aidoku package (.aix) by address or a file from Files.
- * A segmented control above the list shows All, General (not 18+) or ERO (18+ only) sources (owner, 2026-12-10), and
- * Candidates while any candidate source (trial) is installed: in review order, each with Keep and Drop (Drop turns it
+ * A chip row above the list shows All, General (not 18+, no group), Romance, Manga or ERO (18+ only) sources (owner,
+ * 2026-12-10; 'mixed' sources only under All; a group shows while a source is in it), and Candidates while any
+ * candidate source (trial) is installed: in review order, each with Keep and Drop (Drop turns it
  * off, so Browse and search skip it; the verdicts go to the core and its log).
+ * Migrate Series lists every source the library has series from (removed and Tachimanga "Source missing" ones too):
+ * Migrate All moves them to other sources by title (src/ui/migrate, reviewed before anything moves).
  */
 import type { VNode } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { toUiError } from '@v1/ui/bridge/client.ts';
-import { BarButton, Button, Row, Section, Segmented, Switch } from '@v1/ui/components/controls.tsx';
+import { BarButton, Button, Row, Section, Switch } from '@v1/ui/components/controls.tsx';
 import { SkeletonRows } from '@v1/ui/components/feedback.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Sheet } from '@v1/ui/components/sheet.tsx';
@@ -18,8 +21,10 @@ import { actionSheet } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { languageLabel, NsfwMark, SourceBadge } from './common.tsx';
-import { loadMangaSources, loadTrialVerdicts, mangaCall, mangaDisabled, mangaSources, mangaTrialVerdicts, setMangaSourceEnabled, setTrialVerdict, type TrialVerdict } from './data.ts';
-import { sourcesInGroup, trialBadge, type SourceGroup } from './source-groups.ts';
+import { loadMangaLibrary, loadMangaSources, loadTrialVerdicts, mangaCall, mangaDisabled, mangaLibrary, mangaSources, mangaTrialVerdicts, setMangaSourceEnabled, setTrialVerdict, type TrialVerdict } from './data.ts';
+import { GroupChips } from './group-chips.tsx';
+import { isPreferred, mangaPreferred, setPreferred } from './preferred.ts';
+import { migrateGroups, settingsGroups, sourcesInGroup, trialBadge, type SourceGroup } from './source-groups.ts';
 import type { MangaSource } from './types.ts';
 
 /** Add a source: an Aidoku package (.aix) by its address, or a file (an .aix or a JS adapter) from Files. */
@@ -106,6 +111,16 @@ function TrialButtons(props: { s: MangaSource }): VNode {
   );
 }
 
+/** ★ Preferred: when a series is on several sources, this one is shown and ranked first (preferred.ts). */
+function PreferredStar(props: { s: MangaSource }): VNode {
+  const on = isPreferred(props.s.id, mangaPreferred.value);
+  return (
+    <button type="button" class={`mg-pref-star tap tap-dim${on ? ' is-on' : ''}`} aria-pressed={on} aria-label={on ? `${props.s.name} is preferred` : `Prefer ${props.s.name}`} onClick={() => setPreferred(props.s.id, !on)} data-testid={`manga-star-${props.s.id}`}>
+      <Icon name="star.fill" size={19} />
+    </button>
+  );
+}
+
 function SourceRow(props: { s: MangaSource; editing: boolean; trial?: boolean }): VNode {
   const { s } = props;
   const on = !mangaDisabled.value.has(s.id);
@@ -129,6 +144,7 @@ function SourceRow(props: { s: MangaSource; editing: boolean; trial?: boolean })
         {/* The row opens the source's catalogue (the switch beside it turns the source on/off). */}
         {props.editing || props.trial ? null : <Icon name="safari" size={18} class="mg-src-browse" />}
       </button>
+      {!props.editing && !props.trial && <PreferredStar s={s} />}
       {!props.editing && (props.trial ? <TrialButtons s={s} /> : <Switch checked={on} onChange={(on2) => setMangaSourceEnabled(s.id, on2)} label={`Use ${s.name}`} />)}
     </div>
   );
@@ -136,7 +152,7 @@ function SourceRow(props: { s: MangaSource; editing: boolean; trial?: boolean })
 
 export { sourcesInGroup, trialBadge, type SourceGroup } from './source-groups.ts';
 
-const GROUP_EMPTY: Record<SourceGroup, string> = { all: 'No sources yet', general: 'No general sources', ero: 'No ERO sources', candidates: 'No candidates' };
+const GROUP_EMPTY: Record<SourceGroup, string> = { all: 'No sources yet', general: 'No general sources', romance: 'No romance sources', manga: 'No manga sources', ero: 'No ERO sources', candidates: 'No candidates' };
 
 export function MangaSourcesSection(): VNode {
   const all = mangaSources.value;
@@ -144,7 +160,8 @@ export function MangaSourcesSection(): VNode {
   const [addOpen, setAddOpen] = useState(false);
   const [group, setGroup] = useState<SourceGroup>('all');
   const hasTrials = (all ?? []).some((s) => s.trial === true);
-  const shown: SourceGroup = group === 'candidates' && !hasTrials ? 'all' : group;
+  const groups = settingsGroups(all ?? []);
+  const shown: SourceGroup = groups.includes(group) ? group : 'all';
   const list = all ? sourcesInGroup(all, shown, mangaTrialVerdicts.value) : null;
   useEffect(() => {
     if (hasTrials) void loadTrialVerdicts();
@@ -157,21 +174,11 @@ export function MangaSourcesSection(): VNode {
       <Section
         header="Sources"
         headerAction={removable ? <BarButton text={editing ? 'Done' : 'Edit'} bold={editing} onClick={() => setEditing((v) => !v)} testId="manga-sources-edit" /> : undefined}
-        footer="Browse, search and genres mix every source that is on (18+ sources only with Show 18+ Titles on). A source that’s off stays installed. Tap a source to browse its own catalogue with filters; Edit removes one."
+        footer="Browse, search and genres mix the sources that are on, one group at a time: General, Romance, Manga or ERO (18+ sources only with Show 18+ Titles on). A source that’s off stays installed. ★ marks a Preferred source: when a series is on several sources, its listing is the one shown, and it ranks first in search and recommendations. Tap a source to browse its own catalogue with filters; Edit removes one."
       >
         {all && all.length > 0 && (
           <div class="mg-src-groups" data-testid="manga-source-groups">
-            <Segmented
-              label="Which sources"
-              options={[
-                { value: 'all', label: 'All' },
-                { value: 'general', label: 'General' },
-                { value: 'ero', label: 'ERO' },
-                ...(hasTrials ? [{ value: 'candidates' as const, label: 'Candidates' }] : []),
-              ]}
-              value={shown}
-              onChange={setGroup}
-            />
+            <GroupChips groups={groups} value={shown} onChange={setGroup} label="Which sources" testId="manga-source-group-chips" />
           </div>
         )}
         {shown === 'candidates' && <Row title={`${decided} of ${trials} reviewed`} subtitle="Keep or Drop each one. Dropped sources are turned off: Browse and search skip them." class="mg-trial-count" testId="manga-trial-count" />}
@@ -180,7 +187,24 @@ export function MangaSourcesSection(): VNode {
         </div>
         <Row title="Add Source…" tint onClick={() => setAddOpen(true)} testId="manga-add-source" />
       </Section>
+      <MigrateSection />
       <AddSourceSheet open={addOpen} onClose={() => setAddOpen(false)} />
     </>
+  );
+}
+
+function MigrateSection(): VNode | null {
+  const lib = mangaLibrary.value;
+  useEffect(() => {
+    if (!mangaLibrary.peek()) void loadMangaLibrary().catch(() => undefined);
+  }, []);
+  if (!lib || lib.entries.length === 0) return null;
+  const groups = migrateGroups(lib.entries, new Map((mangaSources.value ?? []).map((x) => [x.id, x.name])));
+  return (
+    <Section header="Migrate Series" footer="Move every series from one source to others, matched by title. You check the matches first; read chapters, bookmarks, categories and history follow.">
+      {groups.map((g) => (
+        <Row key={g.id} title={g.name} subtitle={`${g.count} series${g.gone ? ' · source not installed' : ''}`} chevron onClick={() => pushV2({ name: 'mangaMigrateAll', sourceId: g.id })} testId={`manga-migrate-from-${g.id}`} />
+      ))}
+    </Section>
   );
 }

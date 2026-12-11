@@ -9,6 +9,10 @@
  *
  * After a relaunch the native side is asked what became of the downloads the core thinks are running (a background
  * transfer may have finished, or carried on, while the app was closed). Demo mode simulates the transfer.
+ *
+ * Auto-download and delete after watched are the core's rules (anime.downloads.autoNew / sweep); this side deletes
+ * the files of what the core dropped (sweepWatchedDownloads: at start, when the player closes, after an update check)
+ * and starts the queue the update check filled.
  */
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { computed, signal } from '@preact/signals';
@@ -117,8 +121,54 @@ export function startAnimeDownloads(): void {
         await pruneOrphans();
       }
     }
+    await sweepWatchedDownloads();
     kick();
   })();
+}
+
+// ---- delete after watched, auto-download ----
+
+/** Who is playing an episode right now (the native player, the page's player). */
+const playing = new Set<'native' | 'web'>();
+
+/** The players say when they open and close: delete after watched leaves a just-played episode alone meanwhile. */
+export function setAnimePlaying(who: 'native' | 'web', on: boolean): void {
+  if (on) playing.add(who);
+  else playing.delete(who);
+}
+
+let sweeping: Promise<number> | null = null;
+
+/**
+ * Delete after watched: the core drops saved episodes watched long enough (and hands over the ones auto-download
+ * trimmed); their files are deleted here. Says how many went.
+ */
+export function sweepWatchedDownloads(): Promise<number> {
+  sweeping ??= (async () => {
+    try {
+      const r = await animeCall<{ removed: string[] }>('anime.downloads.sweep', { settled: playing.size === 0 });
+      if (!r.removed.length) return 0;
+      for (const id of r.removed) {
+        stopDemo(id);
+        setProgress(id, null);
+      }
+      if (nativeDownloadsAvailable()) await AnimeDownloadsNative.remove({ ids: r.removed }).catch(() => undefined);
+      await refreshAnimeDownloads();
+      return r.removed.length;
+    } catch {
+      return 0;
+    } finally {
+      sweeping = null;
+    }
+  })();
+  return sweeping;
+}
+
+/** After an update check (it may have queued new episodes and trimmed old ones): files deleted, the queue started. */
+export async function afterAnimeUpdateCheck(): Promise<void> {
+  await sweepWatchedDownloads();
+  await refreshAnimeDownloads();
+  kick();
 }
 
 async function finished(e: { id: string; ok: boolean; path?: string; bytes?: number; error?: string; code?: string }): Promise<void> {

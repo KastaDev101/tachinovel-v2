@@ -264,6 +264,49 @@ describe('v1 UI in the v2 shell (PC)', () => {
     for (const name of ['Kokoro-82M', 'Kokoro Core ML conversion', 'FluidAudio', 'misaki']) expect(text).toContain(name);
   });
 
+  it('Library: New Chapters filter (no Updates tab); Downloads is a tab', async () => {
+    while ((await shell.page.locator('.nav-root > .layer').count()) > 1) {
+      const n = await shell.page.locator('.nav-root > .layer').count();
+      await top().getByTestId('nav-back').click();
+      await waitStack(n - 1);
+    }
+    await shell.page.getByTestId('section-switcher').click().catch(() => undefined);
+    await shell.page.getByTestId('section-novels').click().catch(() => undefined);
+    // Put Alpha Story in the library.
+    await shell.page.getByTestId('tab-browse').click();
+    await shell.page.getByTestId('source-demo-library').first().click();
+    await waitStack(2);
+    await shell.page.locator('[data-testid="browse-grid"] .grid-hit').first().click();
+    await waitStack(3);
+    const toggle = top().getByTestId('library-toggle');
+    if ((await toggle.getAttribute('aria-pressed')) !== 'true') await toggle.click();
+    await expect.poll(() => toggle.getAttribute('aria-pressed')).toBe('true');
+    await top().getByTestId('nav-back').click();
+    await waitStack(2);
+    await top().getByTestId('nav-back').click();
+    await waitStack(1);
+    await shell.page.getByTestId('tab-library').click();
+    const lib = shell.page.locator('.section-pane.is-active .tab-pane.is-active[data-tab="library"]');
+    await expect.poll(() => lib.locator('.grid-hit').count(), { timeout: 5000 }).toBe(1);
+    // Nothing was found by an update check: New Chapters shows no matches, and counts as a filter.
+    await lib.getByTestId('library-options').click();
+    const row = shell.page.getByTestId('filter-new');
+    await row.click();
+    await expect.poll(() => row.getAttribute('aria-checked')).toBe('true');
+    await shell.page.keyboard.press('Escape');
+    await lib.getByTestId('library-no-matches').waitFor({ timeout: 5000 });
+    await lib.getByTestId('library-options').click();
+    await row.click();
+    await shell.page.keyboard.press('Escape');
+    await expect.poll(() => lib.locator('.grid-hit').count(), { timeout: 5000 }).toBe(1);
+    // Downloads: v1's More › Downloads as a root screen.
+    await shell.page.getByTestId('tab-downloads').click();
+    const dl = shell.page.locator('.section-pane.is-active .tab-pane.is-active[data-tab="downloads"]').getByTestId('screen-novel-downloads');
+    await dl.waitFor({ timeout: 5000 });
+    expect(await dl.getByTestId('nav-back').count()).toBe(0);
+    await shell.page.getByTestId('tab-library').click();
+  });
+
   it('ran without page errors', () => {
     expect(shell.pageErrors).toEqual([]);
     // Remote covers are blocked on purpose (403), so only cover errors are tolerated.

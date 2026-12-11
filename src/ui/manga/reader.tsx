@@ -8,19 +8,27 @@
  * a double tap while zoomed goes back to fit. Tap the middle for the bars, the sides (or an L shape) to turn.
  * Pages ahead are loaded early (Preload), the screen stays awake while reading (setting), brightness from the
  * settings sheet (put back on leaving). Progress (chapter + page) saves as you read; the last page marks it read.
+ * Extras (reader-prefs.ts, for all series or just this one): scale/fit for the paged modes (a page bigger than the
+ * screen scrolls inside its spread; a swipe past its edge turns), webtoon side padding, Crop Borders and the Auto
+ * background (crop.ts), more tap layouts and invert, double tap to zoom, the page number, grayscale, and webtoon
+ * auto-scroll (auto-scroll.ts: a tap pauses/resumes, a finger only holds it).
  */
 import type { VNode } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { toUiError, type UiError } from '@v1/ui/bridge/client.ts';
-import { Segmented, SelectRow, Section, Slider, Spinner, SwitchRow } from '@v1/ui/components/controls.tsx';
+import { Row, Segmented, SelectRow, Section, Slider, Spinner, SwitchRow } from '@v1/ui/components/controls.tsx';
 import { ErrorState } from '@v1/ui/components/feedback.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Sheet } from '@v1/ui/components/sheet.tsx';
 import { pop, replaceTop, type Route } from '@v1/ui/state/nav.ts';
 import { callCore } from '../capacitor-client.ts';
 import { mangaCall, mangaChanged } from './data.ts';
-import { mangaPrefs, modeFor, setMangaPrefs, setSeriesMode, type ReaderMode } from './prefs.ts';
+import { mangaPrefs, modeFor, setMangaPrefs, setSeriesMode, type ReaderMode, type TapZones } from './prefs.ts';
+import { AUTO_SPEED, readerSettingsFor, readerStore, resetSeriesSettings, setReaderSetting, type ReaderBg, type ScaleMode, type SeriesOverrides } from './reader-prefs.ts';
+import { useAutoScroll } from './auto-scroll.ts';
+import { isLight, type PageScan } from './crop.ts';
 import { PageImg } from './page-img.tsx';
+import { pageRelayUrl } from './page-src.ts';
 import { savedChapterPages } from './downloads.ts';
 import { makeSpreads, tapZone, webOnlyChapter } from './reader-logic.ts';
 import type { MangaChapter, MangaDetails, MangaPageImage } from './types.ts';
@@ -64,6 +72,10 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   /** Chapters that read only on the site, opened there (in-app sheet) this visit: those get their read mark. */
   const [webRead, setWebRead] = useState<readonly string[]>([]);
   const prefs = mangaPrefs.value;
+  const rs = readerSettingsFor(id);
+  const own = readerStore.value.series[id];
+  const [scope, setScope] = useState<'all' | 'series'>(own ? 'series' : 'all');
+  const set = (patch: SeriesOverrides): void => setReaderSetting(scope === 'series' ? id : 'all', patch, setMangaPrefs);
   const mode: ReaderMode = modeFor(id, details?.viewer, prefs);
   const paged = mode !== 'webtoon';
   const rtl = mode === 'rtl' || (mode === 'double' && (details?.viewer ?? 'rtl') === 'rtl');
@@ -211,9 +223,14 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   // ---------- preload ----------
   useEffect(() => {
     if (!curLoaded) return;
-    const urls = curLoaded.pages.slice(cur.page + 1, cur.page + 1 + prefs.preload).map((p) => p.url);
-    for (const u of urls) {
+    // The same address (and CORS mode) the page's own <img> uses, so WebKit's cache serves it: the native relay on
+    // the phone; pages needing headers off the phone load through the core, so a plain preload would only waste a request.
+    for (const p of curLoaded.pages.slice(cur.page + 1, cur.page + 1 + prefs.preload)) {
+      const relay = pageRelayUrl(p);
+      const u = relay ?? (p.headers || p.text !== undefined || p.web ? '' : p.url);
+      if (!u) continue;
       const img = new Image();
+      if (relay) img.crossOrigin = 'anonymous';
       img.decoding = 'async';
       img.src = u;
     }
@@ -265,6 +282,31 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
       if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < sc.clientHeight * 2) void appendNext();
     });
   }
+
+  // ---------- auto-scroll (webtoon) ----------
+  const auto = useAutoScroll(
+    scroller,
+    () => readerSettingsFor(id).autoSpeed,
+    () => setBars(true),
+  );
+  useEffect(() => {
+    if (paged && auto.mode !== 'off') auto.stop();
+  }, [paged]);
+  function startAuto(): void {
+    setSheet(false);
+    setBars(false);
+    auto.start();
+  }
+
+  // ---------- Auto background: the edge colour of the page being read ----------
+  const edges = useRef(new Map<string, [number, number, number]>());
+  const [, setEdgeTick] = useState(0);
+  function onScan(chapterKey: string, page: number, r: PageScan): void {
+    edges.current.set(`${chapterKey}:${page}`, r.edge);
+    if (chapterKey === curRef.current.chapterKey && page === curRef.current.page) setEdgeTick((n) => n + 1);
+  }
+  const curRef = useRef(cur);
+  curRef.current = cur;
 
   async function appendNext(): Promise<void> {
     if (appending || !chapters || paged) return;
@@ -320,6 +362,14 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   }, [spread, spreads, paged]);
 
   const track = useRef<HTMLDivElement>(null);
+  /** A spread bigger than the screen (fit width/height, original, smart) starts at its top, and at its right in RTL. */
+  function alignSpread(): void {
+    const el = track.current?.querySelector<HTMLElement>('.mg-spread.is-current');
+    if (!el) return;
+    el.scrollTop = 0;
+    el.scrollLeft = rtl ? el.scrollWidth : 0;
+  }
+  useLayoutEffect(alignSpread, [spread, rs.scale, paged]);
   const pageZoom = useRef<{ s: number; x: number; y: number }>({ s: 1, x: 0, y: 0 });
   function applyPageZoom(): void {
     const el = track.current?.querySelector<HTMLElement>('.mg-spread.is-current .mg-zoom');
@@ -362,7 +412,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   }
 
   // ---------- gestures (both modes) ----------
-  const gesture = useRef<{ kind: 'none' | 'pinch' | 'swipe' | 'pan'; d0: number; z0: number; m0: { x: number; y: number }; x0: number; y0: number; t0: number; s0: { x: number; y: number }; sx: number; sy: number; scale: number }>({
+  const gesture = useRef<{ kind: 'none' | 'pinch' | 'swipe' | 'pan' | 'edge'; atL?: boolean; atR?: boolean; d0: number; z0: number; m0: { x: number; y: number }; x0: number; y0: number; t0: number; s0: { x: number; y: number }; sx: number; sy: number; scale: number }>({
     kind: 'none',
     d0: 0,
     z0: 1,
@@ -397,6 +447,13 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
     g.t0 = performance.now();
     g.s0 = { x: pageZoom.current.x, y: pageZoom.current.y };
     g.kind = paged ? (pageZoom.current.s > 1 ? 'pan' : 'swipe') : 'none';
+    // A page wider than the screen scrolls natively; a swipe that starts at its edge (toward that edge) turns.
+    const sp = paged ? track.current?.querySelector<HTMLElement>('.mg-spread.is-current') : null;
+    if (g.kind === 'swipe' && sp && sp.scrollWidth > sp.clientWidth + 1) {
+      g.kind = 'edge';
+      g.atL = sp.scrollLeft <= 1;
+      g.atR = sp.scrollLeft >= sp.scrollWidth - sp.clientWidth - 1;
+    }
   }
 
   function onTouchMove(e: TouchEvent): void {
@@ -424,6 +481,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
     if (!t) return;
     const dx = t.clientX - g.x0;
     const dy = t.clientY - g.y0;
+    if (g.kind === 'edge' && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) g.kind = (dx > 0 && g.atL) || (dx < 0 && g.atR) ? 'swipe' : 'none';
     if (g.kind === 'pan') {
       e.preventDefault();
       const z = pageZoom.current;
@@ -509,10 +567,46 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
     }
   }
 
+  /** Double Tap to Zoom: 2x around the finger. */
+  function zoomAt(cx: number, cy: number): void {
+    if (paged) {
+      const r = track.current?.getBoundingClientRect();
+      if (!r) return;
+      pageZoom.current = { s: 2, x: clamp(r.left + r.width / 2 - cx, -r.width / 2, r.width / 2), y: clamp(r.top + r.height / 2 - cy, -r.height / 2, r.height / 2) };
+      applyPageZoom();
+      return;
+    }
+    const g = gesture.current;
+    g.z0 = 1;
+    g.sx = scroller.current?.scrollLeft ?? 0;
+    g.sy = scroller.current?.scrollTop ?? 0;
+    commitStripZoom(2, { x: cx, y: cy });
+  }
+
   function onTap(e: MouseEvent): void {
-    if ((e.target as Element).closest('button, a, input')) return;
+    if (sheet || (e.target as Element).closest('button, a, input, select, .rd-top, .rd-bottom')) return;
+    // Auto-scroll on: a tap pauses (the bars show, to change the speed or stop) or resumes. The finger itself only held
+    // the strip (auto-scroll.ts), so this click is the one thing that decides.
+    if (auto.mode !== 'off' && !paged) {
+      const m = auto.toggle();
+      setBars(m === 'paused');
+      return;
+    }
     const now = performance.now();
     const isZoomed = paged ? pageZoom.current.s > 1 : zoom.current > 1;
+    if (!isZoomed && rs.doubleTapZoom) {
+      if (now - lastTap.current < 300) {
+        window.clearTimeout(tapTimer.current);
+        lastTap.current = 0;
+        zoomAt(e.clientX, e.clientY);
+        return;
+      }
+      lastTap.current = now;
+      const x = e.clientX;
+      const y = e.clientY;
+      tapTimer.current = window.setTimeout(() => act(x, y), 300);
+      return;
+    }
     // Zoomed: a double tap goes back to fit (single taps wait a moment to tell).
     if (isZoomed) {
       if (now - lastTap.current < 300) {
@@ -533,7 +627,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   function act(cx: number, cy: number): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const z = tapZone(cx / w, cy / h, prefs.tapZones, paged && rtl);
+    const z = tapZone(cx / w, cy / h, rs.tapZones, paged && rtl, rs.invertTaps);
     if (z === 'menu') setBars((b) => !b);
     else {
       if (bars) setBars(false);
@@ -590,13 +684,25 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   /** Webtoon: a page above the screen that just got its real height moves what is being read; keep it in place. */
   function onSized(el: HTMLElement, before: number): void {
     const sc = scroller.current;
+    if (paged && el.closest('.mg-spread.is-current')) alignSpread();
     if (!sc || paged) return;
     const delta = el.offsetHeight - before;
     if (delta && el.offsetTop + before <= sc.scrollTop) sc.scrollTop += delta;
   }
   const markWebRead = (key: string): void => setWebRead((w) => (w.includes(key) ? w : [...w, key]));
   const page = (l: Loaded, p: MangaPageImage, eager: boolean): VNode => (
-    <PageImg key={`${l.chapter.key}:${p.index}`} sourceId={props.sourceId} chapterKey={l.chapter.key} page={p} eager={eager} onSized={onSized} onWebRead={() => markWebRead(l.chapter.key)} />
+    <PageImg
+      key={`${l.chapter.key}:${p.index}`}
+      sourceId={props.sourceId}
+      chapterKey={l.chapter.key}
+      page={p}
+      eager={eager}
+      onSized={onSized}
+      onWebRead={() => markWebRead(l.chapter.key)}
+      crop={rs.crop ? (paged ? 'all' : 'sides') : undefined}
+      scan={rs.bg === 'auto'}
+      onScan={(n, r) => onScan(l.chapter.key, n, r)}
+    />
   );
   const reloadAll = (): void => {
     setError(null);
@@ -610,7 +716,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   else if (!paged)
     body = (
       <div class={`mg-scroll${zoomed ? ' is-zoomed' : ''}`} ref={scroller} onScroll={onScroll} data-testid="manga-webtoon">
-        <div class={`mg-strip${prefs.gap ? ' is-gap' : ''}`} ref={strip}>
+        <div class={`mg-strip${rs.gap ? ' is-gap' : ''}`} ref={strip} style={rs.sidePad ? { '--mg-side': `${rs.sidePad}%` } : undefined}>
           {loaded.map((l, li) => {
             const i = chapters?.findIndex((c) => c.key === l.chapter.key) ?? -1;
             const before = li === 0 && i >= 0 ? chapters?.[i + 1] : undefined;
@@ -683,7 +789,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
       );
     };
     body = (
-      <div class={`mg-paged${zoomed ? ' is-zoomed' : ''}`} data-testid="manga-paged" data-mode={mode}>
+      <div class={`mg-paged fit-${rs.scale}${zoomed ? ' is-zoomed' : ''}`} data-testid="manga-paged" data-mode={mode} data-scale={rs.scale}>
         <div class="mg-track" ref={track}>
           {[spread - 1, spread, spread + 1].map(renderSpread)}
         </div>
@@ -695,9 +801,34 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   // Double Page: a spread of two reads "Pages 4–5 of 9".
   const sp = paged ? spreads[spread] : undefined;
   const two = sp?.kind === 'pages' && sp.pages.length > 1 ? sp.pages : null;
+  // Background: Auto follows the edge colour of the page being read (black until it is known or when unreadable).
+  const edge = rs.bg === 'auto' ? edges.current.get(`${cur.chapterKey}:${cur.page}`) : undefined;
+  const bg = rs.bg === 'white' ? '#ffffff' : rs.bg === 'gray' ? '#48484a' : edge ? `rgb(${edge.join(',')})` : '#000000';
+  const light = rs.bg === 'white' || (edge !== undefined && isLight(edge));
+  const tapOpts: { value: TapZones; label: string }[] = [
+    { value: 'edges', label: 'Left & Right' },
+    { value: 'lr', label: 'L-Shaped' },
+    { value: 'kindle', label: 'Kindle-ish' },
+    { value: 'edge', label: 'Edge' },
+    { value: 'off', label: 'Off (bars only)' },
+  ];
   return (
-    <div class={`reader theme-black mg-reader${bars ? ' bars-visible' : ''}`} ref={root} onClick={onTap} data-testid="screen-manga-reader" data-mode={mode}>
+    <div
+      class={`reader theme-black mg-reader${bars ? ' bars-visible' : ''}${light ? ' is-lightbg' : ''}${rs.grayscale ? ' is-gray' : ''}`}
+      ref={root}
+      onClick={onTap}
+      data-testid="screen-manga-reader"
+      data-mode={mode}
+      data-auto={auto.mode}
+      data-bg={rs.bg}
+      style={{ '--rd-bg': bg }}
+    >
       {body}
+      {rs.pageNumber && !bars && pageCount > 0 && (
+        <div class="rd-pill mg-pagenum tabular" data-testid="manga-page-number">
+          {two ? `${Math.min(...two) + 1}–${Math.max(...two) + 1}` : Math.min(shownPage + 1, pageCount)} / {pageCount}
+        </div>
+      )}
       <header class="rd-top" aria-hidden={!bars}>
         <button type="button" class="rd-icon-btn tap tap-dim" onClick={pop} aria-label="Back" data-testid="manga-reader-back">
           <Icon name="chevron.left" size={22} />
@@ -713,6 +844,20 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
         </button>
       </header>
       <footer class="rd-bottom" aria-hidden={!bars}>
+        {auto.mode !== 'off' && !paged && (
+          <div class="rd-progress-caption tabular">{`Auto-Scroll ${auto.mode === 'running' ? 'On' : 'Paused'} · Speed ${rs.autoSpeed}`}</div>
+        )}
+        {auto.mode !== 'off' && !paged && (
+          <div class="mg-auto" data-testid="manga-auto-bar">
+            <button type="button" class="rd-icon-btn tap tap-dim" onClick={() => setBars(auto.toggle() === 'paused')} aria-label={auto.mode === 'running' ? 'Pause auto-scroll' : 'Resume auto-scroll'} data-testid="manga-auto-toggle">
+              <Icon name={auto.mode === 'running' ? 'pause.fill' : 'play.fill'} size={20} />
+            </button>
+            <Slider value={rs.autoSpeed} min={AUTO_SPEED.min} max={AUTO_SPEED.max} step={AUTO_SPEED.step} onInput={(v) => set({ autoSpeed: v })} label="Auto-scroll speed" valueText={`${rs.autoSpeed} points per second`} class="rd-slider" />
+            <button type="button" class="rd-icon-btn tap tap-dim" onClick={() => auto.stop()} aria-label="Stop auto-scroll" data-testid="manga-auto-stop">
+              <Icon name="stop.fill" size={18} />
+            </button>
+          </div>
+        )}
         <div class="rd-progress-caption tabular" data-testid="manga-reader-page">
           {pageCount ? (two ? `Pages ${Math.min(...two) + 1}–${Math.max(...two) + 1}` : `Page ${Math.min(shownPage + 1, pageCount)}`) + ` of ${pageCount}` : ''}
         </div>
@@ -736,6 +881,12 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
               <span>{m === 'webtoon' ? 'Webtoon' : m === 'rtl' ? 'R to L' : m === 'ltr' ? 'L to R' : 'Double'}</span>
             </button>
           ))}
+          {!paged && (
+            <button type="button" class={`rd-tool tap tap-dim${auto.mode !== 'off' ? ' is-on' : ''}`} onClick={() => (auto.mode === 'off' ? startAuto() : auto.stop())} aria-pressed={auto.mode !== 'off'} data-testid="manga-auto">
+              <Icon name="play.fill" size={22} />
+              <span>Auto</span>
+            </button>
+          )}
         </div>
       </footer>
       {error && loaded.length > 0 && (
@@ -776,19 +927,62 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
               />
             </div>
           </Section>
-          <Section>
-            {!paged && <SwitchRow title="Gap Between Pages" checked={prefs.gap} onChange={(v) => setMangaPrefs({ gap: v })} testId="manga-gap" />}
+          <Section header="Settings Apply To" footer={scope === 'series' ? 'Only this series. The rest follow All Series.' : 'Every series without its own settings.'}>
+            <div class="sheet-pad" data-testid="manga-scope">
+              <Segmented
+                options={[
+                  { value: 'all', label: 'All Series' },
+                  { value: 'series', label: 'This Series' },
+                ]}
+                value={scope}
+                onChange={setScope}
+                label="Settings apply to"
+              />
+            </div>
+            {own && <Row title="Reset This Series" tint onClick={() => { resetSeriesSettings(id); setScope('all'); }} testId="manga-reset-series" />}
+          </Section>
+          <Section header="Page Layout">
+            {paged ? (
+              <SelectRow
+                title="Scale"
+                value={rs.scale}
+                options={([['screen', 'Fit Screen'], ['width', 'Fit Width'], ['height', 'Fit Height'], ['original', 'Original Size'], ['smart', 'Smart Fit']] as [ScaleMode, string][]).map(([value, label]) => ({ value, label }))}
+                onChange={(v) => set({ scale: v })}
+                testId="manga-scale"
+              />
+            ) : (
+              <>
+                <SelectRow title="Side Padding" value={String(rs.sidePad)} options={['0', '5', '10', '15', '20', '25'].map((n) => ({ value: n, label: n === '0' ? 'None' : `${n}%` }))} onChange={(v) => set({ sidePad: Number(v) })} testId="manga-sidepad" />
+                <SwitchRow title="Gap Between Pages" checked={rs.gap} onChange={(v) => set({ gap: v })} testId="manga-gap" />
+              </>
+            )}
+            <SwitchRow title="Crop Borders" subtitle={paged ? 'White or black margins' : 'White or black side margins'} checked={rs.crop} onChange={(v) => set({ crop: v })} testId="manga-crop" />
             <SelectRow
-              title="Tap Zones"
-              value={prefs.tapZones}
-              options={[
-                { value: 'edges', label: 'Left & Right' },
-                { value: 'lr', label: 'L-Shaped' },
-                { value: 'off', label: 'Off (bars only)' },
-              ]}
-              onChange={(v) => setMangaPrefs({ tapZones: v })}
-              testId="manga-tapzones"
+              title="Background"
+              value={rs.bg}
+              options={([['black', 'Black'], ['gray', 'Gray'], ['white', 'White'], ['auto', 'Auto (Page Edge)']] as [ReaderBg, string][]).map(([value, label]) => ({ value, label }))}
+              onChange={(v) => set({ bg: v })}
+              testId="manga-bg"
             />
+            <SwitchRow title="Show Page Number" checked={rs.pageNumber} onChange={(v) => set({ pageNumber: v })} testId="manga-pagenumber" />
+            <SwitchRow title="Grayscale" checked={rs.grayscale} onChange={(v) => set({ grayscale: v })} testId="manga-grayscale" />
+          </Section>
+          <Section header="Controls">
+            <SelectRow title="Tap Zones" value={rs.tapZones} options={tapOpts} onChange={(v) => set({ tapZones: v })} testId="manga-tapzones" />
+            <SwitchRow title="Invert Tap Zones" checked={rs.invertTaps} onChange={(v) => set({ invertTaps: v })} testId="manga-invert" />
+            <SwitchRow title="Double Tap to Zoom" subtitle="Single taps wait a moment" checked={rs.doubleTapZoom} onChange={(v) => set({ doubleTapZoom: v })} testId="manga-doubletap" />
+          </Section>
+          {!paged && (
+            <Section header="Auto-Scroll" footer="A tap pauses or resumes; a finger on the screen holds it. Keeps going into the next chapter.">
+              <div class="sheet-pad mg-bright">
+                <Icon name="minus" size={16} />
+                <Slider value={rs.autoSpeed} min={AUTO_SPEED.min} max={AUTO_SPEED.max} step={AUTO_SPEED.step} onInput={(v) => set({ autoSpeed: v })} label="Auto-scroll speed" valueText={`${rs.autoSpeed} points per second`} />
+                <Icon name="plus" size={16} />
+              </div>
+              <Row title={auto.mode === 'off' ? 'Start Auto-Scroll' : 'Stop Auto-Scroll'} tint onClick={() => (auto.mode === 'off' ? startAuto() : auto.stop())} testId="manga-auto-start" />
+            </Section>
+          )}
+          <Section header="All Series" footer="Preload and Keep Screen On are the same for every series.">
             <SelectRow
               title="Preload"
               value={String(prefs.preload) as '1' | '2' | '3' | '5' | '8'}

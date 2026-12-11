@@ -135,7 +135,7 @@ final class CoreHost {
         context = ctx
 
         // The app's core, or a web update's (WebBundle.swift decides once per launch).
-        let url = WebBundle.current.root.appendingPathComponent("core/core.js")
+        let url = WebBundle.activeRoot.appendingPathComponent("core/core.js")
         guard let code = try? String(contentsOf: url, encoding: .utf8) else {
             return failStartup("core/core.js is missing from the web bundle at \(url.path) (run npm run build && npx cap copy ios)")
         }
@@ -170,6 +170,27 @@ final class CoreHost {
         ]
         return (try? JSONSerialization.data(withJSONObject: env)).flatMap { String(data: $0, encoding: .utf8) }
             ?? "{\"kind\":\"res\",\"id\":0,\"ok\":false,\"error\":{\"code\":\"UNKNOWN\",\"message\":\"core unavailable\",\"retryable\":false}}"
+    }
+
+    /// Live Reload (LiveReload.swift) runs another core: retire this JSContext (its timers stop, its late replies and
+    /// events are dropped) and boot a fresh one from WebBundle.activeRoot. Requests that arrive meanwhile wait for it,
+    /// like at launch; the page reloads right after (it held the old core's state).
+    func restart() {
+        nonisolated(unsafe) let host = self
+        queue.async { host.rebootForLiveReload() }
+    }
+
+    /// Core queue only.
+    private func rebootForLiveReload() {
+        guard started else { return }
+        api?.retire()
+        api = nil
+        handler = nil
+        context = nil
+        startupError = nil
+        lastException = nil
+        log.info("Live Reload: restarting the core")
+        boot(launchReason: "ui")
     }
 
     // MARK: - Requests
