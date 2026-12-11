@@ -1337,3 +1337,106 @@
 :is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile:has(.tn-m-tsave.on):has(.tn-m-tdl.on, .tn-m-tdl.run) .tn-m-meta {
   right: 68px;
 }
+
+/* ERO source / group toolbar (Kasta 2026-12-11): the search field always shrinks so the Filters button sits beside
+   it (it overlapped the field at 393 pt), and the All / Videos / Photos / Both pills fill the row in equal widths. */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-search > .tn-m-sfield {
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto;
+  margin: 0;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-search > .tn-m-sfield .search-box,
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-search > .tn-m-sfield input {
+  min-width: 0;
+  width: 100%;
+}
+
+/* position stays relative: the buttons' 44 pt tap-area ::before/::after is absolutely placed on them (static spread it
+   over the whole page and swallowed taps on the pills below). */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-search > :is(.tn-m-fbtn, .tn-m-wbtn) {
+  position: relative;
+  flex: none;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-chips:has(> .tn-m-chip[data-filter]) {
+  overflow: visible;
+  padding-top: 14px;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-chips:has(> .tn-m-chip[data-filter]) > .tn-m-chip {
+  flex: 1 1 0;
+  min-width: 0;
+  justify-content: center;
+  text-align: center;
+}
+
+/* ERO Saved (Kasta 2026-12-11, cut off at 393 pt): All / Videos / Photos / Both fill one row evenly; the account
+   pills (Only X / No X) get their own even row under it instead of running off the right edge. */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-chips:is(:has(> .tn-m-chip[data-skind]), .tn-m-acct) {
+  overflow: visible;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-chips:is(:has(> .tn-m-chip[data-skind]), .tn-m-acct) > .tn-m-chip {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-inline: 8px;
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-chips.tn-m-acct {
+  padding-top: 8px;
+}
+
+/* Per-post download on every tile again (Kasta 2026-12-11: "I can't individually download the ones I want"). Look A
+   had hidden it until a post was already downloaded. It sits bottom-right, clear of the top badges (count, length,
+   saved bookmark); the caption leaves room for it. 30 pt to see, 44 pt to tap. */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile .tn-m-tdl.tn-m-tdl {
+  display: flex;
+  top: auto;
+  right: 6px;
+  bottom: 6px;
+  width: 30px;
+  height: 30px;
+  border-radius: 15px;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile .tn-m-tdl.tn-m-tdl::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile .tn-m-tdl.tn-m-tdl.on {
+  color: #ffd166;
+}
+
+/* Downloaded = the same gold as the saved bookmark (Kasta 2026-12-11); the progress wheel fills in that gold too. */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile .tn-m-tdl.tn-m-tdl.run i {
+  background: conic-gradient(#ffd166 var(--p, 0%), rgba(255, 255, 255, 0.3) 0);
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile:has(.tn-m-tdl) .tn-m-cap {
+  padding-right: 42px;
+}
+
+/* The top-right length badge now only steps aside for the saved bookmark. */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile:has(.tn-m-tdl.on, .tn-m-tdl.run) .tn-m-meta {
+  right: 6px;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile:has(.tn-m-tsave.on) .tn-m-meta,
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile:has(.tn-m-tsave.on):has(.tn-m-tdl.on, .tn-m-tdl.run) .tn-m-meta {
+  right: 38px;
+}
+
+/* Shelf tiles (Continue Watching, Recently Viewed): 31% left ~109 pt at 393 pt, where the count badge and the length
+   badge touched. 40% keeps both clear and shows a peek of the next tile. */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-shelf > .tn-m-tile.tn-m-tile {
+  width: 40%;
+}
