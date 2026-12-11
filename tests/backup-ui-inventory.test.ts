@@ -35,6 +35,7 @@ const NOT_IN_BACKUP: Record<string, string> = {
   'tachinovel.v2.downloadQueue': 'queue',
   'tachinovel.v2.queueLog': 'log',
   'tachinovel.v2.videoDiag': 'log',
+  'tachinovel.v2.dlWatchdogMs': 'test-only watchdog override (download-queue.ts)',
   'tachinovel.v2.trail': 'log',
   'tachinovel.v2.screen': 'position (crash recovery)',
   'tachinovel.v2.sections': 'position (last open section and tabs)',

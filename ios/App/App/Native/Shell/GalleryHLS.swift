@@ -3,20 +3,30 @@
 //  the post's private downloads folder, so it plays in the web view's <video> and the native player like any saved
 //  MP4. GalleryDownloader runs it for a files[] entry with `hls: true` (CorePlugin.downloadFiles).
 //    (the playlist parser is GalleryHLSPlaylist.swift)
-//    multivariant playlist → the top variant (most pixels by RESOLUTION, then BANDWIDTH; HLSVariant.best) → its
-//      media playlist (VOD only) →
+//    multivariant playlist → the top variant the iPhone can save (most pixels by RESOLUTION, then BANDWIDTH;
+//      HLSVariant.best over the versions whose CODECS aren't VP8/VP9, or AV1 without a hardware decoder; when the
+//      top one is left out for that, the saved file carries a note: "Saved at 1080p: the 1440p copy uses VP9…") →
+//      its media playlist (VOD only) →
 //      MPEG-TS pieces: remuxed on the fly (GalleryTSDemux.swift → GalleryMP4Mux.swift);
+//      packed audio pieces (raw ADTS AAC, ID3-led): straight into an audio-only MP4 (PackedAudioRemux);
 //      fMP4 pieces (EXT-X-MAP): the init section + every piece appended into one fragmented MP4.
+//    A version whose sound is a separate rendition (#EXT-X-MEDIA TYPE=AUDIO with a URI, typical of 1440p/4K
+//    ladders): the picture is saved first (".video.part"), then the sound rendition the same way, then both are
+//    joined into one MP4 without re-encoding (GalleryAudioMux, GalleryNormalize.swift) and kept only when the copy
+//    has sound and plays to its length (owner 2026-12-11: a 16-min 1440p stream failed with "couldn't be copied to
+//    MP4" because this route refused separate audio and AVFoundation's .movpkg route can't be exported).
 //    Pieces are fetched up to 4 at once (spec.parallel) and written strictly in order (at most 4 held in memory),
 //    each with its own 3 tries.
 //    The result must load as playable in AVFoundation before it is kept.
 //  Refused (the file is skipped, the rest of the post still downloads): encrypted streams (any EXT-X-KEY or
-//  EXT-X-SESSION-KEY method other than NONE: DRM is never bypassed), live streams, separate audio renditions, codecs
-//  the remuxer doesn't carry, more than 5000 pieces or an estimated 4 GB. Everything runs on the downloader's queue.
+//  EXT-X-SESSION-KEY method other than NONE: DRM is never bypassed), live streams, codecs the remuxer doesn't carry,
+//  more than 5000 pieces or an estimated 4 GB; every refusal says which step and why. Everything runs on the
+//  downloader's queue.
 //
 
 import AVFoundation
 import Foundation
+import VideoToolbox
 
 /// One HLS file of a downloadFiles call. Created, driven and called back on the downloader's queue (the URLSession's
 /// delegate queue runs there too).
@@ -58,6 +68,13 @@ final class GalleryHLSTask: @unchecked Sendable {
     private var nextPiece = 0
     private var pieceTries: [Int: Int] = [:]
     private var receivedBytes: Int64 = 0
+    /// Separate audio: the sound rendition still to fetch, then the picture file held while it is fetched.
+    private var audioURL: URL?
+    private var videoTrack: URL?
+    private var packed: PackedAudioRemux?
+    private var beat: DispatchSourceTimer?
+    /// "Saved at 1080p: …" when the top version was left out (GalleryDownloadedFile.problem).
+    private var note: String?
 
     init(spec: GalleryDownloadSpec, dir: URL, session: URLSession, queue: DispatchQueue) {
         self.spec = spec
@@ -192,8 +209,9 @@ final class GalleryHLSTask: @unchecked Sendable {
         GalleryDownloadFailure(message: "This video is protected and can't be downloaded.", code: "PROTECTED")
     }
 
-    private static func unsupported() -> GalleryDownloadFailure {
-        GalleryDownloadFailure(message: "This video's format can't be saved yet.", code: "UNSUPPORTED")
+    /// UNSUPPORTED (GalleryDownloader then tries AVFoundation's downloader), saying why.
+    static func unsupported(_ why: String) -> GalleryDownloadFailure {
+        GalleryDownloadFailure(message: "The app's own downloader couldn't save it: \(why).", code: "UNSUPPORTED")
     }
 
     private static func tooLarge() -> GalleryDownloadFailure {
@@ -202,11 +220,12 @@ final class GalleryHLSTask: @unchecked Sendable {
 
     private func pickVariant(_ multivariant: HLSMultivariantPlaylist) throws {
         if multivariant.keyMethods.contains(where: { $0 != "NONE" }) { throw Self.protected() }
-        guard let best = HLSVariant.best(multivariant.variants) else { throw Self.unsupported() }
-        if let group = best.audioGroup, multivariant.separateAudioGroups.contains(group) { throw Self.unsupported() }
-        bandwidth = best.bandwidth
+        let choice = try Self.choose(multivariant, av1: VTIsHardwareDecodeSupported(FourCharCode(0x6176_3031))) // 'av01'
+        bandwidth = choice.variant.bandwidth
+        audioURL = choice.audio
+        note = choice.note
         stage = .variant
-        send(HLSResource(url: best.url, range: nil))
+        send(HLSResource(url: choice.variant.url, range: nil))
     }
 
     private func begin(_ media: HLSMediaPlaylist) throws {
@@ -250,13 +269,18 @@ final class GalleryHLSTask: @unchecked Sendable {
     private func segment(_ body: Data) throws {
         if joined != nil {
             try append(body)
+        } else if let packed {
+            try packed.feed(body)
         } else if let remux {
-            // MPEG-TS starts with the 0x47 sync byte; anything else isn't a format this route can read.
-            if index == 0, body.first != 0x47 { throw Self.unsupported() }
-            try remux.feed(body)
+            // MPEG-TS starts with the 0x47 sync byte; packed audio (ID3 / ADTS) has its own route; else refused.
+            if index == 0, body.first != 0x47 {
+                try startPacked(body, replacing: remux)
+            } else {
+                try remux.feed(body)
+            }
         }
         index += 1
-        progress?(min(0.99, Double(index) / Double(playlist.segments.count)), receivedBytes)
+        progress?(phased(min(0.99, Double(index) / Double(playlist.segments.count))), receivedBytes)
     }
 
     // MARK: Pieces, several at once
@@ -353,6 +377,15 @@ final class GalleryHLSTask: @unchecked Sendable {
                 throw error
             }
         }
+        if let packed {
+            self.packed = nil
+            do {
+                try packed.finish()
+            } catch {
+                packed.abort()
+                throw error
+            }
+        }
         if let joined {
             self.joined = nil
             try joined.close()
@@ -376,18 +409,13 @@ final class GalleryHLSTask: @unchecked Sendable {
     }
 
     private func verified(_ playable: Bool) {
-        guard playable else { return finish(.failure(Self.unsupported())) }
-        let fm = FileManager.default
-        let dest = dir.appendingPathComponent(spec.name, isDirectory: false)
-        do {
-            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-            try fm.moveItem(at: part, to: dest)
-            try fm.setAttributes(GalleryDownloadStore.protection, ofItemAtPath: dest.path)
-        } catch {
-            return finish(.failure(GalleryDownloadFailure.saveFailed("\(spec.name): could not be saved (\(error.localizedDescription))", error)))
+        guard playable else {
+            let what = videoTrack != nil ? "the separate sound track" : "the saved copy"
+            return finish(.failure(Self.unsupported("\(what) didn't open on this iPhone")))
         }
-        let size = ((try? fm.attributesOfItem(atPath: dest.path))?[.size] as? NSNumber)?.int64Value ?? 0
-        finish(.success(GalleryDownloadedFile(name: spec.name, path: dest.path, bytes: size)))
+        if audioURL != nil { return startAudioTrack() }
+        if videoTrack != nil { return mergeTracks() }
+        keep(part)
     }
 
     private func finish(_ result: Result<GalleryDownloadedFile, GalleryDownloadFailure>) {
@@ -412,9 +440,151 @@ final class GalleryHLSTask: @unchecked Sendable {
         pieces.removeAll()
         remux?.abort()
         remux = nil
+        packed?.abort()
+        packed = nil
+        beat?.cancel()
+        beat = nil
         try? joined?.close()
         joined = nil
         progress = nil
-        if deletePart { try? FileManager.default.removeItem(at: part) }
+        if deletePart {
+            try? FileManager.default.removeItem(at: part)
+            if let videoTrack { try? FileManager.default.removeItem(at: videoTrack) }
+        }
+    }
+}
+
+/// The version GalleryHLSTask saves, its separate sound rendition (if any), and the note when the top one was left out.
+struct HLSChoice {
+    let variant: HLSVariant
+    let audio: URL?
+    let note: String?
+}
+
+// Separate audio, packed audio and the version choice (an extension: SwiftLint's type_body_length skips extensions).
+extension GalleryHLSTask {
+    /// The highest version the iPhone can save (`av1`: it has an AV1 decoder) and its sound rendition. Throws
+    /// UNSUPPORTED (saying why) when no version can be saved.
+    static func choose(_ playlist: HLSMultivariantPlaylist, av1: Bool) throws -> HLSChoice {
+        guard let top = HLSVariant.best(playlist.variants) else { throw unsupported("the stream lists no versions") }
+        let usable = playlist.variants.filter { HLSVariant.unsaveable($0.codecs, av1: av1) == nil }
+        guard let pick = HLSVariant.best(usable) else {
+            let codec = HLSVariant.unsaveable(top.codecs, av1: av1) ?? "an unknown format"
+            throw unsupported("every version uses \(codec), which this iPhone can't save")
+        }
+        var note: String?
+        if let codec = HLSVariant.unsaveable(top.codecs, av1: av1), top.pixels > pick.pixels {
+            note = "Saved at \(pick.label): the \(top.label) copy uses \(codec), which this iPhone can't save"
+        }
+        var audio: URL?
+        if let group = pick.audioGroup, playlist.separateAudioGroups.contains(group) {
+            let list = playlist.audioRenditions[group] ?? []
+            guard let rendition = list.first(where: \.isDefault) ?? list.first else {
+                throw unsupported("the sound is a separate track at an address that isn't https")
+            }
+            audio = rendition.url
+        }
+        return HLSChoice(variant: pick, audio: audio, note: note)
+    }
+
+    /// The progress of this step within the file: picture 0-85 %, sound 85-97 % when the sound is separate.
+    func phased(_ fraction: Double) -> Double {
+        if videoTrack != nil { return 0.85 + fraction * 0.12 }
+        return audioURL != nil ? fraction * 0.85 : fraction
+    }
+
+    /// The first piece isn't MPEG-TS: packed audio (an ID3 tag or an ADTS frame first) goes to PackedAudioRemux,
+    /// anything else is refused with what it starts with.
+    func startPacked(_ body: Data, replacing remux: TSRemux) throws {
+        guard PackedAudioRemux.looksPacked(body) else {
+            let head = body.prefix(8).map { String(format: "%02x", $0) }.joined()
+            throw Self.unsupported("its pieces aren't MPEG-TS, fMP4 or packed audio (they start \(head))")
+        }
+        remux.abort()
+        self.remux = nil
+        let made = try PackedAudioRemux(output: part, limit: Self.maxBytes)
+        packed = made
+        try made.feed(body)
+    }
+
+    /// The picture is saved: it is held aside while the sound rendition is fetched into `part` the same way.
+    func startAudioTrack() {
+        guard let audio = audioURL else { return }
+        let fm = FileManager.default
+        let held = dir.appendingPathComponent(spec.name + ".video.part", isDirectory: false)
+        do {
+            if fm.fileExists(atPath: held.path) { try fm.removeItem(at: held) }
+            try fm.moveItem(at: part, to: held)
+        } catch {
+            return finish(.failure(GalleryDownloadFailure.saveFailed("\(spec.name): could not be saved (\(error.localizedDescription))", error)))
+        }
+        videoTrack = held
+        audioURL = nil
+        bandwidth = 0
+        stage = .variant
+        send(HLSResource(url: audio, range: nil))
+    }
+
+    /// Picture + sound into one MP4 (no re-encode). A progress beat every 5 s keeps the page's watchdog from taking
+    /// the join (up to a minute or two for a long 1440p video) for a stalled download.
+    func mergeTracks() {
+        guard let video = videoTrack else { return }
+        stage = .verify
+        generation += 1
+        let gen = generation
+        let sound = part
+        // A real .mp4 ending (export sessions go by it); hidden + ".remux." so a cut-off run's copy is swept
+        // (GalleryDownloadFolder.isHalfWritten).
+        let out = dir.appendingPathComponent(".\(spec.name).remux.join.mp4", isDirectory: false)
+        let bytes = receivedBytes
+        progress?(0.98, bytes)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + 5, repeating: 5)
+        timer.setEventHandler { [weak self] in
+            guard let self, !self.finished, gen == self.generation else { return }
+            self.progress?(0.98, bytes)
+        }
+        timer.resume()
+        beat = timer
+        Task { [weak self] in
+            let problem = await GalleryAudioMux.merge(video: video, audio: sound, to: out)
+            self?.queue.async { [weak self] in
+                guard let self, !self.finished, gen == self.generation else {
+                    try? FileManager.default.removeItem(at: out)
+                    return
+                }
+                self.merged(out, problem: problem)
+            }
+        }
+    }
+
+    private func merged(_ out: URL, problem: String?) {
+        beat?.cancel()
+        beat = nil
+        let fm = FileManager.default
+        if let videoTrack { try? fm.removeItem(at: videoTrack) }
+        videoTrack = nil
+        try? fm.removeItem(at: part)
+        if let problem {
+            try? fm.removeItem(at: out)
+            let message = "Couldn't save: the stream's sound is a separate track and \(problem)."
+            return finish(.failure(GalleryDownloadFailure(message: message, code: "AUDIO_JOIN")))
+        }
+        keep(out)
+    }
+
+    /// Moves a finished file into place as `spec.name` and answers.
+    func keep(_ file: URL) {
+        let fm = FileManager.default
+        let dest = dir.appendingPathComponent(spec.name, isDirectory: false)
+        do {
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
+            try fm.moveItem(at: file, to: dest)
+            try fm.setAttributes(GalleryDownloadStore.protection, ofItemAtPath: dest.path)
+        } catch {
+            return finish(.failure(GalleryDownloadFailure.saveFailed("\(spec.name): could not be saved (\(error.localizedDescription))", error)))
+        }
+        let size = ((try? fm.attributesOfItem(atPath: dest.path))?[.size] as? NSNumber)?.int64Value ?? 0
+        finish(.success(GalleryDownloadedFile(name: spec.name, path: dest.path, bytes: size, problem: note)))
     }
 }

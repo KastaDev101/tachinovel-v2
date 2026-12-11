@@ -24,7 +24,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import path from 'node:path';
 import { packagesFromInputs, readNotices, reflow } from './third-party.ts';
 import { appShellPlugin, corePatches, licensesPatch, PC_NARRATOR_PATCHES, phoneClientPlugin, root, v1AliasPlugin, v1PatchPlugin, v1Root, v1Src } from './v1.ts';
-import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ERO_HOME_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_SCRIPT, MANGA_BROWSE_CHUNK, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, type UiChunk } from './ui-chunk.ts';
+import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_DEMO_ENGINE_CHUNK, ERO_HOME_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_PLAYER_CHUNK, ANIME_SCRIPT, MANGA_BROWSE_CHUNK, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_READER_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, VOICE_LAB_CHUNK, inChunk, type UiChunk } from './ui-chunk.ts';
 import { audioPatches } from './v1-audio.ts';
 import { tabPatches } from './v1-tabs.ts';
 import { chapterViewPatches } from './v1-chapter-view.ts';
@@ -96,6 +96,9 @@ const BUDGETS_KB: Record<string, number> = {
   [MANGA_BROWSE_CHUNK.script]: 64,
   // Demo Sources: the made-up sources and the download engine the demo runs (src/core/manga/downloads.ts; 31.5 KB).
   [MANGA_DEMO_CHUNK.script]: 40,
+  // The Manhwa reader (2026-12-11): the reader screen, page images, crop scan, auto-scroll and the image relay address,
+  // moved out of ui-manga.js (161.2 KB, over its budget); fetched when the page is idle once ui-manga.js runs.
+  [MANGA_READER_CHUNK.script]: 48,
   // The Anime screens and the web fallback player, loaded on first use (tools/ui-chunk.ts), 2026-12-10.
   // 160 → 180 (2026-12-10, anime downloads): the Downloads tab, the episode download buttons and the queue
   // (src/ui/anime/downloads*.ts + src/core/anime/downloads.ts, which the demo runs; ~22 KB); 171.9 KB.
@@ -106,12 +109,20 @@ const BUDGETS_KB: Record<string, number> = {
   [ANIME_MORE_CHUNK.script]: 32,
   // Anime › Migrate (2026-12-10): the same shared screens (src/ui/migrate) with the Anime side.
   [ANIME_MIGRATE_CHUNK.script]: 30,
+  // The page's own anime player (2026-12-11, web-player.tsx: older app, PC test shell, demo): out of ui-anime.js, which
+  // was at 179.9/180 KB; on the phone the native player plays.
+  [ANIME_PLAYER_CHUNK.script]: 28,
   // The Anime demo: the real engine (src/core/anime/service.ts + downloads.ts, the request pacer) on a browser
   // store and the made-up site (46.8 KB).
   // 60 → 64 (2026-12-11): the engine grew (user-made lists: setLists, list flags in updates and auto-download); 60.6 KB.
   [ANIME_DEMO_CHUNK.script]: 64,
+  // The Anime demo's engine (2026-12-11 split: ui-anime-demo.js was 65.4 KB after the adaptive request pacer): the
+  // service, its downloads, the pacer and the update rounds; ui-anime-demo.js keeps the made-up site.
+  [ANIME_DEMO_ENGINE_CHUNK.script]: 60,
   // ERO › Home, Direction A (2026-12-11, src/ui/ero-home): its own script so index.html keeps its budget (31.9 KB).
   [ERO_HOME_CHUNK.script]: 45,
+  // More › Developer and its voice screens (2026-12-11, src/ui/voice-lab, both flavors): out of index.html.
+  [VOICE_LAB_CHUNK.script]: 90,
   'core/core.js': 900,
   'core/lib/declarative-host.js': 700,
   'core/lib/plugin-host.js': 1200,
@@ -226,8 +237,10 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   const chunk = personal ? await buildUiChunk(MANGA_CHUNK, info, opts, packages, provide(MANGA_CHUNK)) : undefined;
   const animeChunk = personal ? await buildUiChunk(ANIME_CHUNK, info, opts, packages, provide(ANIME_CHUNK)) : undefined;
   const eroHomeChunk = personal ? await buildUiChunk(ERO_HOME_CHUNK, info, opts, packages) : undefined;
+  // Both flavors: the Developer screens (the store flavor has them too).
+  const voiceLabChunk = await buildUiChunk(VOICE_LAB_CHUNK, info, opts, packages);
   // One registry serves every script: the main-bundle modules any of them uses.
-  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? []), ...(eroHomeChunk?.shared ?? []), ...subs.flatMap((s) => s.built.shared)])].sort();
+  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? []), ...(eroHomeChunk?.shared ?? []), ...voiceLabChunk.shared, ...subs.flatMap((s) => s.built.shared)])].sort();
   const template = readFileSync(path.join(v1Src(), 'ui', 'index.html'), 'utf8');
   const licenses = readNotices().map(({ name, license, text }) => ({ name, license, text: reflow(text) }));
   const result = await esbuild.build({
@@ -255,6 +268,9 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
     logLevel: 'silent',
   });
   track(result, packages);
+  // A file compiled into the voice-lab script must not also end up in index.html (a second copy, no size saved).
+  const twice = Object.keys(result.metafile.inputs).filter((f) => inChunk(path.resolve(root, f), VOICE_LAB_CHUNK));
+  if (twice.length) throw new Error(`index.html imports files of ${VOICE_LAB_CHUNK.script} (open them through src/ui/voice-lab/lazy.ts): ${twice.join(', ')}`);
   const js = result.outputFiles.find((f) => f.path.endsWith('.js'))?.text ?? '';
   const css = result.outputFiles.find((f) => f.path.endsWith('.css'))?.text ?? '';
   const safeJs = js.replace(/<\/script/gi, '<\\/script');
@@ -265,7 +281,8 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
     "default-src 'none'",
     // 'strict-dynamic': the hashed script may add the Manhwa script (ui-manga.js) with createElement, and that script
     // its sub-chunks (ui-manga-more.js…) the same way (trust passes to scripts a trusted script adds); markup can't.
-    chunk ? `script-src 'sha256-${scriptHash}' 'strict-dynamic'` : `script-src 'sha256-${scriptHash}'`,
+    // Both flavors since 2026-12-11: the Developer screens are a script of their own (ui-voice-lab.js).
+    `script-src 'sha256-${scriptHash}' 'strict-dynamic'`,
     "style-src 'unsafe-inline'",
     // capacitor://localhost serves local covers (covers/<file>, routed by TachiRouter.swift). Personal flavor: anime
     // covers whose host wants headers load through the tnvid: relay (GalleryVideoProxy.swift).
@@ -287,6 +304,7 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   if (chunk) scripts[MANGA_SCRIPT] = chunk.js;
   if (animeChunk) scripts[ANIME_SCRIPT] = animeChunk.js;
   if (eroHomeChunk) scripts[ERO_HOME_CHUNK.script] = eroHomeChunk.js;
+  scripts[VOICE_LAB_CHUNK.script] = voiceLabChunk.js;
   for (const s of subs) scripts[s.c.script] = s.built.js;
   return { html, scripts };
 }

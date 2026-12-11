@@ -21,8 +21,8 @@ import { callCore } from '../capacitor-client.ts';
 import { esc, icon } from '../native/panel.ts';
 import { isCosPost, startOfDay, type HomeType } from '../../core/media/home.ts';
 import type { MediaGroupRef, PostFilter } from '../../core/media/contract.ts';
-import { formatDuration } from '../media/media-filters.ts';
-import { compactCount, FANOUT, type FetchPage, genreCount, type HomeFeedPage, type HomeFollow, type HomeWatch, type Item, limiter, newLabel, pickGenres, Rounds, shuffle, subtitleText, timeLeft } from './model.ts';
+import { formatDuration, qualityLabel } from '../media/media-filters.ts';
+import { compactCount, FANOUT, type FetchPage, genreCount, type HomeFeedPage, type HomeFollow, type HomeWatch, homeFeedOff, homeGridSources, type Item, limiter, newLabel, pickGenres, Rounds, shuffle, subtitleText, timeLeft } from './model.ts';
 import {
   addSource,
   ensureGalleryStyle,
@@ -54,10 +54,12 @@ import {
   PEEK_SLOP_PX,
   refreshMediaSources,
   relayOf,
+  setTileView,
   tapOk,
   watchSaved,
 } from '../media/media-ui.ts';
 import { openFollowingList, openSourcesList } from './see-all.ts';
+import { openHomeFeed } from './home-feed.ts';
 
 export const HOME_TYPES: { id: HomeType; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -69,8 +71,15 @@ export const HOME_TYPES: { id: HomeType; label: string }[] = [
 const FOLLOW_COUNTS = 16;
 
 const fetchPage: FetchPage = (args) => callCore<HomeFeedPage>('media.homeFeed', args);
+/** The merged grid's pages: only the kinds Settings › Home Feed lets in (the Watch feed asks fetchPage, every post). */
+const gridPage: FetchPage = (args) => callCore<HomeFeedPage>('media.homeFeed', { ...args, grid: true });
 
 const PILL_FILTER: Record<HomeType, PostFilter> = { all: 'all', video: 'video', photo: 'photo', cos: 'all' };
+
+/** What a Home redraw depends on in the source list (a new name, icon or Home Feed switch redraws it). */
+const sourcesKey = (list: readonly MediaSourceInfo[]): string => JSON.stringify(list.map((s) => [s.id, s.name, s.icon, s.homeFeed]));
+/** The card / See All line of a source switched out of the merged grid (Settings › ERO › Home Feed). */
+export const NOT_IN_HOME = 'Hidden from Home';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Styles (scoped to the screen; tokens from the Direction A layer with today's values as fallbacks)
@@ -89,9 +98,9 @@ const STYLE = `
 .tn-eh-head{padding:2px var(--eh-g) 0}
 .tn-eh-title{margin:0;font-size:34px;line-height:41px;font-weight:700;letter-spacing:-.028em;color:var(--label)}
 .tn-eh-sub{margin:2px 0 0;min-height:20px;font-size:15px;line-height:20px;color:var(--label-2);font-variant-numeric:tabular-nums}
-.tn-eh-pills{display:flex;gap:8px;overflow-x:auto;padding:14px var(--eh-g) 2px;scrollbar-width:none}
+.tn-eh-pills{display:flex;gap:8px;overflow:visible;padding:14px var(--eh-g) 2px;scrollbar-width:none}
 .tn-eh-pills::-webkit-scrollbar{display:none}
-.tn-eh-pills button{flex:none;height:36px;padding:0 15px;border-radius:18px;background:var(--eh-fill);color:var(--label);font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.015em}
+.tn-eh-pills button{flex:1 1 0;min-width:0;white-space:nowrap;height:36px;padding:0 8px;border-radius:18px;background:var(--eh-fill);color:var(--label);font-size:15px;line-height:20px;font-weight:600;letter-spacing:-.015em}
 .tn-eh-pills button[aria-selected=true]{background:var(--label);color:var(--bg)}
 .tn-eh-sec{margin-top:26px}
 .tn-eh-sec[hidden]{display:none}
@@ -121,6 +130,7 @@ const STYLE = `
 .tn-eh-deck .c .tn-eh-dur{right:8px;bottom:8px}
 /* tiles */
 .tn-eh-dur,.tn-eh-cnt{position:absolute;right:6px;bottom:6px;height:20px;padding:0 7px;border-radius:10px;display:inline-flex;align-items:center;gap:3px;background:rgba(0,0,0,.55);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);color:#fff;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}
+.tn-eh-q{position:absolute;left:6px;top:6px;height:18px;padding:0 5px;border-radius:5px;background:rgba(0,0,0,.55);color:#fff;font-size:10.5px;font-weight:700;display:inline-flex;align-items:center}
 .tn-eh-tag{position:absolute;left:6px;bottom:6px;height:18px;padding:0 5px;border-radius:5px;background:rgba(0,0,0,.55);color:#fff;font-size:10.5px;font-weight:700;display:inline-flex;align-items:center}
 .tn-eh-saved{position:absolute;right:6px;top:6px;width:26px;height:26px;border-radius:13px;display:grid;place-items:center;background:rgba(20,20,24,.55);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:#ffd166}
 .tn-eh-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:0 var(--eh-g)}
@@ -208,13 +218,18 @@ function tile(it: Item, index: number, tagged: boolean, sourceIndex: Map<string,
   const p = it.post;
   const relay = relayOf(it.source);
   const len = p.durationSec !== undefined && p.durationSec > 0 ? p.durationSec : undefined;
+  // Resolution top left, as on every gallery tile (media-ui postTile); a length or resolution the list didn't carry is
+  // asked for once the tile is on screen (media-ui's tile fill-in: data-lsid / data-hsid + data-fid, setTileView).
+  const q = p.hasVideo ? qualityLabel(p.height) : null;
+  const sid = esc(it.source.id);
+  const fill = p.hasVideo ? `${len === undefined ? ` data-lsid="${sid}"` : ''}${q === null ? ` data-hsid="${sid}"` : ''}` : '';
   const pill = p.hasVideo
     ? `<span class="tn-eh-dur">${len !== undefined ? formatDuration(len) : icon('play.fill', 10)}</span>`
     : `<span class="tn-eh-cnt">${icon('square.on.square', 11)}${p.photoCount ? ` ${p.photoCount}` : ''}</span>`;
   const tag = tagged ? `<span class="tn-eh-tag" title="${esc(it.source.name)}">S${(sourceIndex.get(it.source.id) ?? 0) + 1}</span>` : '';
   const saved = isSavedKey(it.key) ? `<span class="tn-eh-saved" data-ehsaved aria-hidden="true">${icon('bookmark.fill', 14)}</span>` : '';
-  const spoken = `${p.hasVideo ? ', video' : ', photos'}${len !== undefined ? `, ${Math.max(1, Math.round(len / 60))} minutes` : ''}${p.photoCount && !p.hasVideo ? `, ${p.photoCount} photos` : ''}, ${it.source.name}${saved ? ', saved' : ''}`;
-  return `<button type="button" class="tn-eh-tile" data-ehidx="${index}" data-skey="${esc(it.key)}" data-hv="${p.hasVideo ? 1 : 0}" data-cos="${isCosPost(p) ? 1 : 0}" aria-label="${esc(p.title)}${spoken}">${img(p.cover, '', relay)}${pill}${tag}${saved}</button>`;
+  const spoken = `${p.hasVideo ? ', video' : ', photos'}${len !== undefined ? `, ${Math.max(1, Math.round(len / 60))} minutes` : ''}${q ? `, ${q}` : ''}${p.photoCount && !p.hasVideo ? `, ${p.photoCount} photos` : ''}, ${it.source.name}${saved ? ', saved' : ''}`;
+  return `<button type="button" class="tn-eh-tile" data-ehidx="${index}" data-skey="${esc(it.key)}" data-fid="${esc(p.id)}"${fill} data-hv="${p.hasVideo ? 1 : 0}" data-cos="${isCosPost(p) ? 1 : 0}" aria-label="${esc(p.title)}${spoken}">${img(p.cover, '', relay)}${q ? `<span class="tn-eh-q">${q}</span>` : ''}${pill}${tag}${saved}</button>`;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -243,11 +258,32 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
   /** Bumped by every full redraw: answers for an older one are dropped. */
   let gen = 0;
   let sources: MediaSourceInfo[] = [];
+  /** The sources in the merged grid (its Watch card art and "N new"): the rest are switched off with media.setHomeFeed. */
+  let gridSources: MediaSourceInfo[] = [];
   const sourceIndex = new Map<string, number>();
   /** Page-1 "new" counts per source (null = it dates nothing), for the subtitle and the source cards. */
   const fresh = new Map<string, { count: number; more: boolean } | null>();
   const failed = new Map<string, unknown>();
   let items: Item[] = [];
+  // Filled-in lengths and resolutions land on the tile and on its post (the feed opened from the grid carries them).
+  setTileView('tn-eh-tile', {
+    lsid: (t, v) => {
+      const post = items[Number(t.dataset.ehidx)]?.post;
+      if (post && post.id === t.dataset.fid) post.durationSec = v;
+      const dur = t.querySelector('.tn-eh-dur');
+      if (dur && v > 0) dur.textContent = formatDuration(v);
+    },
+    hsid: (t, v) => {
+      const post = items[Number(t.dataset.ehidx)]?.post;
+      if (post && post.id === t.dataset.fid) post.height = v;
+      const q = qualityLabel(v);
+      if (!q || t.querySelector('.tn-eh-q')) return;
+      const html = `<span class="tn-eh-q">${q}</span>`;
+      const pic = t.querySelector('img');
+      if (pic) pic.insertAdjacentHTML('afterend', html);
+      else t.insertAdjacentHTML('afterbegin', html);
+    },
+  });
   let stopGrid: (() => void) | null = null;
   let lastKey = '';
   let staleLocal = false;
@@ -256,7 +292,7 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
   const live = (mine: number): boolean => gen === mine;
 
   const drawSubtitle = (): void => {
-    sub.textContent = sources.length ? subtitleText(sources.length, sources.map((s) => fresh.get(s.id))) : '';
+    sub.textContent = sources.length ? subtitleText(sources.length, gridSources.map((s) => fresh.get(s.id))) : '';
   };
 
   // ---- skeleton / empty / failed -------------------------------------------------------------------------------
@@ -276,9 +312,10 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
       return;
     }
     sources = [...list];
+    gridSources = homeGridSources(sources, type);
     sourceIndex.clear();
     sources.forEach((s, i) => sourceIndex.set(s.id, i));
-    lastKey = JSON.stringify(sources.map((s) => [s.id, s.name, s.icon]));
+    lastKey = sourcesKey(sources);
     if (gallerySourcesFailed() && !sources.length) {
       sub.textContent = '';
       body.innerHTML = `<div class="tn-eh-empty" data-testid="ero-home-failed" data-err>${icon('exclamationmark.triangle', 44)}<b>${navigator.onLine ? 'Couldn’t Load Gallery Sources' : 'You’re Offline'}</b>${navigator.onLine ? 'Something went wrong reading your sources.' : 'Connect to the internet and try again.'}<br><button type="button" class="tap" data-retry>Try Again</button></div>`;
@@ -428,7 +465,11 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     const line = card?.querySelector<HTMLElement>('[data-ehsrcnew]');
     if (!card || !line) return;
     const name = sources[sourceIndex.get(sourceId) ?? 0]?.name ?? '';
-    if (failed.has(sourceId)) {
+    const src = sources[sourceIndex.get(sourceId) ?? -1];
+    if (src && homeFeedOff(src)) {
+      line.className = '';
+      line.textContent = NOT_IN_HOME;
+    } else if (failed.has(sourceId)) {
       line.className = 'is-err';
       line.textContent = navigator.onLine ? 'Couldn’t load' : 'Offline';
     } else {
@@ -446,10 +487,13 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     if (!hero) return;
     const vids = items.filter((x) => x.post.hasVideo);
     const deck = hero.querySelector<HTMLElement>('[data-eh="deck"]');
-    const answered = fresh.size + failed.size >= sources.length;
+    const answered = fresh.size + failed.size >= gridSources.length;
     if (!vids.length) {
+      if (!answered) return;
+      // Sources left out of the grid still play in the Watch feed: the card stays, without grid art.
+      if (gridSources.length < sources.length) deck?.replaceChildren();
       // Every source answered and none has a video behind this pill: no card.
-      if (answered) hero.hidden = true;
+      else hero.hidden = true;
       return;
     }
     hero.hidden = false;
@@ -492,7 +536,15 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     host.innerHTML = `<h3 class="tn-eh-sh" data-ehnewtitle>Latest</h3><div class="tn-eh-grid" role="list">${'<span class="tn-eh-tile skel"></span>'.repeat(9)}</div>`;
     const grid = host.querySelector('.tn-eh-grid') as HTMLElement;
     const title = host.querySelector('[data-ehnewtitle]') as HTMLElement;
-    const rounds = new Rounds(fetchPage, sources, type, `ehgrid:${type}`, (sourceId, page, res, err) => {
+    if (!gridSources.length) {
+      // Every source is switched out of the grid (or, under Photos, every source's photo sets): say so, with the way
+      // back (Settings › ERO › Home Feed).
+      const allOff = sources.every(homeFeedOff);
+      grid.outerHTML = `<div class="tn-eh-empty" style="margin-top:8px" data-testid="ero-home-new-alloff">${icon('eye.slash', 36)}<b>${allOff ? 'All sources are hidden from the Home Feed' : 'Photo sets are hidden from the Home Feed'}</b>Their posts still show in Search, on each source’s page, in Following and Saved.<br><button type="button" class="tap" data-ehhomefeed data-testid="ero-home-feed-settings">Home Feed Settings</button></div>`;
+      drawHero();
+      return;
+    }
+    const rounds = new Rounds(gridPage, gridSources, type, `ehgrid:${type}`, (sourceId, page, res, err) => {
       if (!live(mine) || page !== 1) return;
       if (err !== undefined) failed.set(sourceId, err);
       else fresh.set(sourceId, (res as HomeFeedPage).fresh ?? null);
@@ -503,7 +555,7 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     let busy = false;
     let ended = false;
     let firstRound = true;
-    const tagged = sources.length > 1;
+    const tagged = gridSources.length > 1;
     const draw = (list: Item[], replace: boolean): void => {
       const start = replace ? 0 : items.length;
       if (replace) items = list;
@@ -527,10 +579,10 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
       drawHero();
     };
     const empty = (): void => {
-      const all = failed.size >= sources.length;
+      const all = failed.size >= gridSources.length;
       if (all) {
         const err = failed.values().next().value;
-        grid.outerHTML = `<div class="tn-eh-grid" style="display:block" data-testid="ero-home-new-error">${errBox(err, sources.length === 1 ? sources[0]?.id : undefined)}</div>`;
+        grid.outerHTML = `<div class="tn-eh-grid" style="display:block" data-testid="ero-home-new-error">${errBox(err, gridSources.length === 1 ? gridSources[0]?.id : undefined)}</div>`;
         title.textContent = 'Latest';
         drawHero();
         return;
@@ -625,6 +677,10 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
       return;
     }
     if (t.closest('[data-media-add]')) return void addSource();
+    if (t.closest('[data-ehhomefeed]')) {
+      if (tapOk()) openHomeFeed();
+      return;
+    }
     // See All (§4 section headers): every followed person / every source, with the same "new" counts.
     if (t.closest('[data-ehfoall]')) {
       if (tapOk()) openFollowingList(type);
@@ -633,6 +689,8 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     if (t.closest('[data-ehsrcall]')) {
       if (tapOk())
         openSourcesList((id) => {
+          const s = gallerySources()?.find((x) => x.id === id);
+          if (s && homeFeedOff(s)) return { label: NOT_IN_HOME, isNew: false, failed: false };
           if (failed.has(id)) return { label: navigator.onLine ? 'Couldn’t load' : 'Offline', isNew: false, failed: true };
           const f = fresh.get(id);
           return { label: f === undefined ? '' : (newLabel(f) ?? ''), isNew: !!f && f.count > 0, failed: false };
@@ -741,7 +799,7 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
   window.addEventListener(MEDIA_SOURCES_CHANGED, () => {
     if (!el.isConnected) return;
     const list = gallerySources();
-    if (list && JSON.stringify(list.map((s) => [s.id, s.name, s.icon])) === lastKey && body.childElementCount) return;
+    if (list && sourcesKey(list) === lastKey && body.childElementCount) return;
     render();
   });
   // Hide rules changed: every block is filtered again.
@@ -782,7 +840,9 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
 
   handles.set(el, {
     shown() {
-      if (!body.childElementCount || !sources.length) return render();
+      const list = gallerySources();
+      // A Home Feed switch (or any source change) made while the Home was away redraws it.
+      if (!body.childElementCount || !sources.length || (list && sourcesKey(list) !== lastKey)) return render();
       if (staleLocal) void drawLocal(gen);
     },
   });

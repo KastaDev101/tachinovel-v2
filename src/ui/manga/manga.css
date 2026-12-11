@@ -115,6 +115,13 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
+  /* No scroll indicator over the pages (the bars' page scrubber says where you are). */
+  scrollbar-width: none;
+}
+
+.mg-scroll::-webkit-scrollbar,
+.mg-spread::-webkit-scrollbar {
+  display: none;
 }
 
 .mg-scroll.is-zoomed {
@@ -123,10 +130,11 @@
 
 /* Full screen: the strip starts at the very top of the screen (under the status bar and the Dynamic Island); the
    bars float over it. Only the reader's own text (the previous-chapter row) keeps clear of the status bar. */
+/* No will-change here: a permanent layer the size of three chapters costs memory every frame; a pinch's transform
+   promotes the strip only while it lasts. */
 .mg-strip {
   width: 100%;
   min-height: 100%;
-  will-change: transform;
 }
 
 .mg-strip > section:first-child > button.mg-transition:first-child {
@@ -247,6 +255,7 @@ button.mg-transition {
 .mg-paged:not(.fit-screen) .mg-spread {
   display: block;
   overflow: auto;
+  scrollbar-width: none;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
@@ -315,6 +324,20 @@ button.mg-transition {
   pointer-events: none;
 }
 
+/* Bars hidden = nothing but the pages (reader.tsx): the rows between chapters keep their space (no jump) but show
+   nothing and take no tap (a tap there toggles the bars like anywhere else); the reader's toast and the app's own
+   toasts stay hidden until the bars come back. */
+.mg-reader:not(.bars-visible) .mg-transition,
+.mg-reader:not(.bars-visible) .mg-toast,
+.mg-clean .toast-host {
+  visibility: hidden;
+}
+
+/* A far page's stand-in box (page-img.tsx): the page's exact size, nothing drawn. */
+.mg-page.mg-ph {
+  background: transparent;
+}
+
 /* ===== Reader bars: the app's glass, floating over the pages =====
    Top: a translucent bar under the status bar (series, then chapter · source). Bottom: a floating rounded panel like
    the tab bar (page scrubber with prev/next chapter, or the auto-scroll controls; then reading modes, auto-scroll and
@@ -341,7 +364,9 @@ button.mg-transition {
   background: transparent;
   color: #fff;
   opacity: 0;
-  transition: transform 280ms var(--ease-ios), opacity 180ms ease;
+  /* Hidden: fades, then leaves the render tree (visibility), so its blurred glass costs nothing while reading. */
+  visibility: hidden;
+  transition: transform 280ms var(--ease-ios), opacity 180ms ease, visibility 0s linear 180ms;
 }
 
 .mg-top > .rd-icon-btn,
@@ -356,6 +381,8 @@ button.mg-transition {
 
 .mg-reader.bars-visible .rd-top.mg-top {
   opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
 }
 
 .mg-top-titles {
@@ -431,13 +458,16 @@ button.mg-transition {
   background: transparent;
   color: #fff;
   opacity: 0;
+  visibility: hidden;
   transform: translate3d(0, calc(100% + 40px), 0);
-  transition: transform 360ms var(--ease-ios), opacity 220ms ease;
+  transition: transform 360ms var(--ease-ios), opacity 220ms ease, visibility 0s linear 360ms;
 }
 
 .mg-reader.bars-visible .rd-bottom.mg-bottom {
   opacity: 1;
+  visibility: visible;
   transform: none;
+  transition-delay: 0s;
 }
 
 .mg-bar-row {

@@ -9,13 +9,17 @@
  * default imports resolve as in ESM).
  *
  * Sub-chunks (2026-12-10): rarely used screens and the demo providers load as scripts of their own, below their
- * section's script (ui-manga-more.js, ui-manga-demo.js, ui-anime-more.js, ui-anime-demo.js), so ui-manga.js and
- * ui-anime.js keep headroom. Same mechanism one level down: the section's script adds the sub-chunk's <script> with
+ * section's script (ui-manga-more.js, ui-manga-demo.js, ui-anime-more.js, ui-anime-demo.js; 2026-12-11 also
+ * ui-manga-reader.js, ui-anime-player.js, ui-anime-demo-engine.js), so ui-manga.js and ui-anime.js keep headroom. Same mechanism one level down: the section's script adds the sub-chunk's <script> with
  * createElement (src/ui/shell/lazy-script.tsx; 'strict-dynamic' trusts scripts added by a trusted script). A sub-chunk
  * is built first; its imports from the section's own files become `__tnShared` lookups too, which the section's
  * script registers when it runs (its chunk-registry.ts, filled like shared-registry.ts); its imports from the main
  * bundle go into the main registry. The section's script may not import a sub-chunk's files (build error): it loads
  * them through its lazy loader.
+ *
+ * Sibling sub-chunks (2026-12-11): a sub-chunk may `use` one sibling that `provides` (ui-anime-demo.js uses
+ * ui-anime-demo-engine.js). The provider's placeholder registry is filled with every module of its files; the user's
+ * imports of them become `__tnShared` lookups, and its lazy loader runs the provider first (lazyScript's `after`).
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -46,6 +50,13 @@ export interface UiChunk {
   /** A sub-chunk: the section script that loads it; only `files` are compiled in (dir/mainSide/also are unused). */
   parent?: UiChunk;
   files?: readonly string[];
+  /**
+   * A sub-chunk that other sub-chunks of the same section `use` (2026-12-11): the placeholder file (in `files`, imported
+   * by its entry) that the build fills with every module of `files`, registered in `__tnShared` when the script runs.
+   */
+  provides?: string;
+  /** A sub-chunk: a sibling with `provides` whose modules it imports (`__tnShared` lookups); its loader runs that one first. */
+  uses?: UiChunk;
 }
 
 /** The discovery home's pieces (src/ui/discover: hero, rows, taste profile, merging), compiled into both scripts. */
@@ -86,6 +97,25 @@ export const ERO_HOME_CHUNK: UiChunk = {
   dir: eroHomeDir,
   mainSide: new Set(['lazy.ts']),
   also: [path.join(root, 'src', 'core', 'media', 'home.ts')],
+};
+
+/**
+ * More › Developer and the screens behind it (Voice Models, Voice Test, voice packs, the scene and mood tests;
+ * src/ui/voice-lab, 2026-12-11), built for both flavors so index.html keeps headroom. The main bundle may not import
+ * these files (tools/build.ts fails the build if one ends up in index.html too): it opens them through lazy.ts.
+ */
+const nativeDir = path.join(root, 'src', 'ui', 'native');
+const voiceLabDir = path.join(root, 'src', 'ui', 'voice-lab');
+export const VOICE_LAB_CHUNK: UiChunk = {
+  name: 'voice-lab',
+  entry: path.join(voiceLabDir, 'entry.ts'),
+  script: 'ui-voice-lab.js',
+  dir: voiceLabDir,
+  mainSide: new Set(['lazy.ts']),
+  also: [
+    ...['developer-ui.ts', 'expressive-lab-screen.ts', 'expressive-samples.ts', 'voice-test.ts', 'voice-packs.ts', 'voice-lab.ts'].map((f) => path.join(nativeDir, f)),
+    path.join(root, 'src', 'core', 'narration', 'scene-tests.ts'),
+  ],
 };
 
 const sub = (parent: UiChunk, name: string, entry: string, files: readonly string[]): UiChunk => ({
@@ -137,14 +167,46 @@ export const MANGA_BROWSE_CHUNK = sub(MANGA_CHUNK, 'manga-browse', 'browse-entry
 ]);
 /** Demo Sources (tests, sweeps, an older core): the fake sources and the download engine the demo runs. */
 export const MANGA_DEMO_CHUNK = sub(MANGA_CHUNK, 'manga-demo', 'demo-entry.ts', ['demo.ts', 'demo-downloads.ts', '../../core/manga/downloads.ts', '../../core/manga/download-settings.ts', '../../core/manga/migrate.ts']);
+/**
+ * The Manhwa reader (2026-12-11: its own script so ui-manga.js keeps its budget; −~36 KB there): the reader screen, its
+ * page images, crop scan, auto-scroll and the image relay address. ui-manga.js fetches it when the page is idle as soon
+ * as it runs (entry.ts), so a chapter opens without a spinner; reader-logic.ts and reader-prefs.ts stay in ui-manga.js
+ * (the series page and settings use them too).
+ */
+export const MANGA_READER_CHUNK = sub(MANGA_CHUNK, 'manga-reader', 'reader-entry.ts', ['reader.tsx', 'page-img.tsx', 'crop.ts', 'auto-scroll.ts', 'page-src.ts']);
 /** Anime › Downloads, Settings › Anime, Lists and the series page's list picker. */
 export const ANIME_MORE_CHUNK = sub(ANIME_CHUNK, 'anime-more', 'more-entry.ts', ['settings.tsx', 'settings.css', 'downloads-screen.tsx', 'lists-manage.tsx', 'library-options.tsx', '../shell/update-checks.tsx']);
+/**
+ * The page's own anime player (web-player.tsx: an older app with no native player, the PC test shell, the demo), 2026-12-11:
+ * its own script so ui-anime.js keeps headroom (it was at 179.9/180 KB). ui-anime.js fetches it when the page is idle
+ * once Anime is open where the native player isn't there (entry.ts); on the phone the native player plays.
+ */
+export const ANIME_PLAYER_CHUNK = sub(ANIME_CHUNK, 'anime-player', 'player-entry.ts', ['web-player.tsx']);
 /** Anime › Migrate (one show or a library selection; src/ui/migrate's screens, like Manhwa's), loaded when it opens. */
 export const ANIME_MIGRATE_CHUNK = sub(ANIME_CHUNK, 'anime-migrate', 'migrate-entry.ts', ['migrate.tsx', '../migrate/migrate-screen.tsx', '../migrate/migrate.css', '../migrate/lines.ts']);
-/** The Anime demo: the real engine on a browser store (service, its downloads, the request pacer) and the fake site. */
-export const ANIME_DEMO_CHUNK = sub(ANIME_CHUNK, 'anime-demo', 'demo-entry.ts', ['demo.ts', '../../core/anime/service.ts', '../../core/anime/downloads.ts', '../../core/anime/wire.ts', '../../core/anime/errors.ts', '../../core/media/rate.ts', '../../core/updates/round-robin.ts', '../../core/updates/skip.ts']);
-export const SUB_CHUNKS: readonly UiChunk[] = [MANGA_MORE_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_BROWSE_CHUNK, MANGA_DEMO_CHUNK, ANIME_MORE_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_DEMO_CHUNK];
-export const UI_CHUNKS: readonly UiChunk[] = [MANGA_CHUNK, ANIME_CHUNK, ERO_HOME_CHUNK, ...SUB_CHUNKS];
+/**
+ * The Anime demo's engine (2026-12-11 split, so ui-anime-demo.js keeps its budget after the adaptive request pacer):
+ * the real engine the demo runs on a browser store (service, its downloads, the request pacer, the update rounds). Its
+ * entry registers all of them (`provides`); ui-anime-demo.js (`uses`) takes them from there, and data.ts loads this
+ * script first.
+ */
+export const ANIME_DEMO_ENGINE_CHUNK: UiChunk = {
+  ...sub(ANIME_CHUNK, 'anime-demo-engine', 'demo-engine-entry.ts', [
+    'demo-engine-registry.ts',
+    '../../core/anime/service.ts',
+    '../../core/anime/downloads.ts',
+    '../../core/anime/wire.ts',
+    '../../core/anime/errors.ts',
+    '../../core/media/rate.ts',
+    '../../core/updates/round-robin.ts',
+    '../../core/updates/skip.ts',
+  ]),
+  provides: path.join(animeDir, 'demo-engine-registry.ts'),
+};
+/** The Anime demo: the made-up site on the engine above (ui-anime-demo-engine.js, loaded first). */
+export const ANIME_DEMO_CHUNK: UiChunk = { ...sub(ANIME_CHUNK, 'anime-demo', 'demo-entry.ts', ['demo.ts']), uses: ANIME_DEMO_ENGINE_CHUNK };
+export const SUB_CHUNKS: readonly UiChunk[] = [MANGA_MORE_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_BROWSE_CHUNK, MANGA_DEMO_CHUNK, MANGA_READER_CHUNK, ANIME_MORE_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_PLAYER_CHUNK, ANIME_DEMO_ENGINE_CHUNK, ANIME_DEMO_CHUNK];
+export const UI_CHUNKS: readonly UiChunk[] = [MANGA_CHUNK, ANIME_CHUNK, ERO_HOME_CHUNK, VOICE_LAB_CHUNK, ...SUB_CHUNKS];
 
 const posix = (p: string): string => p.replace(/\\/g, '/');
 const inside = (dir: string, file: string): string | null => {
@@ -178,6 +240,8 @@ export function shareOutPlugin(shared: Set<string>, target: string[], chunk: UiC
         if (r.errors.length) return { errors: r.errors };
         if (r.external || inChunk_(r.path)) return { path: r.path, external: r.external, namespace: r.namespace, ...(r.sideEffects === false ? { sideEffects: false } : {}) };
         const other = SUB_CHUNKS.find((s) => s !== chunk && inChunk(r.path, s));
+        // A sibling this one `uses`: its script registered all its modules (`provides`) and runs first (its loader).
+        if (other && other === chunk.uses && other.provides) return { path: `${posix(path.relative(root, r.path))}?cjs`, namespace: 'tn-shared' };
         if (other) return { errors: [{ text: `The ${chunk.name} script imports ${r.path}, which is in ${other.script}; load it through its lazy loader (src/ui/shell/lazy-script.tsx)` }] };
         if (r.path.endsWith('.css')) return { errors: [{ text: `The ${chunk.name} script imports outside CSS (${r.path}); import it from the main UI instead` }] };
         if (never?.some((d) => inside(d, r.path) !== null)) return { errors: [{ text: `The ${chunk.name} script may not import ${r.path}` }] };
@@ -190,6 +254,15 @@ export function shareOutPlugin(shared: Set<string>, target: string[], chunk: UiC
         return { path: `${id}?cjs`, namespace: 'tn-shared' };
       });
       b.onLoad({ filter: /.*/, namespace: 'tn-shared' }, (a) => ({ contents: `module.exports = globalThis.__tnShared[${JSON.stringify(a.path.replace(/\?cjs$/, ''))}];`, loader: 'js' }));
+      // A sub-chunk others `use`: its placeholder registers every module of its files (all are imported, so all stay).
+      const provides = chunk.provides;
+      if (provides) {
+        b.onLoad({ filter: new RegExp(`${path.basename(provides).replace(/[.-]/g, '\\$&')}$`) }, (a) => {
+          if (path.resolve(a.path) !== provides) return undefined;
+          const ids = (chunk.files ?? []).filter((f) => f !== chunk.entry && f !== provides && /\.tsx?$/.test(f)).map((f) => posix(path.relative(root, f)));
+          return { contents: registryCode(ids, true), loader: 'js', resolveDir: path.dirname(provides) };
+        });
+      }
       // The chunk's own CSS: a <style> added when the script runs.
       b.onLoad({ filter: /\.css$/ }, async (a) => {
         if (!inChunk_(a.path)) return undefined;
@@ -198,6 +271,23 @@ export function shareOutPlugin(shared: Set<string>, target: string[], chunk: UiC
       });
     },
   };
+}
+
+/** A registry module: fills (`merge`: adds to) globalThis.__tnShared with live views of the modules `ids` (root-relative). */
+function registryCode(ids: readonly string[], merge: boolean): string {
+  const imports = ids.map((id, i) => `import * as m${i} from ${JSON.stringify(posix(path.join(root, id)))};`).join('\n');
+  const entries = ids.map((id, i) => `${JSON.stringify(id)}: live(m${i})`).join(',\n  ');
+  return `${imports}
+const live = (m) => {
+  const o = { __esModule: true };
+  for (const k of Object.keys(m)) Object.defineProperty(o, k, { enumerable: true, get: () => m[k] });
+  return o;
+};
+${merge ? 'Object.assign(globalThis.__tnShared, {' : 'globalThis.__tnShared = {'}
+  ${entries}
+}${merge ? ')' : ''};
+export {};
+`;
 }
 
 /**
@@ -211,20 +301,7 @@ export function shareInPlugin(shared: readonly string[], registry = path.join(ma
     setup(b) {
       b.onLoad({ filter }, (a) => {
         if (path.resolve(a.path) !== registry) return undefined;
-        const imports = shared.map((id, i) => `import * as m${i} from ${JSON.stringify(posix(path.join(root, id)))};`).join('\n');
-        const entries = shared.map((id, i) => `${JSON.stringify(id)}: live(m${i})`).join(',\n  ');
-        const contents = `${imports}
-const live = (m) => {
-  const o = { __esModule: true };
-  for (const k of Object.keys(m)) Object.defineProperty(o, k, { enumerable: true, get: () => m[k] });
-  return o;
-};
-${merge ? 'Object.assign(globalThis.__tnShared, {' : 'globalThis.__tnShared = {'}
-  ${entries}
-}${merge ? ')' : ''};
-export {};
-`;
-        return { contents, loader: 'js', resolveDir: path.dirname(registry) };
+        return { contents: registryCode(shared, merge), loader: 'js', resolveDir: path.dirname(registry) };
       });
     },
   };

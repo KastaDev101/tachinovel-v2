@@ -126,9 +126,10 @@ describe('ERO full screen (eroWantsImmersive)', () => {
     expect(eroWantsImmersive(fakeDoc([el('tn-v is-open'), el('tn-m-player is-bare', { bodyChild: false })]))).toBe(false);
   });
 
-  it('full-screen player: hidden while its controls are, back when they show', () => {
+  it('full-screen player: hidden the whole time (controls up or not), back when it leaves full screen', () => {
     expect(eroWantsImmersive(fakeDoc([el('tn-m-player is-full is-bare', { bodyChild: false })]))).toBe(true);
-    expect(eroWantsImmersive(fakeDoc([el('tn-m-player is-full', { bodyChild: false })]))).toBe(false);
+    expect(eroWantsImmersive(fakeDoc([el('tn-m-player is-full', { bodyChild: false })]))).toBe(true);
+    expect(eroWantsImmersive(fakeDoc([el('tn-m-player is-bare', { bodyChild: false })]))).toBe(false);
   });
 
   it('photo viewer: hidden while its bar is', () => {

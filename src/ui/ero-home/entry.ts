@@ -4,8 +4,9 @@
  * What it imports from the main bundle (media-ui, the shell, the native kit) comes through shared-registry.ts.
  */
 import { eroHomeShown, mountEroHome } from './ero-home.ts';
+import { openHomeFeed } from './home-feed.ts';
 
-export const eroHomeUi = { mountEroHome, eroHomeShown };
+export const eroHomeUi = { mountEroHome, eroHomeShown, openHomeFeed };
 export type EroHomeUi = typeof eroHomeUi;
 
 (globalThis as { __tnEroHomeUi?: EroHomeUi }).__tnEroHomeUi = eroHomeUi;

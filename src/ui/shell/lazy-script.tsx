@@ -19,14 +19,13 @@ export interface LazyScript<T> {
   prefetch(delayMs?: number): void;
 }
 
-export function lazyScript<T>(src: string, globalKey: string, failMessage: string): LazyScript<T> {
+/** `after`: a script this one takes modules from (tools/ui-chunk.ts `uses`), loaded and run first. */
+export function lazyScript<T>(src: string, globalKey: string, failMessage: string, after?: LazyScript<unknown>): LazyScript<T> {
   const g = globalThis as unknown as Record<string, T | undefined>;
   let pending: Promise<T> | null = null;
   const loaded = (): T | undefined => g[globalKey];
-  const load = (): Promise<T> => {
-    const ready = g[globalKey];
-    if (ready) return Promise.resolve(ready);
-    pending ??= new Promise<T>((resolve, reject) => {
+  const add = (): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
       const s = document.createElement('script');
       s.src = src;
       s.async = true;
@@ -43,6 +42,15 @@ export function lazyScript<T>(src: string, globalKey: string, failMessage: strin
       s.onerror = fail;
       document.head.appendChild(s);
     });
+  const load = (): Promise<T> => {
+    const ready = g[globalKey];
+    if (ready) return Promise.resolve(ready);
+    pending ??= after
+      ? after.load().then(add, () => {
+          pending = null;
+          throw Object.assign(new Error(failMessage), { code: 'UNKNOWN' });
+        })
+      : add();
     return pending;
   };
   const prefetch = (delayMs = 0): void => {

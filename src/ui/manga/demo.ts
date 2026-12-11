@@ -366,7 +366,9 @@ function handle(method: string, a: Args): unknown {
       const n = Number(str(a, 'chapterKey').replace(/^c/, ''));
       if (!Number.isInteger(n) || n < 1 || n > s.chapters) throw Object.assign(new Error('Chapter not found'), { code: 'NOT_FOUND' });
       if (n === s.chapters && s.index % 5 === 1) throw Object.assign(new Error('This chapter is locked on the site'), { code: 'LOCKED' });
-      return pages(s, n);
+      // The reader speed harness (tools/perf-manga-reader.ts) swaps in very tall generated strips (blob: images).
+      const perf = (globalThis as { __TN_PERF__?: { mangaPages?: (sourceId: string, key: string, chapter: number) => MangaPageImage[] | undefined } }).__TN_PERF__?.mangaPages;
+      return perf?.(s.sourceId, s.key, n) ?? pages(s, n);
     }
     case 'manga.library.get':
       return libraryEntries();
@@ -457,6 +459,9 @@ function handle(method: string, a: Args): unknown {
       return { dataUrl: str(a, 'url') };
     case 'manga.verify':
       return { passed: true };
+    case 'manga.prefetch':
+      // Demo pages are local: nothing to warm.
+      return { queued: 0, pages: null };
     case 'manga.add':
     case 'manga.remove':
       throw Object.assign(new Error('Demo Sources are built in. Turn Demo Sources off in Settings › Manhwa to add real ones.'), { code: 'INVALID_ARGS' });
@@ -616,7 +621,8 @@ export function demoCall<T>(method: string, args?: unknown): Promise<T> {
         (err: unknown) => reject(err instanceof Error ? err : new Error(String(err))),
       );
       // Counting a series fetches its whole chapter list: slower, so "Counting…" shows like on a real source.
-    }, method === 'manga.chapterCount' ? 350 : 40);
+      // The speed harness (tools/perf-ui.ts, `__TN_PERF__`) times the app without the made-up network delay.
+    }, (globalThis as { __TN_PERF__?: { noDemoDelay?: boolean } }).__TN_PERF__?.noDemoDelay ? 0 : method === 'manga.chapterCount' ? 350 : 40);
   });
 }
 

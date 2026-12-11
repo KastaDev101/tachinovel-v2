@@ -18,7 +18,7 @@ import { buildVersion } from '@v1/ui/state/store.ts';
 import { callCore } from '../capacitor-client.ts';
 import { buildEroSettings } from '../media/ero-section.ts';
 import { DEVELOPER_CHANGED, isDeveloper } from '../native/dev-flags.ts';
-import { openDeveloperScreen } from '../native/developer-ui.ts';
+import { openDeveloperScreenLazy, preloadVoiceLab } from '../voice-lab/lazy.ts';
 import { openListenPlayer } from '../native/narration-overlay.ts';
 import { openVoicesScreen } from '../native/voices-ui.ts';
 import { pushV2 } from './routes.tsx';
@@ -102,6 +102,10 @@ export function NovelMoreScreen(): VNode {
 export function SettingsHome(): VNode {
   const developer = useDeveloper();
   const personal = __FLAVOR__ === 'personal';
+  // Developer's screens are their own script (src/ui/voice-lab): fetched when the page is idle while its row shows.
+  useEffect(() => {
+    if (developer) preloadVoiceLab(0);
+  }, [developer]);
   return (
     <Screen title="Settings" large testId="screen-settings">
       <h3 class="list-header sx-header">Sections</h3>
@@ -131,7 +135,7 @@ export function SettingsHome(): VNode {
             { id: 'more-about', title: 'About', icon: 'info.circle', ...(buildVersion.value ? { value: `v${buildVersion.value}` } : {}), run: settingsPage('about') },
             ...(__DEV_BUILD__ && window.__TACHI_DEV__ ? [{ id: 'more-developer', title: 'Developer (PC)', icon: 'hammer', run: settingsPage('developer') }] : []),
           ],
-          developer ? [{ id: 'more-developer-options', title: 'Developer', icon: 'hammer', run: openDeveloperScreen }] : [],
+          developer ? [{ id: 'more-developer-options', title: 'Developer', icon: 'hammer', run: openDeveloperScreenLazy }] : [],
         ]}
       />
     </Screen>

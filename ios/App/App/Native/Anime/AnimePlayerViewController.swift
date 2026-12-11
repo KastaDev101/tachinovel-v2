@@ -173,7 +173,9 @@ final class AnimePlayerViewController: UIViewController {
         if newConfig.startAt > 0 {
             player.seek(to: CMTime(seconds: newConfig.startAt, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
-        player.playImmediately(atRate: rate)
+        // Setting the rate (not playImmediately) lets the player wait until it can keep up: on a slow network it starts
+        // after a short spinner instead of playing on an empty buffer and dropping frames.
+        player.rate = rate
         controls.seriesLabel.text = newConfig.seriesTitle
         controls.titleLabel.text = newConfig.title
         controls.nextButton.isHidden = newConfig.next == nil
@@ -338,7 +340,7 @@ final class AnimePlayerViewController: UIViewController {
             emit("progress", ["position": currentTime, "duration": duration, "paused": true])
             showControls(autoHide: false)
         } else {
-            player.playImmediately(atRate: rate)
+            player.rate = rate // waits for enough buffer, like the start (no starving playback)
             showControls()
         }
         updateNowPlaying(position: currentTime)

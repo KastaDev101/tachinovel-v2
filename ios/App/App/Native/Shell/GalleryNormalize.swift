@@ -76,7 +76,55 @@ enum GalleryPlayable {
         guard let loaded = try? await asset.load(.isPlayable, .duration), loaded.0 else { return false }
         guard let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else { return false }
         guard duration.isFinite, duration > 0 else { return true }
-        return abs(loaded.1.seconds - duration) <= max(1.0, duration * 0.02)
+        // 2 s or 2 %: a stream's picture and sound may end a second or so apart.
+        return abs(loaded.1.seconds - duration) <= max(2.0, duration * 0.02)
+    }
+}
+
+/// Joins a picture-only and a sound-only file (an HLS stream whose sound is a separate rendition, GalleryHLS.swift)
+/// into one MP4 without re-encoding.
+enum GalleryAudioMux {
+    /// nil when `out` was written, has sound and plays to the picture's length; else what went wrong (for
+    /// "Couldn't save: the stream's sound is a separate track and …").
+    static func merge(video: URL, audio: URL, to out: URL) async -> String? {
+        try? FileManager.default.removeItem(at: out)
+        let pictureAsset = AVURLAsset(url: video)
+        let soundAsset = AVURLAsset(url: audio)
+        guard let picture = try? await pictureAsset.loadTracks(withMediaType: .video).first else { return "its picture couldn't be read" }
+        guard let sound = try? await soundAsset.loadTracks(withMediaType: .audio).first else { return "its sound couldn't be read" }
+        guard let pictureRange = try? await picture.load(.timeRange), let soundRange = try? await sound.load(.timeRange) else {
+            return "the tracks' lengths couldn't be read"
+        }
+        let transform = (try? await picture.load(.preferredTransform)) ?? .identity
+        let composition = AVMutableComposition()
+        guard let pictureTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+              let soundTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { return "the joined copy couldn't be set up" }
+        do {
+            try pictureTrack.insertTimeRange(pictureRange, of: picture, at: .zero)
+            try soundTrack.insertTimeRange(soundRange, of: sound, at: .zero)
+        } catch {
+            return "the tracks couldn't be joined (\(error.localizedDescription))"
+        }
+        pictureTrack.preferredTransform = transform
+        let wroteMP4 = await GalleryExport.passthrough(composition, to: out, type: .mp4)
+        if !wroteMP4 {
+            // Some sound formats (E-AC-3, ALAC…) pass through only into QuickTime: same bytes, .mov container.
+            let mov = out.deletingPathExtension().appendingPathExtension("mov")
+            guard await GalleryExport.passthrough(composition, to: mov, type: .mov) else { return "the joined copy couldn't be written (MP4 and MOV refused)" }
+            do {
+                try FileManager.default.moveItem(at: mov, to: out)
+            } catch {
+                try? FileManager.default.removeItem(at: mov)
+                return "the joined copy couldn't be put in place (\(error.localizedDescription))"
+            }
+        }
+        let heard = try? await AVURLAsset(url: out).loadTracks(withMediaType: .audio)
+        guard let heard, !heard.isEmpty else { return "the copy came out silent" }
+        guard await GalleryPlayable.check(out, duration: pictureRange.duration.seconds) else {
+            return "the joined copy doesn't play to its full length"
+        }
+        return nil
     }
 }
 

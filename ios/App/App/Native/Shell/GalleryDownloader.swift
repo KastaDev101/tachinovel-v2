@@ -14,6 +14,7 @@
 //
 
 import Foundation
+import OSLog
 import UIKit
 
 /// One downloadFiles call.
@@ -112,6 +113,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
 
     static let sessionId = "app.tachinovel.gallery-downloads"
     static let shared = GalleryDownloader()
+    /// Failures and skips with their reason, into Diagnostics' native.log (DiagnosticsFiles.nativeLog).
+    static let log = Logger(subsystem: "app.tachinovel", category: "gallery-downloads")
 
     let queue = DispatchQueue(label: "app.tachinovel.gallery-downloads", qos: .utility)
     private var session: URLSession?
@@ -321,6 +324,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         if jobs.isEmpty { GalleryDownloadHold.set(false) }
         stopWork(job)
         GalleryDownloadFolder.removeLeftovers(job.dir)
+        Self.log.error("download \(job.id, privacy: .public) failed [\(failure.code, privacy: .public)]: \(failure.message, privacy: .public)")
         job.completion(.failure(failure))
     }
 
@@ -363,8 +367,10 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
             case .success(let file):
                 self.fileDone(job, file)
             case .failure(let failure):
-                // The fallback's reason when it says more than the first route's.
-                self.skipOrFail(job, spec: spec, failure.code == "UNAVAILABLE" ? first : failure)
+                // Both routes' reasons, so the message names each step that failed (owner 2026-12-11: only "couldn't
+                // be copied to MP4" was shown, and why the first route refused was lost).
+                let both = failure.code == "UNAVAILABLE" ? first.message : "\(first.message) \(failure.message)"
+                self.skipOrFail(job, spec: spec, GalleryDownloadFailure(message: both, code: failure.code))
             }
         })
     }
@@ -372,6 +378,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     private func skipOrFail(_ job: GalleryDownloadJob, spec: GalleryDownloadSpec, _ failure: GalleryDownloadFailure) {
         guard GalleryHLSTask.skippable.contains(failure.code) else { return fail(job, failure) }
         job.fileBytes = 0
+        let what = "\(job.id)/\(spec.name) [\(failure.code)]"
+        Self.log.error("download skipped \(what, privacy: .public): \(failure.message, privacy: .public)")
         job.skipped.append(GalleryDownloadSkip(name: spec.name, code: failure.code, message: failure.message))
         job.index += 1
         emit(job, fileFraction: 0, force: true)

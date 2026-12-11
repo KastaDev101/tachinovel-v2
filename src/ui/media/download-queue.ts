@@ -52,6 +52,8 @@ export interface DlItem {
 export interface DlResult {
   skipped: number;
   reason?: string;
+  /** Saved, with something to say (GalleryHLS.swift: "Saved at 1080p: the 1440p copy uses VP9, …"). */
+  note?: string;
 }
 export interface DlState {
   /** The first running post (older callers), and its progress. */
@@ -917,6 +919,7 @@ async function runNative(item: DlItem, ctl: RunControl): Promise<DlResult> {
     throw new DlError(skipped[0]?.message ?? 'This video can’t be downloaded.', skipped[0]?.code ?? 'SKIPPED', true);
   }
   for (const f of res.files) if (f.problem) logQueue('dl', 'format', `${item.id}/${f.name}`, f.problem);
+  const note = res.files.find((f) => f.problem?.startsWith('Saved at '))?.problem;
   const kinds = new Map(files.map((f) => [f.name, f.kind]));
   const len =
     d.durationSec ??
@@ -935,7 +938,23 @@ async function runNative(item: DlItem, ctl: RunControl): Promise<DlResult> {
     'measuring took too long',
   ).catch(() => undefined);
   const reason = skipped[0]?.message;
-  return { skipped: skipped.length, ...(reason ? { reason } : {}) };
+  return { skipped: skipped.length, ...(reason ? { reason } : {}), ...(note ? { note } : {}) };
+}
+
+/** How long the native side may report "every file saved, now checking" (format checks, a passthrough rewrite or a
+ *  re-encode of a long video: GalleryNormalize.swift) before the watchdog may judge it stalled. */
+export const FINISHING_MAX_MS = 45 * 60_000;
+
+/**
+ * The watchdog's second opinion from downloadStatus: moving when its numbers changed since the last look, or while
+ * the native side is still active with every file done (the post's checking phase sends no progress; a minute of it
+ * used to be taken for a stall, which cancelled the post and, after 3 tries, deleted it).
+ */
+export function nativeMoving(st: Pick<NativeStatus, 'active' | 'done' | 'total' | 'fraction'>, before: string | undefined, finishingSince: number | undefined, now: number): { moving: boolean; mark: string; finishing: boolean } {
+  const mark = `${st.active}/${st.done}/${st.fraction.toFixed(4)}`;
+  const finishing = st.active && st.total > 0 && st.done >= st.total;
+  if (finishing) return { moving: finishingSince === undefined || now - finishingSince < FINISHING_MAX_MS, mark, finishing };
+  return { moving: st.active && before !== mark, mark, finishing };
 }
 
 /** Is `id` recorded in Downloads (media.downloads)? */
@@ -962,6 +981,7 @@ function saveQueue(p: Persisted): void {
 }
 
 const lastSeen = new Map<string, string>();
+const finishingSince = new Map<string, number>();
 
 // --- Per-source caps, network and heat.
 
@@ -1005,6 +1025,16 @@ export function expectedBytes(post: MediaPost): number {
   return Math.max(1, post.photoCount ?? 10) * 0.8e6;
 }
 
+/** The PC shell test's shorter watchdog (localStorage, 2-60 s); the phone keeps the minute. */
+function testWatchdogMs(): number | undefined {
+  try {
+    const v = Number(localStorage.getItem('tachinovel.v2.dlWatchdogMs'));
+    return v >= 2000 && v <= 60_000 ? v : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export const downloadQueue = createDownloadQueue({
   run: runNative,
   abort: async (item, why) => {
@@ -1021,10 +1051,11 @@ export const downloadQueue = createDownloadQueue({
   },
   moving: async (item) => {
     const st = await nx.downloadStatus({ id: item.id });
-    const mark = `${st.active}/${st.done}/${st.fraction.toFixed(4)}`;
-    const before = lastSeen.get(item.id);
-    lastSeen.set(item.id, mark);
-    return st.active && before !== mark;
+    const r = nativeMoving(st, lastSeen.get(item.id), finishingSince.get(item.id), Date.now());
+    lastSeen.set(item.id, r.mark);
+    if (!r.finishing) finishingSince.delete(item.id);
+    else if (!finishingSince.has(item.id)) finishingSince.set(item.id, Date.now());
+    return r.moving;
   },
   load: loadSaved,
   save: saveQueue,
@@ -1037,6 +1068,7 @@ export const downloadQueue = createDownloadQueue({
   laneCap: () => (net.thermal === 'serious' || net.thermal === 'critical' ? 2 : net.cellular ? 3 : MAX_LANES),
   blocked: () => (net.cellular && wifiOnly() ? 'Waiting for Wi-Fi' : null),
   sizeOf: (item) => expectedBytes(item.post),
+  watchdogMs: testWatchdogMs(),
 });
 
 /** Starts (or resumes) the line: on the phone, once, a moment after launch. */

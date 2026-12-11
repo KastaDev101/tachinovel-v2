@@ -42,6 +42,56 @@ export function homeTypeMatch(p: Pick<MediaPost, 'hasVideo' | 'title' | 'groups'
   }
 }
 
+/**
+ * Which kinds of a source's posts go into ERO › Home's merged grid (New Today / Earlier; Settings › ERO › Home Feed).
+ * Both on = every post (the default), both off = the source is out of the grid. It stays everywhere else.
+ */
+export interface HomeKinds {
+  videos: boolean;
+  photos: boolean;
+}
+export const HOME_ALL: HomeKinds = { videos: true, photos: true };
+
+/**
+ * A stored or declared Home Feed value: { videos, photos } (a missing field = on), or a boolean (the first format, and
+ * an adapter's homeFeed: false) for both. Anything else = undefined (not set).
+ */
+export function homeKindsOf(v: unknown): HomeKinds | undefined {
+  if (typeof v === 'boolean') return { videos: v, photos: v };
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const o = v as { videos?: unknown; photos?: unknown };
+  return { videos: o.videos !== false, photos: o.photos !== false };
+}
+
+/**
+ * Is a post shown in the grid under these kinds, by its own data? The same split as the gallery chips (postPasses):
+ * a video post = has a video and no photos, a photo set = no video, Both = a video and photos. A Both post shows when
+ * either kind is on.
+ */
+export function homeKindShown(p: Pick<MediaPost, 'hasVideo' | 'photoCount'>, k: HomeKinds): boolean {
+  if (!p.hasVideo) return k.photos;
+  return k.videos || (k.photos && (p.photoCount ?? 0) > 0);
+}
+
+/**
+ * The Home Feed choices of a prefs file (also backup merges): `home` { id: { videos, photos } }, or the first format's
+ * homeOff / homeOn id lists (both off / both on; `home` wins for an id in both). At most 500 sources.
+ */
+export function homeChoices(raw: { home?: unknown; homeOff?: unknown; homeOn?: unknown } | null | undefined): Record<string, HomeKinds> {
+  const out: Record<string, HomeKinds> = {};
+  const ids = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : []);
+  for (const id of ids(raw?.homeOn)) out[id] = { ...HOME_ALL };
+  for (const id of ids(raw?.homeOff)) out[id] = { videos: false, photos: false };
+  const h = raw?.home;
+  if (h && typeof h === 'object' && !Array.isArray(h)) {
+    for (const [id, v] of Object.entries(h as Record<string, unknown>)) {
+      const k = homeKindsOf(v);
+      if (id && k) out[id] = k;
+    }
+  }
+  return Object.fromEntries(Object.entries(out).slice(0, 500));
+}
+
 /** The post's date as ms, or undefined when it has none (or an unreadable one). */
 export function postTime(p: Pick<MediaPost, 'date'>): number | undefined {
   if (!p.date) return undefined;

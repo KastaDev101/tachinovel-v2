@@ -609,7 +609,7 @@ describe('request pacing (rate.ts)', () => {
     expect(at).toHaveLength(2);
     expect((at[1] ?? 0) - (at[0] ?? 0)).toBeGreaterThanOrEqual(140);
     expect(g.window()).toBe(2);
-    // A 503 that never clears is handed back after two retries.
+    // A 503 without Retry-After is handed back at once (never retried in place; the host backs off).
     const bad = await g.fetch('https://c.test/x', () => Promise.resolve(ok(503)));
     expect(bad.status).toBe(503);
     expect(retryAfterMs({ 'retry-after': '2' }, 0)).toBe(2000);

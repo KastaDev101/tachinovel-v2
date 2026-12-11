@@ -10,6 +10,10 @@
 //  overlay (the stock video shows) until they pass. One log line per video says whether smoothing runs, or why not.
 //  HDR videos (PQ or HLG) keep the stock picture: the overlay works in 8-bit SDR and would flatten them, so it waits
 //  for the track check before it shows anything and steps aside for HDR ("smoothing skipped: the video is HDR").
+//  Slow network: the overlay lies OVER the stock picture, so whenever it can't keep real time it would cover a
+//  full-rate picture with a slower one (the "slow motion" look). PlaybackHealth makes it step aside (hidden, no work)
+//  the moment the player waits for data, less than 2 s is buffered ahead, or decoded frames reach the clock late, and
+//  come back only after 2 s of healthy playback (5 s buffered ahead, or the rest of the video).
 //
 
 import AVFoundation
@@ -37,10 +41,11 @@ struct OverlayWatch {
     private var nextMisses = 0
     private var waited = 0
 
-    /// A sharpened frame's time; true when the last 30 average more than a 30 fps frame.
-    mutating func scaleTooSlow(_ ms: Double) -> Bool {
+    /// A sharpened frame's time; true when the last 30 average more than `budgetMs` (80 % of the source's frame time,
+    /// at most a 30 fps frame: a 60 fps video must be sharpened in under 13 ms or it plays slower than it is).
+    mutating func scaleTooSlow(_ ms: Double, budgetMs: Double = 30) -> Bool {
         Self.push(&scaleMs, ms)
-        return scaleMs.count == 30 && Self.average(scaleMs) > 30
+        return scaleMs.count == 30 && Self.average(scaleMs) > budgetMs
     }
 
     /// True on the third failed sharpening.
@@ -101,11 +106,68 @@ struct OverlayWatch {
     }
 }
 
+/// Whether the stream feeds real time well enough for the overlay. When it doesn't (the player waits for data, little is
+/// buffered ahead, or decoded frames reach the clock late) the overlay steps aside: hidden, so the stock picture shows
+/// at the video's own rate or stalls cleanly with the player's spinner, never a slower picture laid over it. It comes
+/// back only after `recoverSeconds` of healthy playback in a row.
+struct PlaybackHealth {
+    /// Less than this buffered ahead (and not the rest of the video): step aside.
+    static let lowAhead = 2.0
+    /// Back only with this much buffered ahead (or the rest of the video) …
+    static let healthyAhead = 5.0
+    /// … for this long.
+    static let recoverSeconds = 2.0
+    /// Ticks in a row with the newest frame more than 3 frame times (at least 250 ms) behind the clock = frames are late.
+    static let lateTicksNeeded = 15
+    static let lateReason = "frames reach the clock late"
+
+    private(set) var bypassed = false
+    private var healthySince: Double?
+    private var lateTicks = 0
+
+    /// One tick's readings. `started`: why the overlay steps aside now (nil = no change); `ended`: it comes back now.
+    mutating func update(now: Double, waiting: Bool, ahead: Double, toEnd: Double, frameLag: Double?, frameGap: Double)
+        -> (started: String?, ended: Bool) {
+        let nearEnd = ahead >= toEnd - 0.25
+        if let lag = frameLag, lag > max(3 * frameGap, 0.25) { lateTicks += 1 } else { lateTicks = 0 }
+        let late = lateTicks >= Self.lateTicksNeeded
+        if !bypassed {
+            let why: String?
+            if waiting {
+                why = "the player is waiting for data"
+            } else if !nearEnd, ahead < Self.lowAhead {
+                why = "only \(String(format: "%.1f", ahead)) s buffered ahead"
+            } else if late {
+                why = Self.lateReason
+            } else {
+                why = nil
+            }
+            guard let why else { return (nil, false) }
+            bypassed = true
+            healthySince = nil
+            return (why, false)
+        }
+        let healthy = !waiting && !late && (nearEnd || ahead >= Self.healthyAhead)
+        guard healthy else {
+            healthySince = nil
+            return (nil, false)
+        }
+        let since = healthySince ?? now
+        healthySince = since
+        guard now - since >= Self.recoverSeconds else { return (nil, false) }
+        bypassed = false
+        healthySince = nil
+        lateTicks = 0
+        return (nil, true)
+    }
+}
+
 /// Pulls each new frame from the player, has it sharpened / smoothed and shows it over the stock video.
 @available(iOS 26.0, *)
 @MainActor
 final class VideoOverlay: NSObject, SuperResHandle {
     private weak var item: AVPlayerItem?
+    private weak var player: AVPlayer?
     private weak var host: (any VideoOverlayHost)?
     private let output: AVPlayerItemVideoOutput
     private let view = FrameView()
@@ -127,9 +189,16 @@ final class VideoOverlay: NSObject, SuperResHandle {
     private var watch = OverlayWatch()
     /// The HDR check is done (nothing is drawn before it: an HDR video keeps the stock picture).
     private var checked = false
+    /// Slow-network guard (PlaybackHealth): playback has begun (stalls before the first frame don't count), the item
+    /// time of the newest frame taken from the player.
+    private var health = PlaybackHealth()
+    private var started = false
+    private var lastFresh: Double?
+    private var lateAsides = 0
 
-    init(host: any VideoOverlayHost, item: AVPlayerItem, sharpen: Bool, smooth: Bool) {
+    init(host: any VideoOverlayHost, item: AVPlayerItem, player: AVPlayer? = nil, sharpen: Bool, smooth: Bool) {
         self.item = item
+        self.player = player
         self.host = host
         self.sharpen = sharpen
         self.smooth = smooth
@@ -225,6 +294,7 @@ final class VideoOverlay: NSObject, SuperResHandle {
         pausedWhy = nil
         guard checked else { return } // HDR or not isn't known yet: the stock picture until it is
         place(trustBounds: true) // follows rotation, fill / fit and the player's own zoom, paused or not
+        if stepAside(output.itemTime(forHostTime: link.targetTimestamp)) { return } // slow network: the stock picture
         if smoothing, let count = watch.tick(dropped: busy) { stopSmoothing("\(count) of 120 frames were dropped") }
         guard !busy, let request = request(for: link) else { return } // busy: still on the last tick, skip this one
         busy = true
@@ -247,6 +317,7 @@ final class VideoOverlay: NSObject, SuperResHandle {
         if output.hasNewPixelBuffer(forItemTime: until),
            let buffer = output.copyPixelBuffer(forItemTime: until, itemTimeForDisplay: &shown) {
             fresh.append(TimedFrame(buffer: buffer, time: shown.isValid ? shown : until))
+            lastFresh = (shown.isValid ? shown : until).seconds
         }
         let showAt = smooth && delay > 0 ? CMTimeSubtract(now, CMTime(seconds: delay, preferredTimescale: 600_000)) : now
         // Nothing new and the clock hasn't moved (paused): nothing to do.
@@ -255,20 +326,84 @@ final class VideoOverlay: NSObject, SuperResHandle {
         return TickRequest(fresh: fresh, showAt: showAt, sharpen: sharpen, smooth: smooth)
     }
 
+    /// The stream can't feed real time (stalled, little buffered ahead, frames late): the overlay steps aside (hidden,
+    /// no work) so the stock picture shows at the video's own rate or stalls cleanly; true while it is aside.
+    private func stepAside(_ clock: CMTime) -> Bool {
+        let playing = player?.timeControlStatus == .playing
+        if playing { started = true }
+        guard started, clock.isValid, clock.seconds.isFinite else { return health.bypassed }
+        // While aside the newest frame is still taken (and dropped) so "frames late" is measured on the player's frames.
+        if health.bypassed, output.hasNewPixelBuffer(forItemTime: clock) {
+            var shown = CMTime.invalid
+            if output.copyPixelBuffer(forItemTime: clock, itemTimeForDisplay: &shown) != nil {
+                lastFresh = shown.isValid ? shown.seconds : clock.seconds
+            }
+        }
+        let r = readings(clock)
+        let lag = playing ? lastFresh.map { clock.seconds - $0 } : nil
+        let step = health.update(now: CACurrentMediaTime(), waiting: r.waiting, ahead: r.ahead, toEnd: r.toEnd,
+                                 frameLag: lag, frameGap: 1 / min(120, max(5, fps ?? 30)))
+        if let why = step.started {
+            // Late frames with plenty buffered and the player not waiting: the overlay itself can't keep up. The third
+            // time it ends for this video (no stepping aside and back every few seconds).
+            if why == PlaybackHealth.lateReason, !r.waiting, r.ahead >= PlaybackHealth.healthyAhead {
+                lateAsides += 1
+                if lateAsides >= 3 {
+                    sharpen = false
+                    stopSmoothing("the overlay couldn't keep real time")
+                    VideoOverlayLog.note("overlay off: it couldn't keep real time on this video")
+                    giveUp()
+                    return true
+                }
+            }
+            view.isHidden = true
+            delay = 0 // "not decoded ahead" is learned again once the stream is healthy
+            lastAsked = .invalid
+            pipeline.reset()
+            VideoOverlayLog.note("overlay stepped aside: \(why); the stock picture until playback is healthy")
+        } else if step.ended {
+            VideoOverlayLog.note("overlay back: playback healthy again")
+        }
+        return health.bypassed
+    }
+
+    /// PlaybackHealth's readings: the player waits for data; seconds buffered ahead of `clock`; seconds to the end.
+    private func readings(_ clock: CMTime) -> (waiting: Bool, ahead: Double, toEnd: Double) {
+        guard let item else { return (false, .infinity, .infinity) }
+        let waiting = player?.timeControlStatus == .waitingToPlayAtSpecifiedRate || item.isPlaybackBufferEmpty
+        let t = clock.seconds
+        let duration = item.duration.seconds
+        let toEnd = duration.isFinite ? max(0, duration - t) : Double.infinity
+        // A saved file is all there.
+        if (item.asset as? AVURLAsset)?.url.isFileURL == true { return (waiting, .infinity, toEnd) }
+        var ahead = 0.0
+        for value in item.loadedTimeRanges {
+            let range = value.timeRangeValue
+            let start = range.start.seconds
+            let end = CMTimeRangeGetEnd(range).seconds
+            if start.isFinite, end.isFinite, start <= t + 0.5, end > t { ahead = max(ahead, end - t) }
+        }
+        return (waiting, ahead, toEnd)
+    }
+
     private func finish(_ result: TickResult) {
         busy = false
         guard link != nil else { return }
         if let rate = result.fps { fps = rate }
         if sharpen, let note = result.scale { judgeSharpen(note) }
         if smooth { judgeSmooth(result) }
-        if let frame = result.frame { show(frame.buffer, at: frame.time) }
+        // Stepped aside meanwhile (slow network): a late result is dropped, the stock picture stays.
+        if let frame = result.frame, !health.bypassed { show(frame.buffer, at: frame.time) }
         if !sharpen, !smooth { giveUp() }
     }
 
     private func judgeSharpen(_ note: ScaleNote) {
         switch note {
         case let .done(ms):
-            if watch.scaleTooSlow(ms) { sharpen = false }
+            if watch.scaleTooSlow(ms, budgetMs: min(30, 800 / max(5, fps ?? 30))) {
+                sharpen = false
+                VideoOverlayLog.note("sharpening stopped: frames took over \(Int(min(30, 800 / max(5, fps ?? 30)))) ms (slower than the video)")
+            }
         case .skip, .unsupported:
             sharpen = false
         case .failed:

@@ -122,7 +122,7 @@ enum SuperRes {
         #else
         let canSharpen = sharpen && isAvailable
         guard canSharpen || canSmooth, #available(iOS 26.0, *), let item = player.currentItem else { return nil }
-        return VideoOverlay(host: host, item: item, sharpen: canSharpen, smooth: canSmooth)
+        return VideoOverlay(host: host, item: item, player: player, sharpen: canSharpen, smooth: canSmooth)
         #endif
     }
 }

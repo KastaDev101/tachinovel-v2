@@ -37,7 +37,11 @@ final class NativeHTTP {
         cfg.requestCachePolicy = .useProtocolCachePolicy
         cfg.timeoutIntervalForRequest = 30
         cfg.timeoutIntervalForResource = 180
-        cfg.httpMaximumConnectionsPerHost = 4
+        // Up to 6 connections per host, like a browser (the core's per-host pacing, rate.ts, decides how many requests
+        // actually run at once and tunes it down when a site pushes back); a bigger response cache so pages and
+        // pictures the site marks cacheable are answered on the device (32 MB memory, 256 MB on disk, under Caches).
+        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024, diskCapacity: 256 * 1024 * 1024, directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent("tn-http", isDirectory: true))
         cfg.waitsForConnectivity = false
         return URLSession(configuration: cfg)
     }()

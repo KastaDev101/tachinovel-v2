@@ -1,10 +1,14 @@
 /**
  * `npm run dev:phone`: Live Reload for the sideloaded personal build. Builds the web UI + core (tools/build.ts, personal
  * flavor) into .cache/live-reload/www, serves that build to the iPhone over home Wi-Fi (tools/live-reload/server.ts),
- * and rebuilds when src/ or vendor/ changes: the phone reloads the page (UI change) or restarts its core first (core
- * change) within seconds. Swift changes still need a CI build.
+ * and rebuilds when src/, vendor/ or tools/ changes: the phone reloads the page (UI change) or restarts its core first
+ * (core change) within seconds. Swift changes still need a CI build. Every build runs in a fresh child process
+ * (tools/live-reload/child-build.ts), so an edit to tools/build.ts, ui-chunk.ts, v1*.ts… is picked up without a
+ * restart; only this file and its live-reload server code need one (the log says so).
  *
- *   node tools/dev-phone.ts [--port=5174] [--host=192.168.1.23] [--new-code]
+ *   node tools/dev-phone.ts [--port=5174] [--host=192.168.1.23] [--new-code] [--state=.cache/live-reload]
+ *
+ * --state: where the build, code.txt and pairing.txt live (a second, test instance needs its own, plus its own --port).
  *
  * Prints the PC's LAN address, the pairing code and a QR code (the iPhone Camera opens it in TachiNovel), and writes
  * the same to .cache/live-reload/pairing.txt (for a hidden run). Binds only the LAN address and 127.0.0.1. Checks, read
@@ -14,15 +18,14 @@
 import { existsSync, mkdirSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { networkInterfaces } from 'node:os';
 import path from 'node:path';
-import { buildAll, buildInfo, type BuildInfo, parseArgs as parseBuildArgs } from './build.ts';
+import { buildInfo, type BuildInfo, parseArgs as parseBuildArgs } from './build.ts';
+import { runChildBuild, type WatchedDir, watchVerdict } from './live-reload/child-build.ts';
 import { checkFirewall } from './live-reload/firewall.ts';
 import { qrMatrix, qrToText } from './live-reload/qr.ts';
 import { generateToken, type LiveSnapshot, makeSnapshot, readBuildDir, startLiveServer } from './live-reload/server.ts';
 import { displayToken, isPrivateIPv4, isValidToken, LIVE_DEFAULT_PORT, liveLink, liveSwapKind, normalizeToken } from '../src/ui/native/live-reload-policy.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
-const stateDir = path.join(root, '.cache', 'live-reload');
-const outDir = path.join(stateDir, 'www');
 
 /** Virtual and tunnel adapters are never the home Wi-Fi/Ethernet. */
 const VIRTUAL = /vEthernet|WSL|Hyper-V|VirtualBox|VMware|Loopback|Bluetooth|Tailscale|ZeroTier|Hamachi|VPN|TAP|Docker/i;
@@ -42,7 +45,7 @@ export function lanAddresses(ifaces = networkInterfaces()): LanAddress[] {
   return out.sort((x, y) => rank(x) - rank(y));
 }
 
-function readCode(fresh: boolean): string {
+function readCode(stateDir: string, fresh: boolean): string {
   const file = path.join(stateDir, 'code.txt');
   const saved = existsSync(file) ? normalizeToken(readFileSync(file, 'utf8')) : '';
   if (!fresh && isValidToken(saved)) return saved;
@@ -63,12 +66,18 @@ async function main(): Promise<void> {
   if (hostArg && !isPrivateIPv4(hostArg)) throw new Error(`--host must be this PC's home-network address (192.168.x.x, 10.x.x.x, 172.16-31.x.x), got ${hostArg}`);
   const found = lanAddresses();
   const lan = hostArg ? (found.find((a) => a.ip === hostArg) ?? { ip: hostArg, iface: '' }) : found[0];
-  const code = readCode(argv.includes('--new-code'));
+  const stateArg = argv.find((a) => a.startsWith('--state='))?.slice('--state='.length);
+  const stateDir = stateArg ? path.resolve(root, stateArg) : path.join(root, '.cache', 'live-reload');
+  const outDir = path.join(stateDir, 'www');
+  const code = readCode(stateDir, argv.includes('--new-code'));
 
   const opts = { ...parseBuildArgs(['--flavor=personal']), outDir };
   const base = buildInfo(opts);
-  // One stamp for the whole session: core.js then changes only when core code does.
+  // One stamp for the whole session: core.js then changes only when core code does. The child builds read it here.
   const info: BuildInfo = { ...base, hash: `${base.hash}-live`, time: new Date().toISOString() };
+  const infoFile = path.join(stateDir, 'live-build-info.json');
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(infoFile, JSON.stringify(info, null, 2));
 
   const server = await startLiveServer({ token: code, hosts: lan ? [lan.ip, '127.0.0.1'] : ['127.0.0.1'], port, name: process.env.COMPUTERNAME ?? 'PC' }).catch((err: unknown) => {
     const busy = (err as NodeJS.ErrnoException).code === 'EADDRINUSE';
@@ -78,11 +87,10 @@ async function main(): Promise<void> {
   let last: LiveSnapshot | null = null;
   const buildOnce = async (): Promise<void> => {
     const t0 = Date.now();
-    try {
-      await buildAll(opts, info);
-    } catch (err) {
-      const text = err instanceof Error ? err.message : String(err);
-      console.error(`[${time()}] Build failed, the phone keeps the last good build:\n${text.split('\n').slice(0, 20).join('\n')}`);
+    // A fresh process per build: it always runs the current tools/ code (build.ts, ui-chunk.ts, v1*.ts…).
+    const result = await runChildBuild({ outDir, infoFile, flavor: opts.flavor });
+    if (!result.ok) {
+      console.error(`[${time()}] Build failed, the phone keeps the last good build:\n${result.error.split('\n').slice(0, 20).join('\n')}`);
       return;
     }
     const next = makeSnapshot(readBuildDir(outDir));
@@ -135,7 +143,7 @@ async function main(): Promise<void> {
   } else {
     lines.push('  No home-network address found (192.168.x.x, 10.x.x.x or 172.16-31.x.x): serving on 127.0.0.1 only.', `  Pairing code  ${displayToken(code)}`);
   }
-  lines.push(`  Watching src/ and vendor/. Ctrl+C stops. Same details in ${path.relative(root, path.join(stateDir, 'pairing.txt'))}.`);
+  lines.push(`  Watching src/, vendor/ and tools/. Ctrl+C stops. Same details in ${path.relative(root, path.join(stateDir, 'pairing.txt'))}.`);
   const banner = lines.join('\n');
   console.log(banner);
   writeFileSync(path.join(stateDir, 'pairing.txt'), banner + '\n');
@@ -148,12 +156,26 @@ async function main(): Promise<void> {
   });
 
   let timer: ReturnType<typeof setTimeout> | null = null;
-  const onChange = (_event: string, file: string | null): void => {
-    if (file && /(^|[\\/])(\.|node_modules)/.test(file)) return;
+  const warned = new Set<string>();
+  const onChange = (dir: WatchedDir) => (_event: string, file: string | null): void => {
+    const verdict = watchVerdict(dir, file);
+    if (verdict === 'restart') {
+      // This process's own code: a rebuild can't load it. Say so once per file.
+      const rel = `tools/${(file ?? '').replace(/\\/g, '/')}`;
+      if (!warned.has(rel)) {
+        warned.add(rel);
+        console.log(`[${time()}] ${rel} changed: that is the Live Reload server itself, so restart dev:phone to use it (the phone keeps working meanwhile).`);
+      }
+      return;
+    }
+    if (verdict !== 'rebuild') return;
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => void rebuild(), 250);
   };
-  const watchers = ['src', 'vendor'].filter((d) => existsSync(path.join(root, d))).map((d) => watch(path.join(root, d), { recursive: true }, onChange));
+  const dirs: WatchedDir[] = ['src', 'vendor', 'tools'];
+  const watchers = dirs.filter((d) => existsSync(path.join(root, d))).map((d) => watch(path.join(root, d), { recursive: true }, onChange(d)));
+  // Root-level build inputs (THIRD_PARTY_NOTICES.md), not recursive: node_modules and .cache stay unwatched.
+  watchers.push(watch(root, { recursive: false }, onChange('.')));
 
   const stop = (): void => {
     for (const w of watchers) w.close();

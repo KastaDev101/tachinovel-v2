@@ -34,6 +34,10 @@ struct HLSVariant {
     var pixels = 0
     /// AVERAGE-BANDWIDTH (0 when absent): breaks a tie between two versions of the same size and peak.
     var averageBandwidth = 0
+    /// The shorter side of RESOLUTION (1080 for 1920x1080 and for 1080x1920), 0 when absent: the "1080p" in notes.
+    var shortSide = 0
+    /// CODECS, lowercased ("" when absent).
+    var codecs = ""
 
     /// The highest-quality version: the most pixels first (a 1080p stream beats a 720p one even when the 720p one
     /// claims a higher peak rate), then the highest peak BANDWIDTH, then AVERAGE-BANDWIDTH.
@@ -45,16 +49,47 @@ struct HLSVariant {
 
     /// "1920x1080" → 2073600; anything else → 0.
     static func pixels(_ resolution: String?) -> Int {
-        let parts = (resolution ?? "").lowercased().split(separator: "x")
-        guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]), w > 0, h > 0, w <= 16384, h <= 16384 else { return 0 }
-        return w * h
+        size(resolution).map { $0.0 * $0.1 } ?? 0
     }
+
+    /// "1920x1080" → (1920, 1080); anything else → nil.
+    static func size(_ resolution: String?) -> (Int, Int)? {
+        let parts = (resolution ?? "").lowercased().split(separator: "x")
+        guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]), w > 0, h > 0, w <= 16384, h <= 16384 else { return nil }
+        return (w, h)
+    }
+
+    /// Why the iPhone can't save this version ("VP9", "VP8", "AV1"), from its CODECS; nil when it can (or CODECS is
+    /// absent). AV1 counts only without a hardware decoder (`av1`: VTIsHardwareDecodeSupported, A17 Pro and newer).
+    static func unsaveable(_ codecs: String, av1: Bool) -> String? {
+        for raw in codecs.split(separator: ",") {
+            let codec = raw.trimmingCharacters(in: .whitespaces)
+            if codec.hasPrefix("vp09") || codec.hasPrefix("vp9") { return "VP9" }
+            if codec.hasPrefix("vp08") || codec.hasPrefix("vp8") { return "VP8" }
+            if codec.hasPrefix("av01"), !av1 { return "AV1" }
+        }
+        return nil
+    }
+
+    /// "1440p" / "4K" for a note, from the shorter side.
+    var label: String {
+        if shortSide >= 2000 { return "4K" }
+        return shortSide > 0 ? "\(shortSide)p" : "a lower quality"
+    }
+}
+
+/// An alternative audio rendition (#EXT-X-MEDIA TYPE=AUDIO with its own URI).
+struct HLSRendition {
+    let url: URL
+    let isDefault: Bool
 }
 
 struct HLSMultivariantPlaylist {
     var variants: [HLSVariant] = []
     /// Audio GROUP-IDs that have a rendition with its own URI (sound streamed separately).
     var separateAudioGroups: Set<String> = []
+    /// Those renditions by GROUP-ID (https addresses only), in playlist order.
+    var audioRenditions: [String: [HLSRendition]] = [:]
     var keyMethods: Set<String> = []
 }
 
@@ -140,7 +175,12 @@ enum HLSPlaylist {
                 pending = attributes(line.dropFirst("#EXT-X-STREAM-INF:".count))
             } else if line.hasPrefix("#EXT-X-MEDIA:") {
                 let a = attributes(line.dropFirst("#EXT-X-MEDIA:".count))
-                if a["TYPE"]?.uppercased() == "AUDIO", a["URI"] != nil, let group = a["GROUP-ID"] { out.separateAudioGroups.insert(group) }
+                if a["TYPE"]?.uppercased() == "AUDIO", let uri = a["URI"], let group = a["GROUP-ID"] {
+                    out.separateAudioGroups.insert(group)
+                    if let url = resolve(uri, base: base) {
+                        out.audioRenditions[group, default: []].append(HLSRendition(url: url, isDefault: a["DEFAULT"]?.uppercased() == "YES"))
+                    }
+                }
             } else if line.hasPrefix("#EXT-X-SESSION-KEY:") {
                 out.keyMethods.insert(method(line[...]))
             } else if !line.hasPrefix("#"), let a = pending {
@@ -148,6 +188,8 @@ enum HLSPlaylist {
                 guard let url = resolve(line, base: base) else { continue }
                 var variant = HLSVariant(url: url, bandwidth: Int(a["BANDWIDTH"] ?? "") ?? 0, audioGroup: a["AUDIO"])
                 variant.pixels = HLSVariant.pixels(a["RESOLUTION"])
+                variant.shortSide = HLSVariant.size(a["RESOLUTION"]).map { min($0.0, $0.1) } ?? 0
+                variant.codecs = (a["CODECS"] ?? "").lowercased()
                 variant.averageBandwidth = Int(a["AVERAGE-BANDWIDTH"] ?? "") ?? 0
                 out.variants.append(variant)
             }

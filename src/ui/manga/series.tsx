@@ -30,7 +30,9 @@ import { pushV2 } from '../shell/routes.tsx';
 import { findSameSeries } from '../discover/series-match.ts';
 import { otherListings } from './also-on.ts';
 import { NsfwMark, useAsync } from './common.tsx';
-import { loadMangaLibrary, mangaCall, mangaChanged, mangaLibrary, mangaLibraryKeys, mangaSources, mangaVersion } from './data.ts';
+import { loadMangaLibrary, mangaCall, mangaChanged, mangaLibrary, mangaLibraryKeys, mangaSources, mangaVersion, prefetchChapter } from './data.ts';
+import { onNetRefreshed } from '../net-refreshed.ts';
+import { prefetchLevel } from '../net-policy.ts';
 import { MangaAlsoOnList, MangaCategoryPick, mangaMoreScript } from './more.tsx';
 import { chapterViewOf, MODE_LABEL, mangaPrefs, modeFor, setChapterView, setMangaPrefs, setSeriesMode, type ReaderMode } from './prefs.ts';
 import type { MangaChapter, MangaDetails, MangaLibrary, MangaLibraryEntry, MangaMigrateSummary, MangaStatus, MangaSummary } from './types.ts';
@@ -120,6 +122,23 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
 
   // The category picker lives in ui-manga-more.js: fetch it now, so Add to Library opens without a spinner.
   useEffect(() => mangaMoreScript.prefetch(), []);
+  // The chapter Resume / Start opens: its page list is read at the lowest priority once the screen has settled
+  // (core net/prefetch.ts: only while the source is idle; this screen's scope drops the listing's leftover jobs).
+  const resumeKey = resume.chapter && !resume.chapter.locked && !resume.chapter.downloaded ? resume.chapter.key : '';
+  useEffect(() => {
+    if (!resumeKey || !lastReady || prefetchLevel() === 'none') return;
+    const t = setTimeout(() => void prefetchChapter(props.sourceId, props.mangaKey, resumeKey), 800);
+    return () => clearTimeout(t);
+  }, [resumeKey, lastReady]);
+
+  // Opened from a saved copy and the site has changed since: the fresh details / chapter list are shown.
+  useEffect(
+    () =>
+      onNetRefreshed((e) => {
+        if (e.section === 'manga' && e.sourceId === props.sourceId && e.args === props.mangaKey) void (e.call === 'details' ? details : e.call === 'chapters' ? chapters : null)?.reload();
+      }),
+    [props.sourceId, props.mangaKey],
+  );
 
   // Long-press Add to Library: straight into the last-used categories (In Library: Edit Categories).
   const pressLib = useRef((): void => undefined);

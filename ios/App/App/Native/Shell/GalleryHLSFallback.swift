@@ -85,6 +85,7 @@ final class GalleryHLSFallback: @unchecked Sendable {
     private var task: AVAssetDownloadTask?
     private var location: URL?
     private var finished = false
+    private var beat: DispatchSourceTimer?
 
     init(spec: GalleryDownloadSpec, dir: URL, queue: DispatchQueue) {
         self.spec = spec
@@ -111,6 +112,8 @@ final class GalleryHLSFallback: @unchecked Sendable {
         finished = true
         completion = nil
         progress = nil
+        beat?.cancel()
+        beat = nil
         task?.cancel()
         if let location { try? FileManager.default.removeItem(at: location) }
     }
@@ -135,9 +138,18 @@ final class GalleryHLSFallback: @unchecked Sendable {
         queue.async { [self] in
             guard !finished else { return }
             guard error == nil, let package = location else {
-                let why = error.map { " (\($0.localizedDescription))" } ?? ""
-                return finish(.failure(GalleryDownloadFailure(message: "This video's format can't be saved yet\(why).", code: "UNSUPPORTED")))
+                let why = error.map { " (\($0.localizedDescription))" } ?? " (it delivered no file)"
+                return finish(.failure(GalleryDownloadFailure(message: "Apple's downloader couldn't fetch it\(why).", code: "UNSUPPORTED")))
             }
+            // The copy below can take a minute or more for a long video: a progress beat keeps the page's watchdog off.
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + 5, repeating: 5)
+            timer.setEventHandler { [weak self] in
+                guard let self, !self.finished else { return }
+                self.progress?(0.95)
+            }
+            timer.resume()
+            beat = timer
             Task { [self] in
                 let result = await self.export(package)
                 try? FileManager.default.removeItem(at: package)
@@ -148,16 +160,31 @@ final class GalleryHLSFallback: @unchecked Sendable {
 
     // MARK: Export
 
-    /// The downloaded package as one MP4 named `spec.name`, kept only when it plays with the stream's length.
+    /// The downloaded package as one file named `spec.name` (MP4, else the same bytes in a .mov container, else
+    /// re-encoded to HEVC), kept only when it plays with the stream's length. A failure names the step.
     private func export(_ package: URL) async -> Result<GalleryDownloadedFile, GalleryDownloadFailure> {
         let asset = AVURLAsset(url: package)
         let length = (try? await asset.load(.duration))?.seconds ?? 0
-        let part = dir.appendingPathComponent(spec.name + ".part", isDirectory: false)
-        var ok = await GalleryExport.passthrough(asset, to: part, type: .mp4)
-        if !ok { ok = await GalleryExport.hevc(asset, to: part) }
-        guard ok, await GalleryPlayable.check(part, duration: length) else {
+        // A real extension (export sessions go by it), hidden + ".remux." so a cut-off run's copy is swept.
+        let mp4 = dir.appendingPathComponent(".\(spec.name).remux.fallback.mp4", isDirectory: false)
+        let mov = mp4.deletingPathExtension().appendingPathExtension("mov")
+        var part: URL?
+        if await GalleryExport.passthrough(asset, to: mp4, type: .mp4) {
+            part = mp4
+        } else if await GalleryExport.passthrough(asset, to: mov, type: .mov) {
+            part = mov
+        } else if await GalleryExport.hevc(asset, to: mp4) {
+            part = mp4
+        }
+        guard let part else {
+            let message = "Apple's downloader fetched it, but it couldn't be copied to a file (MP4, MOV and re-encode refused)."
+            return .failure(GalleryDownloadFailure(message: message, code: "UNSUPPORTED"))
+        }
+        guard await GalleryPlayable.check(part, duration: length) else {
+            let got = (try? await AVURLAsset(url: part).load(.duration))?.seconds ?? 0
             try? FileManager.default.removeItem(at: part)
-            return .failure(GalleryDownloadFailure(message: "This video's format can't be saved yet (it couldn't be copied to MP4).", code: "UNSUPPORTED"))
+            let message = "Apple's downloader fetched it, but the copy plays \(Int(got)) s of \(Int(length)) s."
+            return .failure(GalleryDownloadFailure(message: message, code: "UNSUPPORTED"))
         }
         let fm = FileManager.default
         let dest = dir.appendingPathComponent(spec.name, isDirectory: false)
@@ -175,6 +202,8 @@ final class GalleryHLSFallback: @unchecked Sendable {
     private func finish(_ result: Result<GalleryDownloadedFile, GalleryDownloadFailure>) {
         guard !finished else { return }
         finished = true
+        beat?.cancel()
+        beat = nil
         let done = completion
         completion = nil
         progress = nil

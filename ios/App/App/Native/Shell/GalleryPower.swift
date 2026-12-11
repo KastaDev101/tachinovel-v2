@@ -6,6 +6,8 @@
 //  only") and run fewer at once; `thermal` serious drops it to 2 at once (src/ui/media/download-queue.ts).
 //  `networkKnown` is false until the monitor's first report (the anime player then uses the lower of its Wi-Fi and
 //  Cellular quality caps: src/ui/anime/player.ts).
+//  `constrained` = Low Data Mode is on for the current network (NWPath.isConstrained): the core's idle prefetch stays
+//  off (src/ui/net-policy.ts), like it does in Low Power Mode.
 //  (The charging flag went with the offline Enhance feature, removed 2026-12-10: it was its only reader.)
 //
 
@@ -21,6 +23,8 @@ final class GalleryPower {
     private var watching = false
     private var monitor: NWPathMonitor?
     private var cellular = false
+    /// Low Data Mode on the current network.
+    private var constrained = false
     /// The monitor has reported the network once (until then `cellular` is only a guess).
     private var networkKnown = false
 
@@ -44,6 +48,7 @@ final class GalleryPower {
             "lowPower": info.isLowPowerModeEnabled,
             "cellular": cellular,
             "networkKnown": networkKnown,
+            "constrained": constrained,
         ]
     }
 
@@ -67,17 +72,19 @@ final class GalleryPower {
         monitor.pathUpdateHandler = { @Sendable path in
             let onCellular = path.status == .satisfied && path.usesInterfaceType(.cellular)
                 && !path.usesInterfaceType(.wifi) && !path.usesInterfaceType(.wiredEthernet)
-            Task { @MainActor in GalleryPower.shared.setCellular(onCellular) }
+            let lowData = path.isConstrained
+            Task { @MainActor in GalleryPower.shared.setCellular(onCellular, constrained: lowData) }
         }
         monitor.start(queue: DispatchQueue(label: "app.tachinovel.gallery-network", qos: .utility))
         self.monitor = monitor
     }
 
-    private func setCellular(_ on: Bool) {
+    private func setCellular(_ on: Bool, constrained lowData: Bool) {
         let first = !networkKnown
         networkKnown = true
-        guard cellular != on || first else { return }
+        guard cellular != on || constrained != lowData || first else { return }
         cellular = on
+        constrained = lowData
         send()
     }
 

@@ -15,7 +15,8 @@
  * Nothing here polls: each number is read when the screen opens or when its row is tapped.
  */
 import { developer, normalizeDeveloper, noteDeveloper, setDeveloper } from './dev-flags.ts';
-import { ExpressiveVoice, openExpressiveLab } from './expressive-lab.ts';
+import { ExpressiveVoice } from './expressive-lab.ts';
+import { openExpressiveLab } from './expressive-lab-screen.ts';
 import { Narration, type VoiceSettingsInfo } from './narration.ts';
 import { chapterMoodTest, sceneReadingTest } from './voice-lab.ts';
 import { normalizePacks, openVoicePacks, packsSummary } from './voice-packs.ts';

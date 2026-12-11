@@ -15,6 +15,8 @@ import { Icon } from '@v1/ui/components/icon.tsx';
 import { pushV2 } from '../shell/routes.tsx';
 import { DemoNote, NsfwMark } from './common.tsx';
 import { loadMangaSources, mangaCall, mangaLibraryKeys, mangaSources } from './data.ts';
+import { onNetRefreshed } from '../net-refreshed.ts';
+import { prefetchLevel } from '../net-policy.ts';
 import type { MangaFilter, MangaListPage, MangaSource, MangaSummary } from './types.ts';
 import { cycleTri, triState, withPick, type TriState } from './filter-values.ts';
 
@@ -78,9 +80,23 @@ export function MangaSourceScreen(props: { sourceId: string; query?: string; lis
   useEffect(() => {
     if (!source) return;
     setItems(null);
+    prefetchedPage.current = 0;
     scroller.current?.scrollTo({ top: 0 });
     void fetchPage(1);
   }, [source, current, submitted, JSON.stringify(filters)]);
+
+  // Shown from a saved copy and the site's list has changed since: page 1 is read again (still at the top only, so a
+  // grid the owner scrolled into is never reset under him).
+  const pageRef = useRef(page);
+  pageRef.current = page;
+  useEffect(
+    () =>
+      onNetRefreshed((e) => {
+        if (e.section !== 'manga' || e.sourceId !== props.sourceId || e.call !== 'list') return;
+        if ((e.args as { page?: unknown } | null)?.page === 1 && pageRef.current === 1) void fetchPage(1);
+      }),
+    [props.sourceId, current, submitted, JSON.stringify(filters)],
+  );
 
   // The next page once the end of the grid comes near.
   useEffect(() => {
@@ -90,6 +106,54 @@ export function MangaSourceScreen(props: { sourceId: string; query?: string; lis
     io.observe(el);
     return () => io.disconnect();
   }, [hasNext, busy, error, page, items]);
+
+  // ---- idle prefetch (core net/prefetch.ts: lowest priority, one job at a time, only while this source is idle) ----
+  const scope = `manga:list:${props.sourceId}|${current}|${submitted}|${JSON.stringify(filters)}`;
+  const prefetch = (a: object): void => void mangaCall('manga.prefetch', { sourceId: props.sourceId, scope, filters, ...(submitted ? { query: submitted } : { listing: current }), ...a }).catch(() => undefined);
+  // The next page once the end of the grid is about two screens away, so it is ready before the loader asks.
+  const prefetchedPage = useRef(0);
+  useEffect(() => {
+    const el = sentinel.current;
+    const root = scroller.current;
+    if (!el || !hasNext || busy || error || prefetchedPage.current > page) return;
+    const io = new IntersectionObserver(
+      (e) => {
+        if (!e.some((x) => x.isIntersecting) || prefetchedPage.current > page || prefetchLevel() === 'none') return;
+        prefetchedPage.current = page + 1;
+        prefetch({ kind: 'list', page: page + 1 });
+      },
+      { root, rootMargin: `${2 * (root?.clientHeight || innerHeight)}px 0px` },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasNext, busy, error, page, items]);
+  // The tiles on screen once scrolling has rested for a moment (Wi-Fi only): details + chapter list ready to open.
+  useEffect(() => {
+    const root = scroller.current;
+    if (!root || !items?.length) return;
+    let t = 0;
+    const dwell = (): void => {
+      clearTimeout(t);
+      t = window.setTimeout(() => {
+        if (prefetchLevel() !== 'full') return;
+        const box = root.getBoundingClientRect();
+        const keys = [...root.querySelectorAll<HTMLElement>('[data-testid="manga-source-grid"] [data-key]')]
+          .filter((x) => {
+            const r = x.getBoundingClientRect();
+            return r.bottom > box.top && r.top < box.bottom;
+          })
+          .slice(0, 4)
+          .map((x) => x.dataset.key);
+        if (keys.length) prefetch({ kind: 'series', keys });
+      }, 1200);
+    };
+    dwell();
+    root.addEventListener('scroll', dwell, { passive: true });
+    return () => {
+      clearTimeout(t);
+      root.removeEventListener('scroll', dwell);
+    };
+  }, [items, scope]);
 
   const grid: Item[] = (items ?? []).map((m) => ({ key: m.key, name: m.title, cover: m.cover, ...(m.author ? { subtitle: m.author } : {}), m }));
   const nFilters = activeFilterCount(filters);

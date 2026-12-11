@@ -13,7 +13,8 @@
  */
 import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
 import type { MediaHostDeps } from '../media/host.ts';
-import { RateGroup, type RateTimer } from '../media/rate.ts';
+import { type ChallengeGate, RateGroup, type RateMemory, type RateTimer } from '../media/rate.ts';
+import type { HttpCache } from '../net/http-cache.ts';
 import { bundledIdMatches, installBundled, readRetired } from '../bundled-install.ts';
 import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } from '../bundled-icons.ts';
 import { AnimeDownloads } from './downloads.ts';
@@ -53,6 +54,8 @@ import {
 } from './contract.ts';
 
 export interface AnimeServiceDeps {
+  /** The shared response cache and the per-host learned pacing (net/): every adapter GET goes through them. */
+  net?: { cache?: HttpCache; memory?: RateMemory; gate?: ChallengeGate };
   local: FileStore;
   synced: FileStore;
   /** Evaluates an adapter file into a source (js/host.ts createJsAnimeSource with the bundle's HTML parser). */
@@ -333,7 +336,7 @@ export class AnimeService {
   private rate(id: string): RateGroup {
     let g = this.rates.get(id);
     if (!g) {
-      g = new RateGroup(() => this.d.now(), this.d.timer);
+      g = new RateGroup(() => this.d.now(), this.d.timer, this.d.net);
       this.rates.set(id, g);
     }
     return g;
@@ -372,7 +375,8 @@ export class AnimeService {
     const src = this.d.build(
       code,
       {
-        get: (url, headers, body) => (group ? group.fetch(url, () => this.d.get(url, headers, body)) : this.d.get(url, headers, body)),
+        get: (url, headers, body) =>
+          group ? group.fetch(url, (x) => this.d.get(url, x ? { ...headers, ...x } : headers, body), { headers, ...(body !== undefined ? { body } : {}) }) : this.d.get(url, headers, body),
         log: (level, message) => this.d.log(level, message),
         ...(this.d.sha256Hex ? { sha256Hex: (t: string) => this.d.sha256Hex?.(t) ?? '' } : {}),
         ...(this.d.cookie ? { cookie: (u: string, n: string) => this.d.cookie?.(u, n) ?? '' } : {}),

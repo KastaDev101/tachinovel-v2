@@ -1,0 +1,1628 @@
+{
+  "when": "2026-12-11T18:08:01.797Z",
+  "device": {
+    "name": "iPhone 16 (393×852 pt, safe 59/34)",
+    "engine": "Playwright WebKit (desktop, unthrottled), headless",
+    "core": "node vm (JIT) in the UI pass; node --jitless for core boot",
+    "network": "synthetic, no latency (network speed is not measured here)"
+  },
+  "runs": 3,
+  "cold": {
+    "novels": {
+      "perceived": 92,
+      "true": 123,
+      "fcp": 93,
+      "domInteractive": 42,
+      "dcl": 42,
+      "calls": 14,
+      "callMs": 403,
+      "maxStall": 75,
+      "methods": [
+        "v2.storage",
+        "media.prefs",
+        "app.boot",
+        "ota.status",
+        "backup.v2Prefs",
+        "backup.v2Prefs",
+        "media.sources",
+        "updates.list",
+        "native.symbols",
+        "updates.list",
+        "media.syncAccountSaves",
+        "updates.list",
+        "native.symbols",
+        "app.log"
+      ],
+      "runs": [
+        {
+          "perceived": 125,
+          "true": 127,
+          "fcp": 126
+        },
+        {
+          "perceived": 89,
+          "true": 123,
+          "fcp": 90
+        },
+        {
+          "perceived": 92,
+          "true": 119,
+          "fcp": 93
+        }
+      ]
+    },
+    "manhwa": {
+      "perceived": 206,
+      "true": 217,
+      "fcp": 98,
+      "domInteractive": 44,
+      "dcl": 44,
+      "calls": 14,
+      "callMs": 388,
+      "maxStall": 72,
+      "methods": [
+        "v2.storage",
+        "media.prefs",
+        "app.boot",
+        "ota.status",
+        "backup.v2Prefs",
+        "backup.v2Prefs",
+        "media.sources",
+        "updates.list",
+        "native.symbols",
+        "updates.list",
+        "media.syncAccountSaves",
+        "updates.list",
+        "native.symbols",
+        "app.log"
+      ],
+      "runs": [
+        {
+          "perceived": 206,
+          "true": 230,
+          "fcp": 98
+        },
+        {
+          "perceived": 185,
+          "true": 188,
+          "fcp": 113
+        },
+        {
+          "perceived": 207,
+          "true": 217,
+          "fcp": 97
+        }
+      ]
+    },
+    "anime": {
+      "perceived": 196,
+      "true": 196,
+      "fcp": 104,
+      "domInteractive": 50,
+      "dcl": 51,
+      "calls": 14,
+      "callMs": 414,
+      "maxStall": 79,
+      "methods": [
+        "v2.storage",
+        "media.prefs",
+        "app.boot",
+        "ota.status",
+        "backup.v2Prefs",
+        "backup.v2Prefs",
+        "media.sources",
+        "updates.list",
+        "native.symbols",
+        "updates.list",
+        "media.syncAccountSaves",
+        "native.symbols",
+        "updates.list",
+        "app.log"
+      ],
+      "runs": [
+        {
+          "perceived": 188,
+          "true": 188,
+          "fcp": 93
+        },
+        {
+          "perceived": 196,
+          "true": 196,
+          "fcp": 104
+        },
+        {
+          "perceived": 197,
+          "true": 197,
+          "fcp": 110
+        }
+      ]
+    },
+    "ero": {
+      "perceived": 265,
+      "true": 279,
+      "fcp": 113,
+      "domInteractive": 53,
+      "dcl": 53,
+      "calls": 28,
+      "callMs": 795,
+      "maxStall": 73,
+      "methods": [
+        "v2.storage",
+        "media.prefs",
+        "app.boot",
+        "ota.status",
+        "backup.v2Prefs",
+        "backup.v2Prefs",
+        "media.sources",
+        "updates.list",
+        "native.symbols",
+        "updates.list",
+        "media.syncAccountSaves",
+        "updates.list",
+        "native.symbols",
+        "native.symbols",
+        "app.log",
+        "media.savedKeys",
+        "media.downloads",
+        "media.home",
+        "media.genres",
+        "media.homeFeed",
+        "media.homeFeed",
+        "media.followNew",
+        "media.followNew",
+        "media.followNew",
+        "media.groupCover",
+        "media.groupCover",
+        "media.groupCover",
+        "media.groupCover"
+      ],
+      "runs": [
+        {
+          "perceived": 265,
+          "true": 388,
+          "fcp": 90
+        },
+        {
+          "perceived": 279,
+          "true": 279,
+          "fcp": 113
+        },
+        {
+          "perceived": 206,
+          "true": 226,
+          "fcp": 113
+        }
+      ]
+    },
+    "settings": {
+      "perceived": 106,
+      "true": 130,
+      "fcp": 106,
+      "domInteractive": 48,
+      "dcl": 49,
+      "calls": 14,
+      "callMs": 411,
+      "maxStall": 92,
+      "methods": [
+        "v2.storage",
+        "media.prefs",
+        "app.boot",
+        "ota.status",
+        "backup.v2Prefs",
+        "backup.v2Prefs",
+        "media.sources",
+        "updates.list",
+        "native.symbols",
+        "updates.list",
+        "media.syncAccountSaves",
+        "updates.list",
+        "native.symbols",
+        "app.log"
+      ],
+      "runs": [
+        {
+          "perceived": 118,
+          "true": 126,
+          "fcp": 118
+        },
+        {
+          "perceived": 106,
+          "true": 149,
+          "fcp": 106
+        },
+        {
+          "perceived": 102,
+          "true": 130,
+          "fcp": 103
+        }
+      ]
+    }
+  },
+  "scenarios": [
+    {
+      "id": "section-manhwa",
+      "group": "Section switch",
+      "label": "novels → manhwa",
+      "first": {
+        "perceived": 52,
+        "true": 365,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 1,
+        "maxStall": 62,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 10,
+        "true": 40,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "section-anime",
+      "group": "Section switch",
+      "label": "novels → anime",
+      "first": {
+        "perceived": 41,
+        "true": 41,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 1,
+        "maxStall": 48,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 9,
+        "true": 27,
+        "calls": 0,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "section-ero",
+      "group": "Section switch",
+      "label": "novels → ero",
+      "first": {
+        "perceived": 93,
+        "true": 217,
+        "calls": 14,
+        "callMs": 351,
+        "frames": 2,
+        "maxStall": 66,
+        "methods": [
+          "native.symbols",
+          "media.savedKeys",
+          "media.downloads",
+          "media.home",
+          "media.genres",
+          "media.homeFeed",
+          "media.homeFeed",
+          "media.followNew",
+          "media.followNew",
+          "media.followNew",
+          "media.groupCover",
+          "media.groupCover",
+          "media.groupCover",
+          "media.groupCover"
+        ]
+      },
+      "warm": {
+        "perceived": 11,
+        "true": 117,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "section-settings",
+      "group": "Section switch",
+      "label": "novels → settings",
+      "first": {
+        "perceived": 28,
+        "true": 55,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 62,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 9,
+        "true": 28,
+        "calls": 0,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "section-novels",
+      "group": "Section switch",
+      "label": "settings → novels",
+      "first": {
+        "perceived": 12,
+        "true": 41,
+        "calls": 1,
+        "callMs": 3,
+        "frames": 0,
+        "maxStall": 47,
+        "methods": [
+          "updates.list"
+        ]
+      },
+      "warm": {
+        "perceived": 10,
+        "true": 42,
+        "calls": 1,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "tab-novels-browse",
+      "group": "Inner tab",
+      "label": "novels: tab-library → tab-browse",
+      "first": {
+        "perceived": 21,
+        "true": 43,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 47,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 10,
+        "true": 40,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-novels-downloads",
+      "group": "Inner tab",
+      "label": "novels: tab-browse → tab-downloads",
+      "first": {
+        "perceived": 11,
+        "true": 43,
+        "calls": 2,
+        "callMs": 20,
+        "frames": 0,
+        "maxStall": 48,
+        "methods": [
+          "storage.usage",
+          "library.list"
+        ]
+      },
+      "warm": {
+        "perceived": 11,
+        "true": 42,
+        "calls": 2,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-novels-history",
+      "group": "Inner tab",
+      "label": "novels: tab-downloads → tab-history",
+      "first": {
+        "perceived": 21,
+        "true": 57,
+        "calls": 2,
+        "callMs": 6,
+        "frames": 0,
+        "maxStall": 48,
+        "methods": [
+          "history.list",
+          "library.list"
+        ]
+      },
+      "warm": {
+        "perceived": 11,
+        "true": 42,
+        "calls": 1,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-novels-more",
+      "group": "Inner tab",
+      "label": "novels: tab-history → tab-more",
+      "first": {
+        "perceived": 20,
+        "true": 42,
+        "calls": 1,
+        "callMs": 3,
+        "frames": 0,
+        "maxStall": 48,
+        "methods": [
+          "library.list"
+        ]
+      },
+      "warm": {
+        "perceived": 11,
+        "true": 41,
+        "calls": 1,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "tab-novels-library",
+      "group": "Inner tab",
+      "label": "novels: tab-more → tab-library",
+      "first": {
+        "perceived": 11,
+        "true": 41,
+        "calls": 2,
+        "callMs": 4,
+        "frames": 0,
+        "maxStall": 47,
+        "methods": [
+          "updates.list",
+          "library.list"
+        ]
+      },
+      "warm": {
+        "perceived": 11,
+        "true": 41,
+        "calls": 2,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-manhwa-browse",
+      "group": "Inner tab",
+      "label": "manhwa: manga-tab-library → manga-tab-browse",
+      "first": {
+        "perceived": 208,
+        "true": 213,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 2,
+        "maxStall": 108,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 31,
+        "true": 70,
+        "calls": 0,
+        "maxStall": 67
+      }
+    },
+    {
+      "id": "tab-manhwa-downloads",
+      "group": "Inner tab",
+      "label": "manhwa: manga-tab-browse → manga-tab-downloads",
+      "first": {
+        "perceived": 33,
+        "true": 72,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 69,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 19,
+        "true": 42,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-manhwa-history",
+      "group": "Inner tab",
+      "label": "manhwa: manga-tab-downloads → manga-tab-history",
+      "first": {
+        "perceived": 46,
+        "true": 59,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 1,
+        "maxStall": 48,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 11,
+        "true": 41,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-manhwa-more",
+      "group": "Inner tab",
+      "label": "manhwa: manga-tab-history → manga-tab-more",
+      "first": {
+        "perceived": 13,
+        "true": 41,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 48,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 9,
+        "true": 27,
+        "calls": 0,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "tab-manhwa-library",
+      "group": "Inner tab",
+      "label": "manhwa: manga-tab-more → manga-tab-library",
+      "first": {
+        "perceived": 10,
+        "true": 40,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 48,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 10,
+        "true": 40,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-anime-browse",
+      "group": "Inner tab",
+      "label": "anime: anime-tab-library → anime-tab-browse",
+      "first": {
+        "perceived": 163,
+        "true": 183,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 2,
+        "maxStall": 89,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 17,
+        "true": 45,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-anime-downloads",
+      "group": "Inner tab",
+      "label": "anime: anime-tab-browse → anime-tab-downloads",
+      "first": {
+        "perceived": 14,
+        "true": 42,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 48,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 14,
+        "true": 39,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-anime-history",
+      "group": "Inner tab",
+      "label": "anime: anime-tab-downloads → anime-tab-history",
+      "first": {
+        "perceived": 42,
+        "true": 42,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 1,
+        "maxStall": 47,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 10,
+        "true": 41,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-anime-more",
+      "group": "Inner tab",
+      "label": "anime: anime-tab-history → anime-tab-more",
+      "first": {
+        "perceived": 10,
+        "true": 40,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 47,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 9,
+        "true": 39,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-anime-library",
+      "group": "Inner tab",
+      "label": "anime: anime-tab-more → anime-tab-library",
+      "first": {
+        "perceived": 10,
+        "true": 41,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 47,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 8,
+        "true": 39,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-ero-saved",
+      "group": "Inner tab",
+      "label": "ero: ero-tab-watch → ero-tab-saved",
+      "first": {
+        "perceived": 118,
+        "true": 119,
+        "calls": 4,
+        "callMs": 40,
+        "frames": 1,
+        "maxStall": 108,
+        "methods": [
+          "media.saved",
+          "media.follows",
+          "media.savedKeys",
+          "media.saved"
+        ]
+      },
+      "warm": {
+        "perceived": 9,
+        "true": 41,
+        "calls": 0,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "tab-ero-downloads",
+      "group": "Inner tab",
+      "label": "ero: ero-tab-saved → ero-tab-downloads",
+      "first": {
+        "perceived": 87,
+        "true": 87,
+        "calls": 1,
+        "callMs": 2,
+        "frames": 1,
+        "maxStall": 94,
+        "methods": [
+          "media.downloads"
+        ]
+      },
+      "warm": {
+        "perceived": 9,
+        "true": 41,
+        "calls": 1,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "tab-ero-recent",
+      "group": "Inner tab",
+      "label": "ero: ero-tab-downloads → ero-tab-recent",
+      "first": {
+        "perceived": 90,
+        "true": 90,
+        "calls": 1,
+        "callMs": 3,
+        "frames": 2,
+        "maxStall": 77,
+        "methods": [
+          "media.history"
+        ]
+      },
+      "warm": {
+        "perceived": 10,
+        "true": 29,
+        "calls": 0,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "tab-ero-home",
+      "group": "Inner tab",
+      "label": "ero: ero-tab-recent → ero-tab-home",
+      "first": {
+        "perceived": 10,
+        "true": 117,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 47,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 11,
+        "true": 118,
+        "calls": 0,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "tab-ero-watch",
+      "group": "Inner tab",
+      "label": "ero: ero-tab-home → ero-tab-watch",
+      "first": {
+        "perceived": 10,
+        "true": 212,
+        "calls": 13,
+        "callMs": 64,
+        "frames": 0,
+        "maxStall": 47,
+        "methods": [
+          "media.history",
+          "media.prefs",
+          "media.latest",
+          "media.latest",
+          "media.latest",
+          "media.latest",
+          "media.latest",
+          "media.latest",
+          "media.latest",
+          "media.latest",
+          "media.post",
+          "media.video",
+          "media.prefs"
+        ]
+      },
+      "warm": {
+        "perceived": 11,
+        "true": 213,
+        "calls": 13,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "novel-series",
+      "group": "Screen open",
+      "label": "Web Novels: Library tile → series page (chapter list)",
+      "first": {
+        "perceived": 287,
+        "true": 289,
+        "calls": 3,
+        "callMs": 32,
+        "frames": 1,
+        "maxStall": 63,
+        "methods": [
+          "novel.get",
+          "native.symbols",
+          "history.list"
+        ]
+      },
+      "warm": {
+        "perceived": 271,
+        "true": 273,
+        "calls": 2,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "novel-reader",
+      "group": "Screen open",
+      "label": "Web Novels: series page → reader (chapter text)",
+      "first": {
+        "perceived": 95,
+        "true": 673,
+        "calls": 6,
+        "callMs": 172,
+        "frames": 1,
+        "maxStall": 61,
+        "methods": [
+          "native.device",
+          "chapter.get",
+          "chapter.get",
+          "chapter.get",
+          "chapter.get",
+          "progress.save"
+        ]
+      },
+      "warm": {
+        "perceived": 89,
+        "true": 640,
+        "calls": 7,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "novel-reader-next",
+      "group": "Screen open",
+      "label": "Web Novels: reader → next chapter (button)",
+      "first": {
+        "perceived": null,
+        "true": null,
+        "calls": 3,
+        "callMs": 18,
+        "frames": 0,
+        "maxStall": 51,
+        "methods": [
+          "progress.save",
+          "library.list",
+          "progress.save"
+        ]
+      },
+      "warm": {
+        "perceived": 14,
+        "true": 570,
+        "calls": 3,
+        "maxStall": 47
+      },
+      "error": "content never showed"
+    },
+    {
+      "id": "novel-source",
+      "group": "Screen open",
+      "label": "Web Novels: Browse › source page (grid)",
+      "first": {
+        "perceived": 71,
+        "true": 80,
+        "calls": 2,
+        "callMs": 15,
+        "frames": 1,
+        "maxStall": 49,
+        "methods": [
+          "browse.list",
+          "browse.list"
+        ]
+      },
+      "warm": {
+        "perceived": 23,
+        "true": 27,
+        "calls": 0,
+        "maxStall": 62
+      }
+    },
+    {
+      "id": "novel-global-search",
+      "group": "Screen open",
+      "label": "Web Novels: Browse › Search All (screen)",
+      "first": {
+        "perceived": 12,
+        "true": 12,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 48,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 13,
+        "true": 13,
+        "calls": 0,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "novel-genre",
+      "group": "Screen open",
+      "label": "Web Novels: Browse › Genres",
+      "first": {
+        "perceived": 10,
+        "true": 40,
+        "calls": 1,
+        "callMs": 7,
+        "frames": 0,
+        "maxStall": 48,
+        "methods": [
+          "sources.filters"
+        ]
+      },
+      "warm": {
+        "perceived": 9,
+        "true": 33,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "novel-history-back",
+      "group": "Back navigation",
+      "label": "Web Novels: series page → back to Library",
+      "first": {
+        "perceived": 255,
+        "true": 255,
+        "calls": 1,
+        "callMs": 3,
+        "frames": 0,
+        "maxStall": 64,
+        "methods": [
+          "updates.list"
+        ]
+      },
+      "warm": {
+        "perceived": 48,
+        "true": 48,
+        "calls": 1,
+        "maxStall": 62
+      }
+    },
+    {
+      "id": "manga-series",
+      "group": "Screen open",
+      "label": "Manhwa: Library tile → series page",
+      "first": {
+        "perceived": 289,
+        "true": 292,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 1,
+        "maxStall": 143,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 287,
+        "true": 290,
+        "calls": 0,
+        "maxStall": 110
+      }
+    },
+    {
+      "id": "manga-reader",
+      "group": "Screen open",
+      "label": "Manhwa: series → reader (first page image)",
+      "first": {
+        "perceived": 79,
+        "true": 91,
+        "calls": 1,
+        "callMs": 4,
+        "frames": 1,
+        "maxStall": 52,
+        "methods": [
+          "native.device"
+        ]
+      },
+      "warm": {
+        "perceived": 88,
+        "true": 88,
+        "calls": 1,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "manga-back",
+      "group": "Back navigation",
+      "label": "Manhwa: series page → back to Library",
+      "first": {
+        "perceived": 74,
+        "true": 74,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 94,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 66,
+        "true": 66,
+        "calls": 0,
+        "maxStall": 76
+      }
+    },
+    {
+      "id": "anime-series",
+      "group": "Screen open",
+      "label": "Anime: Browse tile → series page",
+      "first": {
+        "perceived": 105,
+        "true": 105,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 1,
+        "maxStall": 63,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 90,
+        "true": 90,
+        "calls": 0,
+        "maxStall": 63
+      }
+    },
+    {
+      "id": "ero-source",
+      "group": "Screen open",
+      "label": "ERO: Home › source page (grid)",
+      "first": {
+        "perceived": null,
+        "true": null,
+        "calls": 7,
+        "callMs": 76,
+        "frames": 0,
+        "maxStall": 109,
+        "methods": [
+          "media.syncAccountSaves",
+          "media.markSeen",
+          "media.history",
+          "media.follows",
+          "media.latest",
+          "media.latest",
+          "media.latest"
+        ]
+      },
+      "warm": null,
+      "error": "content never showed"
+    },
+    {
+      "id": "ero-post",
+      "group": "Screen open",
+      "label": "ERO: source page › post page",
+      "first": {
+        "perceived": 2,
+        "true": 137,
+        "calls": 2,
+        "callMs": 9,
+        "frames": 0,
+        "maxStall": 55,
+        "methods": [
+          "media.downloads",
+          "media.post"
+        ]
+      },
+      "warm": {
+        "perceived": 126,
+        "true": 145,
+        "calls": 2,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "ero-feed",
+      "group": "Screen open",
+      "label": "ERO: Home › Play (swipe feed first frame)",
+      "first": {
+        "perceived": 215,
+        "true": 215,
+        "calls": 13,
+        "callMs": 78,
+        "frames": 1,
+        "maxStall": 53,
+        "methods": [
+          "media.history",
+          "media.prefs",
+          "media.homeFeed",
+          "media.homeFeed",
+          "media.post",
+          "media.post",
+          "media.homeFeed",
+          "media.homeFeed",
+          "media.video",
+          "media.video",
+          "media.post",
+          "media.video",
+          "media.prefs"
+        ]
+      },
+      "warm": {
+        "perceived": 210,
+        "true": 210,
+        "calls": 9,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "ero-search",
+      "group": "Screen open",
+      "label": "ERO: Home › Search All",
+      "first": {
+        "perceived": 149,
+        "true": 149,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 1,
+        "maxStall": 47,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 134,
+        "true": 134,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "ero-following",
+      "group": "Screen open",
+      "label": "ERO: Home › Following (all)",
+      "first": {
+        "perceived": 146,
+        "true": 146,
+        "calls": 4,
+        "callMs": 16,
+        "frames": 1,
+        "maxStall": 47,
+        "methods": [
+          "media.home",
+          "media.followNew",
+          "media.followNew",
+          "media.followNew"
+        ]
+      },
+      "warm": {
+        "perceived": 134,
+        "true": 134,
+        "calls": 4,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "settings-novels",
+      "group": "Settings page",
+      "label": "Settings › settings-novels",
+      "first": {
+        "perceived": 13,
+        "true": 13,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 48,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 13,
+        "true": 13,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "settings-manhwa",
+      "group": "Settings page",
+      "label": "Settings › settings-manhwa",
+      "first": {
+        "perceived": 23,
+        "true": 30,
+        "calls": 1,
+        "callMs": 3,
+        "frames": 0,
+        "maxStall": 48,
+        "methods": [
+          "updates.sections.get"
+        ]
+      },
+      "warm": {
+        "perceived": 17,
+        "true": 29,
+        "calls": 1,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "settings-anime",
+      "group": "Settings page",
+      "label": "Settings › settings-anime",
+      "first": {
+        "perceived": 58,
+        "true": 76,
+        "calls": 1,
+        "callMs": 2,
+        "frames": 1,
+        "maxStall": 47,
+        "methods": [
+          "updates.sections.get"
+        ]
+      },
+      "warm": {
+        "perceived": 57,
+        "true": 76,
+        "calls": 1,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "settings-ero",
+      "group": "Settings page",
+      "label": "Settings › settings-ero",
+      "first": {
+        "perceived": 12,
+        "true": 30,
+        "calls": 1,
+        "callMs": 3,
+        "frames": 0,
+        "maxStall": 47,
+        "methods": [
+          "media.prefs"
+        ]
+      },
+      "warm": {
+        "perceived": 11,
+        "true": 28,
+        "calls": 1,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "settings-general",
+      "group": "Settings page",
+      "label": "Settings › more-general",
+      "first": {
+        "perceived": 13,
+        "true": 13,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 47,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 12,
+        "true": 12,
+        "calls": 0,
+        "maxStall": 48
+      }
+    },
+    {
+      "id": "settings-appearance",
+      "group": "Settings page",
+      "label": "Settings › more-appearance",
+      "first": {
+        "perceived": 13,
+        "true": 13,
+        "calls": 0,
+        "callMs": 0,
+        "frames": 0,
+        "maxStall": 47,
+        "methods": []
+      },
+      "warm": {
+        "perceived": 12,
+        "true": 12,
+        "calls": 0,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "settings-storage",
+      "group": "Settings page",
+      "label": "Settings › more-storage",
+      "first": {
+        "perceived": 57,
+        "true": 75,
+        "calls": 1,
+        "callMs": 12,
+        "frames": 1,
+        "maxStall": 48,
+        "methods": [
+          "storage.usage"
+        ]
+      },
+      "warm": {
+        "perceived": 57,
+        "true": 74,
+        "calls": 1,
+        "maxStall": 47
+      }
+    },
+    {
+      "id": "settings-backup",
+      "group": "Settings page",
+      "label": "Settings › more-backup",
+      "first": {
+        "perceived": 13,
+        "true": 16,
+        "calls": 1,
+        "callMs": 7,
+        "frames": 0,
+        "maxStall": 47,
+        "methods": [
+          "backup.list"
+        ]
+      },
+      "warm": {
+        "perceived": 15,
+        "true": 15,
+        "calls": 1,
+        "maxStall": 47
+      }
+    }
+  ],
+  "press": [
+    {
+      "label": "Library tile",
+      "median": 1,
+      "runs": [
+        14,
+        1,
+        1
+      ]
+    },
+    {
+      "label": "Manhwa library tile",
+      "median": 2,
+      "runs": [
+        2,
+        13,
+        2
+      ]
+    },
+    {
+      "label": "ERO source card",
+      "median": null,
+      "runs": []
+    }
+  ],
+  "scroll": [
+    {
+      "label": "Web Novels series chapter list (1842 px)",
+      "frames": 7,
+      "p50": 233,
+      "p95": 277,
+      "max": 277,
+      "over16": 7,
+      "over8": 7
+    },
+    {
+      "label": "Web Novels reader (10449 px)",
+      "frames": 24,
+      "p50": 62,
+      "p95": 64,
+      "max": 78,
+      "over16": 24,
+      "over8": 24
+    },
+    {
+      "label": "ERO source grid (4538 px)",
+      "frames": 19,
+      "p50": 78,
+      "p95": 89,
+      "max": 89,
+      "over16": 19,
+      "over8": 19
+    },
+    {
+      "label": "ERO Home (1931 px)",
+      "frames": 14,
+      "p50": 108,
+      "p95": 124,
+      "max": 124,
+      "over16": 14,
+      "over8": 14
+    },
+    {
+      "label": "Manhwa Browse (3149 px)",
+      "frames": 29,
+      "p50": 46,
+      "p95": 76,
+      "max": 92,
+      "over16": 29,
+      "over8": 29
+    }
+  ],
+  "scripts": [
+    {
+      "file": "index.html (inline script)",
+      "kb": 978.7,
+      "compileMs": 16
+    },
+    {
+      "file": "ui-anime-demo.js",
+      "kb": 64.3,
+      "compileMs": 1
+    },
+    {
+      "file": "ui-anime-migrate.js",
+      "kb": 19.8,
+      "compileMs": 1
+    },
+    {
+      "file": "ui-anime-more.js",
+      "kb": 30.8,
+      "compileMs": 1
+    },
+    {
+      "file": "ui-anime.js",
+      "kb": 179.9,
+      "compileMs": 3
+    },
+    {
+      "file": "ui-ero-home.js",
+      "kb": 43.3,
+      "compileMs": 1
+    },
+    {
+      "file": "ui-manga-browse.js",
+      "kb": 62,
+      "compileMs": 1
+    },
+    {
+      "file": "ui-manga-demo.js",
+      "kb": 37.6,
+      "compileMs": 1
+    },
+    {
+      "file": "ui-manga-migrate.js",
+      "kb": 20.3,
+      "compileMs": 1
+    },
+    {
+      "file": "ui-manga-more.js",
+      "kb": 39,
+      "compileMs": 1
+    },
+    {
+      "file": "ui-manga.js",
+      "kb": 155.2,
+      "compileMs": 3
+    }
+  ],
+  "coreBoot": {
+    "jitless": {
+      "jitless": true,
+      "coreJsKB": 648.2,
+      "evaluateMs": 20,
+      "appBootFirstMs": 6.4,
+      "appBootWarmMs": 0.5,
+      "appBootBytes": 13081,
+      "bootCallsMs": 23.8,
+      "calls": [
+        {
+          "method": "v2.storage",
+          "ms": 9.6,
+          "bytes": 58
+        },
+        {
+          "method": "media.prefs",
+          "ms": 0.3,
+          "bytes": 134
+        },
+        {
+          "method": "app.boot",
+          "ms": 6.4,
+          "bytes": 6080
+        },
+        {
+          "method": "ota.status",
+          "ms": 0.1,
+          "bytes": 213
+        },
+        {
+          "method": "backup.v2Prefs",
+          "ms": 0.2,
+          "bytes": 53
+        },
+        {
+          "method": "backup.v2Prefs",
+          "ms": 1.4,
+          "bytes": 53
+        },
+        {
+          "method": "media.sources",
+          "ms": 1.3,
+          "bytes": 883
+        },
+        {
+          "method": "updates.list",
+          "ms": 2.1,
+          "bytes": 2127
+        },
+        {
+          "method": "native.symbols",
+          "ms": 0.6,
+          "bytes": 5540
+        },
+        {
+          "method": "updates.list",
+          "ms": 0.4,
+          "bytes": 2128
+        },
+        {
+          "method": "media.syncAccountSaves",
+          "ms": 0.7,
+          "bytes": 53
+        },
+        {
+          "method": "updates.list",
+          "ms": 0.3,
+          "bytes": 2128
+        },
+        {
+          "method": "native.symbols",
+          "ms": 0.1,
+          "bytes": 2466
+        },
+        {
+          "method": "app.log",
+          "ms": 0.3,
+          "bytes": 46
+        }
+      ]
+    },
+    "jit": {
+      "jitless": false,
+      "coreJsKB": 648.2,
+      "evaluateMs": 19.1,
+      "appBootFirstMs": 6.6,
+      "appBootWarmMs": 0.4,
+      "appBootBytes": 13081,
+      "bootCallsMs": 23.1,
+      "calls": [
+        {
+          "method": "v2.storage",
+          "ms": 9.3,
+          "bytes": 58
+        },
+        {
+          "method": "media.prefs",
+          "ms": 0.2,
+          "bytes": 134
+        },
+        {
+          "method": "app.boot",
+          "ms": 6.6,
+          "bytes": 6080
+        },
+        {
+          "method": "ota.status",
+          "ms": 0.1,
+          "bytes": 213
+        },
+        {
+          "method": "backup.v2Prefs",
+          "ms": 0.2,
+          "bytes": 53
+        },
+        {
+          "method": "backup.v2Prefs",
+          "ms": 1.1,
+          "bytes": 53
+        },
+        {
+          "method": "media.sources",
+          "ms": 1.2,
+          "bytes": 883
+        },
+        {
+          "method": "updates.list",
+          "ms": 2.1,
+          "bytes": 2127
+        },
+        {
+          "method": "native.symbols",
+          "ms": 0.6,
+          "bytes": 5540
+        },
+        {
+          "method": "updates.list",
+          "ms": 0.3,
+          "bytes": 2128
+        },
+        {
+          "method": "media.syncAccountSaves",
+          "ms": 0.7,
+          "bytes": 53
+        },
+        {
+          "method": "updates.list",
+          "ms": 0.3,
+          "bytes": 2128
+        },
+        {
+          "method": "native.symbols",
+          "ms": 0.1,
+          "bytes": 2466
+        },
+        {
+          "method": "app.log",
+          "ms": 0.3,
+          "bytes": 46
+        }
+      ]
+    }
+  }
+}

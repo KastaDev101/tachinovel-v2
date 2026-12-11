@@ -4,7 +4,7 @@
  * changed while they were hidden, Downloads every time it comes back (its list moves on its own).
  */
 import type { VNode } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { pushV2 } from '../shell/routes.tsx';
 import type { BarTab } from '../shell/section-bar.tsx';
 import { eroReselect, eroTab, selectEroTab, swipePeek, type EroTab } from '../shell/sections.ts';
@@ -63,12 +63,17 @@ export function EroSection({ active }: { active: boolean }): VNode {
   useEffect(() => setEroPrivacy(active), [active]);
   useEffect(() => () => setEroPrivacy(false), []);
 
-  // Build (or rebuild) the pane of the tab that shows.
-  useEffect(() => {
+  // Build (or rebuild) the pane of the tab that shows. Saved, Downloads and Recent (a few DOM nodes and skeletons) are
+  // built in a layout effect: in the same frame as the tap, their core calls out at once instead of after the next
+  // paint (docs/perf/2026-12-11/LEDGER.md). Home and Watch are heavier: built after the paint, so the tab switch itself
+  // shows first.
+  const show = (light: boolean): void => {
     if (!active) {
       lastShown.current = null;
       return;
     }
+    const embedded = tab === 'saved' || tab === 'downloads' || tab === 'recent';
+    if (embedded !== light) return;
     const host = panes.current.get(tab);
     if (!host) return;
     const cameBack = lastShown.current !== tab;
@@ -78,12 +83,13 @@ export function EroSection({ active }: { active: boolean }): VNode {
       return;
     }
     if (tab === 'home' && cameBack) eroHomeShown(host.querySelector<HTMLElement>('[data-testid="screen-ero"]'));
-    const embedded = tab === 'saved' || tab === 'downloads' || tab === 'recent';
     if (embedded && cameBack && (tab === 'downloads' || dirty.current.has(tab))) {
       dirty.current.delete(tab);
       buildEmbedded(tab, host);
     }
-  }, [tab, active]);
+  };
+  useLayoutEffect(() => show(true), [tab, active]);
+  useEffect(() => show(false), [tab, active]);
 
   // A tab swipe's neighbour (shell/tab-swipe.ts) is built when the swipe starts, so it slides in with its content.
   const peek = swipePeek.value;

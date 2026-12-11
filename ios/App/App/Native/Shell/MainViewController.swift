@@ -24,6 +24,9 @@ class MainViewController: CAPBridgeViewController {
             guard homeIndicatorHidden != oldValue else { return }
             homeIndicatorProxy.hidden = homeIndicatorHidden
             setNeedsUpdateOfHomeIndicatorAutoHidden()
+            // Live Reload's LIVE badge sits in the home-indicator strip: hidden with it, back with the bars.
+            LiveReloadOverlay.immersive = homeIndicatorHidden
+            if isViewLoaded { LiveReloadOverlay.update(in: view) }
         }
     }
 

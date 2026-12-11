@@ -63,6 +63,21 @@ export function timeLeft(position: number | undefined, duration: number | undefi
   return left < 60 ? `${Math.max(1, Math.round(left))} s left` : `${Math.round(left / 60)} min left`;
 }
 
+/** A source is out of ERO › Home's merged grid entirely (Settings › ERO › Home Feed: Videos and Photos both off). */
+export function homeFeedOff(s: Pick<MediaSourceInfo, 'homeFeed'>): boolean {
+  return !!s.homeFeed && !s.homeFeed.videos && !s.homeFeed.photos;
+}
+
+/**
+ * The sources ERO › Home's merged grid asks behind a pill (its Watch card art and "N new" come from it): not those
+ * switched out, and under Photos not those whose photo sets are switched out (under Videos a source with only Photos
+ * on still adds its posts that have photos too). Which of their posts show is the core's (media.homeFeed grid:
+ * home.ts homeKindShown).
+ */
+export function homeGridSources(list: readonly MediaSourceInfo[], type: HomeType = 'all'): MediaSourceInfo[] {
+  return list.filter((s) => !homeFeedOff(s) && !(type === 'photo' && s.homeFeed && !s.homeFeed.photos));
+}
+
 /** "32 new" / "36+ new" / "Up to date"; null when the source dates nothing. */
 export function newLabel(fresh: { count: number; more: boolean } | undefined | null): string | null {
   if (!fresh) return null;

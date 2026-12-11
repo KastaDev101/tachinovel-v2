@@ -5,7 +5,7 @@
  */
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, inChunk, MANGA_BROWSE_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK } from '../tools/ui-chunk.ts';
+import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_DEMO_ENGINE_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_PLAYER_CHUNK, inChunk, MANGA_BROWSE_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_READER_CHUNK, SUB_CHUNKS, UI_CHUNKS } from '../tools/ui-chunk.ts';
 import type { MangaFilter as CoreFilter } from '../src/core/manga/contract.ts';
 import { chapterTitle, coreAnswer, filters, filterValues, viewerOf } from '../src/ui/manga/core-adapter.ts';
 import { cycleTri, EXCLUDED, triState, withPick } from '../src/ui/manga/filter-values.ts';
@@ -287,7 +287,7 @@ describe('demo provider', () => {
 describe('lazy Manhwa script split', () => {
   it('compiles the screens into the script and keeps the loader, shared signals and types in the main bundle', () => {
     const m = (f: string): string => path.join(root, 'src', 'ui', 'manga', f);
-    expect(inChunk(m('reader.tsx'))).toBe(true);
+    expect(inChunk(m('series.tsx'))).toBe(true);
     expect(inChunk(m('manga.css'))).toBe(true);
     expect(inChunk(m('lazy.tsx'))).toBe(false);
     expect(inChunk(m('state.ts'))).toBe(false);
@@ -318,11 +318,34 @@ describe('lazy Manhwa script split', () => {
       expect(inChunk(f, ANIME_MORE_CHUNK)).toBe(true);
       expect(inChunk(f, ANIME_CHUNK)).toBe(false);
     }
-    for (const f of [a('demo.ts'), core('anime', 'service.ts'), core('anime', 'downloads.ts'), core('media', 'rate.ts')]) {
-      expect(inChunk(f, ANIME_DEMO_CHUNK)).toBe(true);
+    expect(inChunk(a('demo.ts'), ANIME_DEMO_CHUNK)).toBe(true);
+    expect(inChunk(a('demo.ts'), ANIME_CHUNK)).toBe(false);
+    // ui-anime-demo-engine.js (2026-12-11): the engine the demo runs, registered for ui-anime-demo.js (`uses`).
+    for (const f of [core('anime', 'service.ts'), core('anime', 'downloads.ts'), core('media', 'rate.ts'), core('updates', 'round-robin.ts')]) {
+      expect(inChunk(f, ANIME_DEMO_ENGINE_CHUNK)).toBe(true);
+      expect(inChunk(f, ANIME_DEMO_CHUNK)).toBe(false);
       expect(inChunk(f, ANIME_CHUNK)).toBe(false);
     }
-    for (const f of [a('more.tsx'), a('web-player.tsx'), a('demo-store.ts'), core('anime', 'playback.ts'), core('anime', 'subtitles.ts')]) expect(inChunk(f, ANIME_CHUNK)).toBe(true);
+    expect(ANIME_DEMO_CHUNK.uses).toBe(ANIME_DEMO_ENGINE_CHUNK);
+    expect(ANIME_DEMO_ENGINE_CHUNK.provides && inChunk(ANIME_DEMO_ENGINE_CHUNK.provides, ANIME_DEMO_ENGINE_CHUNK)).toBe(true);
+    // ui-anime-player.js (2026-12-11): the page's own player (older app, PC test shell, demo).
+    expect(inChunk(a('web-player.tsx'), ANIME_PLAYER_CHUNK)).toBe(true);
+    expect(inChunk(a('web-player.tsx'), ANIME_CHUNK)).toBe(false);
+    for (const f of [a('more.tsx'), a('player.ts'), a('player-lazy.tsx'), a('demo-store.ts'), core('anime', 'playback.ts'), core('anime', 'subtitles.ts')]) expect(inChunk(f, ANIME_CHUNK)).toBe(true);
+    // ui-manga-reader.js (2026-12-11): the reader and its page images; its loader and the logic the series page and
+    // settings share stay in ui-manga.js.
+    for (const f of [m('reader.tsx'), m('page-img.tsx'), m('crop.ts'), m('auto-scroll.ts'), m('page-src.ts')]) {
+      expect(inChunk(f, MANGA_READER_CHUNK)).toBe(true);
+      expect(inChunk(f)).toBe(false);
+    }
+    for (const f of [m('reader-lazy.tsx'), m('reader-logic.ts'), m('reader-prefs.ts')]) {
+      expect(inChunk(f)).toBe(true);
+      expect(inChunk(f, MANGA_READER_CHUNK)).toBe(false);
+    }
+    // No file is compiled into two sub-chunks of one section (Manhwa and Anime each have their own Migrate copy), and
+    // every script name is unique.
+    for (const s of SUB_CHUNKS) for (const f of s.files ?? []) expect(SUB_CHUNKS.filter((o) => o.parent === s.parent && inChunk(f, o)).map((o) => o.name)).toEqual([s.name]);
+    expect(new Set(UI_CHUNKS.map((c) => c.script)).size).toBe(UI_CHUNKS.length);
     // ui-manga-migrate.js / ui-anime-migrate.js: each section's Migrate screens with their own copy of the shared screen.
     const mig = (f: string): string => path.join(root, 'src', 'ui', 'migrate', f);
     for (const f of [m('migrate.tsx'), mig('migrate-screen.tsx'), mig('lines.ts')]) {

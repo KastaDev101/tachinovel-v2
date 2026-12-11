@@ -172,7 +172,12 @@ enum GalleryVideo {
         // network allows (0 / .zero = no limit; the default, set here so nothing else can lower it).
         item.preferredPeakBitRate = 0
         item.preferredMaximumResolution = .zero
+        // Slow network: never play on a starving buffer (that drops frames: the "slow motion" look). The player waits
+        // with its spinner until it can keep up; a single-file MP4 also keeps 30 s buffered ahead so a dip in speed
+        // is ridden out. HLS keeps the system's own buffer target, so its quality steps down instead of starving.
+        if !url.isFileURL, url.pathExtension.lowercased() != "m3u8" { item.preferredForwardBufferDuration = 30 }
         let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = true
         if startAt > 0 {
             player.seek(to: CMTime(seconds: startAt, preferredTimescale: 600))
         }

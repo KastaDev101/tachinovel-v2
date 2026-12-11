@@ -21,7 +21,7 @@ import { countNew as countNewSince } from './updates-badge.ts';
 import { freshKeys } from '../shell/new-chapters.ts';
 import { activeSection, mangaTab } from '../shell/sections.ts';
 import { demoChosen, DEMO_KEY, mangaDemo, mangaLibrary, mangaSources, mangaUnreadUpdates, mangaVersion } from './state.ts';
-import type { MangaLibrary, MangaSource, MangaUpdate } from './types.ts';
+import type { MangaLibrary, MangaPageImage, MangaSource, MangaUpdate } from './types.ts';
 
 export { demoChosen, mangaDemo, mangaLibrary, mangaLibraryKeys, mangaSources, mangaUnreadUpdates, mangaVersion } from './state.ts';
 
@@ -182,6 +182,14 @@ export async function refreshMangaBadge(): Promise<void> {
 effect(() => {
   if (activeSection.value === 'manhwa' && mangaTab.value === 'library' && stack.value.length <= 1 && mangaUnreadUpdates.value > 0) markUpdatesSeen();
 });
+
+/**
+ * A chapter's page list read ahead at the lowest priority (core net/prefetch.ts; the series screen's Resume chapter,
+ * the reader's next one). One scope per series, so moving between its series screen and reader keeps the job.
+ */
+export function prefetchChapter(sourceId: string, key: string, chapterKey: string): Promise<{ pages?: MangaPageImage[] | null }> {
+  return mangaCall<{ pages?: MangaPageImage[] | null }>('manga.prefetch', { sourceId, key, kind: 'chapter', chapterKey, scope: `manga:read:${sourceId}:${key}` }).catch(() => ({}));
+}
 
 /** After a change that the library, Updates and History show. */
 export function mangaChanged(): void {

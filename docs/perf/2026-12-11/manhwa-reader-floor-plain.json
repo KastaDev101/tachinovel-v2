@@ -1,0 +1,53 @@
+{
+  "name": "plain-before",
+  "speed": 2500,
+  "seconds": 10,
+  "heights": [
+    20000,
+    12000,
+    16000,
+    8000,
+    20000,
+    6000
+  ],
+  "runs": [
+    {
+      "frames": 304,
+      "refreshHz": 32.26,
+      "droppedFrames": 6,
+      "droppedPct": 1.94,
+      "costP50": 30,
+      "costP95": 32,
+      "costP99": 32,
+      "costMax": 33,
+      "over8ms": 305,
+      "over16ms": 305,
+      "over50ms": 0,
+      "imgsMountedMax": 28,
+      "decodedMBMax": 119.63,
+      "scrolledPt": 12261,
+      "chaptersSeen": [
+        "c7",
+        "c8",
+        "c9",
+        "c10"
+      ]
+    }
+  ],
+  "mean": {
+    "frames": 304,
+    "refreshHz": 32.26,
+    "droppedFrames": 6,
+    "droppedPct": 1.94,
+    "costP50": 30,
+    "costP95": 32,
+    "costP99": 32,
+    "costMax": 33,
+    "over8ms": 305,
+    "over16ms": 305,
+    "over50ms": 0,
+    "imgsMountedMax": 28,
+    "decodedMBMax": 119.63,
+    "scrolledPt": 12261
+  }
+}

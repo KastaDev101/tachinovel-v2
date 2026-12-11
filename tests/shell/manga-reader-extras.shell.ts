@@ -2,7 +2,8 @@
  * Manhwa reader extras in the built UI (PC shell, iPhone touch emulation, Demo Sources: generated pages, no site is
  * contacted): webtoon auto-scroll (start, a real touchscreen tap pauses and it STAYS paused, a tap resumes, a held
  * finger holds it, scrolling yourself stops it, Stop), full screen (status bar hidden only while the bars are, back on
- * close), the paged Scale modes, background and the page number.
+ * close), "just the story" with the bars hidden (nothing but the pages: no page number, blank chapter rows, no toasts,
+ * no scroll indicator), the paged Scale modes, background and the opt-in page number.
  * Screenshots: .cache/shell-shots/sections/manga-extras-<name>.png
  */
 import { mkdirSync } from 'node:fs';
@@ -164,16 +165,67 @@ describe('Manhwa reader extras (PC shell, demo sources)', () => {
     await expect.poll(autoMode, { timeout: 3000 }).toBe('off');
   });
 
-  it('page number shows while the bars are hidden; white background', async () => {
+  it('bars hidden = nothing but the pages: no page number, blank chapter rows, no toasts, no scroll indicator', async () => {
+    const c = center();
+    // Scrolled to a chapter row (the next chapter joins below it), with an app toast up.
+    const strip = reader().getByTestId('manga-webtoon');
+    await strip.evaluate((e) => {
+      const end = e.querySelector<HTMLElement>('[data-testid="manga-chapter-end"]');
+      if (end) e.scrollTop = Math.max(0, end.offsetTop - e.clientHeight / 2);
+    });
+    if (!(await bars())) await shell.page.touchscreen.tap(c.x, c.y);
+    await expect.poll(bars, { timeout: 3000 }).toBe(true);
+    await shell.page.touchscreen.tap(c.x, c.y);
+    await expect.poll(bars, { timeout: 3000 }).toBe(false);
+    await shell.page.waitForTimeout(450);
+    const shown = await shell.page.evaluate(() => {
+      const vis = (el: Element): boolean => {
+        const r = el.getBoundingClientRect();
+        const cs = getComputedStyle(el);
+        return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && cs.visibility !== 'hidden' && Number(cs.opacity) > 0.01;
+      };
+      const rd = [...document.querySelectorAll('[data-testid="screen-manga-reader"]')].at(-1) as HTMLElement;
+      // Every element with its own text or a control, on screen inside the reader or the app's toast area.
+      const texty = [...rd.querySelectorAll('*'), ...document.querySelectorAll('.toast-host *')].filter((el) => vis(el) && ([...el.childNodes].some((n) => n.nodeType === 3 && (n.textContent ?? '').trim()) || el.matches('button, input, [role="status"]')));
+      return { texty: texty.map((el) => `${el.tagName}.${el.className}`), scrollbar: getComputedStyle(rd.querySelector('.mg-scroll') as Element).scrollbarWidth, clean: document.documentElement.classList.contains('mg-clean') };
+    });
+    expect(shown.texty).toEqual([]);
+    expect(shown.scrollbar).toBe('none');
+    expect(shown.clean).toBe(true);
+    expect(await reader().getByTestId('manga-page-number').count()).toBe(0);
+    // An app toast raised now stays off the pages (it shows once the bars are back).
+    await shell.page.evaluate(() => {
+      const host = document.querySelector('.toast-host');
+      return host ? getComputedStyle(host).visibility : 'none';
+    }).then((v) => expect(['hidden', 'none']).toContain(v));
+    await shell.page.screenshot({ path: path.join(shots, 'manga-extras-just-the-story-393x852.png') });
+    await showBars();
+    await expect.poll(() => shell.page.evaluate(() => document.documentElement.classList.contains('mg-clean')), { timeout: 3000 }).toBe(false);
+    await expect.poll(() => reader().getByTestId('manga-chapter-end').first().evaluate((e) => getComputedStyle(e).visibility), { timeout: 3000 }).toBe('visible');
+  });
+
+  it('Show Page Number (opt-in) puts it over the pages with the bars hidden; white background', async () => {
     await pick('manga-bg', 'white');
     await expect.poll(() => reader().getAttribute('data-bg'), { timeout: 3000 }).toBe('white');
     expect(await reader().evaluate((e) => getComputedStyle(e).backgroundColor)).toMatch(/255, 255, 255/);
+    await reader().getByTestId('manga-reader-settings').click();
+    const sheet = shell.page.getByTestId('manga-reader-sheet');
+    await sheet.waitFor({ timeout: 5000 });
+    await sheet.getByTestId('manga-pagenumber').locator('input').click();
+    await shell.page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'hidden', timeout: 5000 });
     const c = center();
     await shell.page.touchscreen.tap(c.x, c.y);
     await expect.poll(bars, { timeout: 3000 }).toBe(false);
     await expect.poll(() => reader().getByTestId('manga-page-number').textContent(), { timeout: 3000 }).toMatch(/^\d+ \/ \d+$/);
     // Really on screen (it once kept v1's hidden pill style).
     await expect.poll(() => reader().getByTestId('manga-page-number').evaluate((e) => Number(getComputedStyle(e).opacity)), { timeout: 3000 }).toBeGreaterThan(0.5);
+    await showBars();
+    await reader().getByTestId('manga-reader-settings').click();
+    await sheet.waitFor({ timeout: 5000 });
+    await sheet.getByTestId('manga-pagenumber').locator('input').click();
+    await shell.page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'hidden', timeout: 5000 });
     await pick('manga-bg', 'black');
   });
 

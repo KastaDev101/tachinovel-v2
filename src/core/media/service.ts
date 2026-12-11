@@ -19,15 +19,17 @@
  */
 import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
 import type { GroupKind, MediaAdapter, MediaFilterSupport, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaSort, MediaStream, MediaWithin, PostFilter } from './contract.ts';
-import { probeLength } from './probe.ts';
+import { probeFacts, probeLength } from './probe.ts';
 import { mediaUrl } from './blocklist.ts';
-import { RateGroup } from './rate.ts';
+import { type ChallengeGate, RateGroup, type RateMemory } from './rate.ts';
+import type { HttpCache } from '../net/http-cache.ts';
 import { bundledIdMatches, installBundled, readRetired } from '../bundled-install.ts';
 import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } from '../bundled-icons.ts';
 import { APP_SORTS, DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN, type MediaSortEntry } from './contract.ts';
 import type { MediaHttpResponse } from './contract.ts';
 import { isAiMade, isAiTag } from './ai-filter.ts';
-import { countNew, type HomeType, homeTypeMatch, homeTypeOf, seenGroupKey, seenSourceKey } from './home.ts';
+import { EXCLUDE_RULES_VERSION, excludeRules, hasExcludedGenre, isExcludedGenre } from './genre-exclude.ts';
+import { countNew, HOME_ALL, homeChoices, type HomeKinds, homeKindShown, homeKindsOf, type HomeType, homeTypeMatch, homeTypeOf, seenGroupKey, seenSourceKey } from './home.ts';
 
 export interface MediaSourceInfo {
   id: string;
@@ -55,6 +57,11 @@ export interface MediaSourceInfo {
   accountSave?: boolean;
   /** Live: the sign-in cookie is present (sources() only). */
   signedIn?: boolean;
+  /**
+   * The kinds of its posts in ERO › Home's merged grid when not every post (sources() only: the user's choice, else
+   * the adapter's default). Absent = videos and photos.
+   */
+  homeFeed?: HomeKinds;
   addedAt: number;
 }
 
@@ -142,6 +149,13 @@ const GENRE_ALIASES = 'media/genre-aliases.json';
 const BUNDLED = 'media/bundled.json';
 /** Video lengths learned from post pages (sources whose lists don't show them), for the length filter. */
 const DURATIONS = 'media/durations.json';
+/** Video resolutions (shorter side) learned from post pages or read from the video, for the tile badge. */
+const HEIGHTS = 'media/heights2.json';
+/**
+ * The first cut (12-11) kept some adapters' raw heights (a vertical 1080x1920 clip as 1920, labels above what plays):
+ * dropped once, with the saved posts' copies; they fill in again as tiles come on screen.
+ */
+const OLD_HEIGHTS = 'media/heights.json';
 /** Photo counts of video posts, read from their post pages (decides Videos vs Both). */
 const PHOTO_COUNTS = 'media/photo-counts.json';
 /** Gallery settings (media/prefs.json). */
@@ -158,6 +172,13 @@ export interface MediaPrefs {
   searchOrder: 'popular' | 'match';
   /** People/series I never want to see (by source + id) and genres (by name, every source). */
   hidden: HiddenEntry[];
+  /**
+   * Settings › ERO › Home Feed, by source id: which kinds of its posts go into ERO › Home's merged grid (New Today /
+   * Earlier, its Watch card art and "N new"). A source without an entry follows its adapter (every post unless it
+   * declares homeFeed). Kept by id, so an update or a reinstall keeps it; a source left out stays everywhere else.
+   * The first format (homeOff / homeOn id lists, 2026-12-11) reads as both off / both on.
+   */
+  home: Record<string, HomeKinds>;
 }
 
 /** What clearEnhanceState found and cleared (the offline Enhance feature was removed, owner decision 2026-12-10). */
@@ -243,6 +264,8 @@ const MAX_IMAGE_BASE64 = 20_000_000;
 
 interface IndexEntry extends MediaSourceInfo {
   file: string;
+  /** The adapter's homeFeed when not every post (homeFeed: false = out of ERO › Home's grid until the user turns it on). */
+  homeFeedDefault?: HomeKinds;
 }
 
 export interface FollowEntry {
@@ -347,6 +370,8 @@ export interface MediaHostLib {
 }
 
 export interface MediaServiceDeps {
+  /** The shared response cache and the per-host learned pacing (net/): every adapter GET goes through them. */
+  net?: { cache?: HttpCache; memory?: RateMemory; gate?: ChallengeGate };
   local: FileStore;
   synced: FileStore;
   loadLib(): Promise<MediaHostLib>;
@@ -602,6 +627,7 @@ export function cleanPost(p: unknown): MediaPost | null {
   const o = p as Partial<MediaPost> | null;
   if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !o.id) return null;
   const cover = safeUrl(o.cover);
+  const height = shortSide(o.width, o.height);
   return {
     id: o.id,
     title: typeof o.title === 'string' ? o.title.slice(0, 300) : '',
@@ -611,12 +637,23 @@ export function cleanPost(p: unknown): MediaPost | null {
     ...(typeof o.photoCount === 'number' && o.photoCount >= 0 ? { photoCount: Math.floor(o.photoCount) } : {}),
     // 0 s is a site's "unknown", not a length: left out so the length lookups fill it in.
     ...(num(o.durationSec, 1, 100_000) !== undefined ? { durationSec: Math.round(num(o.durationSec, 1, 100_000) ?? 0) } : {}),
-    ...(num(o.height, 100, 10_000) !== undefined ? { height: Math.round(num(o.height, 100, 10_000) ?? 0) } : {}),
+    ...(height !== undefined ? { height } : {}),
     ...(num(o.views, 0, 1e13) !== undefined ? { views: Math.round(num(o.views, 0, 1e13) ?? 0) } : {}),
     ...(num(o.rating, 0, 100) !== undefined ? { rating: Math.round(num(o.rating, 0, 100) ?? 0) } : {}),
     groups: Array.isArray(o.groups) ? o.groups.flatMap((g) => cleanGroup(g) ?? []) : [],
     ...(typeof o.accountSaved === 'boolean' ? { accountSaved: o.accountSaved } : {}),
   };
+}
+
+/**
+ * A post's resolution as its shorter side (MediaPost.height): min(width, height) when the adapter gave both, else its
+ * height. 100-10,000 px, rounded.
+ */
+export function shortSide(width: unknown, height: unknown): number | undefined {
+  const h = num(height, 100, 10_000);
+  if (h === undefined) return undefined;
+  const w = num(width, 16, 20_000);
+  return Math.round(w !== undefined ? Math.max(Math.min(w, h), 100) : h);
 }
 
 function num(v: unknown, min: number, max: number): number | undefined {
@@ -959,6 +996,9 @@ export class MediaService {
   private durationsDirty = false;
   private photoCounts: Map<string, number> | null = null;
   private photoCountsDirty = false;
+  private heightsMap: Map<string, number> | null = null;
+  private heightsDirty = false;
+  private noHeights = new Map<string, number>();
   private state: MediaState | null = null;
   private covers: Record<string, string> | null = null;
   private genreCache: Record<string, { at: number; version: string; items: { group: MediaGroupRef; count?: number }[] }> | null = null;
@@ -990,7 +1030,7 @@ export class MediaService {
   }
 
   private build(lib: MediaHostLib, code: string, label: string): MediaAdapter {
-    const rate = new RateGroup(() => this.d.now(), this.d.timer);
+    const rate = new RateGroup(() => this.d.now(), this.d.timer, this.d.net);
     const a = this.guard(this.create(lib, code, label, rate));
     rate.setHint((a as { rate?: unknown }).rate);
     this.rates.set(a, rate);
@@ -1045,7 +1085,7 @@ export class MediaService {
     return lib.createMediaAdapter(
       code,
       {
-        get: (u, h, b) => (rate ? rate.fetch(u, () => this.d.get(u, h, b)) : this.d.get(u, h, b)),
+        get: (u, h, b) => (rate ? rate.fetch(u, (x) => this.d.get(u, x ? { ...h, ...x } : h, b), { headers: h, ...(b !== undefined ? { body: b } : {}) }) : this.d.get(u, h, b)),
         // The pacing above decides how many run at once (up to 8); the host's own cap stays out of its way.
         maxConcurrent: 16,
         log: (l, m) => this.d.log(l, m),
@@ -1212,12 +1252,17 @@ export class MediaService {
   async sources(): Promise<MediaSourceInfo[]> {
     await this.syncBundled();
     const icons = this.packedIcons();
-    return (await this.index()).map(({ file: _file, ...info }) => ({
+    const { home } = await this.prefs();
+    return (await this.index()).map(({ file: _file, homeFeed: _home, homeFeedDefault, ...info }) => {
+      const k = home[info.id] ?? homeKindsOf(homeFeedDefault) ?? HOME_ALL;
+      return {
       ...markBundledIcon(info, icons),
       kinds: kindsOf(info.kinds),
       groupLabels: { ...info.groupLabels, genre: (info.groupLabels as Partial<Record<GroupKind, string>>).genre ?? 'Genres' },
       ...(info.signIn ? { signedIn: this.signedIn(info.signIn) } : {}),
-    }));
+      ...(k.videos && k.photos ? {} : { homeFeed: { videos: k.videos, photos: k.photos } }),
+      };
+    });
   }
 
   private packedIcons(): BundledIconMap {
@@ -1290,10 +1335,12 @@ export class MediaService {
       ...(typeof adapter.bookmark === 'function' ? { accountSave: true } : {}),
       addedAt: existing?.addedAt ?? this.d.now(),
     };
+    const declared = homeKindsOf(adapter.homeFeed);
+    const homeDefault = declared && !(declared.videos && declared.photos) ? { homeFeedDefault: declared } : {};
     const file = `media/sources/${adapter.id}.js`;
     this.d.local.mkdirp('media/sources');
     await this.d.local.writeText(file, code);
-    const next = [...list.filter((e) => e.id !== adapter.id), { ...info, file }];
+    const next = [...list.filter((e) => e.id !== adapter.id), { ...info, ...homeDefault, file }];
     await this.d.local.writeText(INDEX, JSON.stringify(next, null, 1));
     this.adapters.set(adapter.id, Promise.resolve(adapter));
     this.d.log('info', `Gallery source added: ${adapter.id} ${adapter.version}`);
@@ -1305,18 +1352,18 @@ export class MediaService {
    * once a day (all pages, up to GENRE_MAX_PAGES) and kept in local media/genres.json; a source that fails
    * keeps its last list, or is skipped (its id is in `failed`).
    */
-  private taxonomyCache: { cats: { name: string; description: string }[]; of: Map<string, number> } | null | undefined;
+  private taxonomyCache: { cats: { name: string; description: string }[]; of: Map<string, number>; exclude: string[][] } | null | undefined;
   /**
    * The bundled genre categories (media-sources/genre-map.json from the PC packer): ~30 umbrella tags over every
    * source's genres, keyed by genreKey. -1 = a tag the app never shows. null when the app file has none.
    */
-  private taxonomy(): { cats: { name: string; description: string }[]; of: Map<string, number> } | null {
+  private taxonomy(): { cats: { name: string; description: string }[]; of: Map<string, number>; exclude: string[][] } | null {
     if (this.taxonomyCache !== undefined) return this.taxonomyCache;
     this.taxonomyCache = null;
     const text = this.d.readBundled?.('genre-map.json') ?? null;
     if (!text) return null;
     try {
-      const j = JSON.parse(text) as { categories?: { name?: unknown; description?: unknown }[]; map?: Record<string, unknown> };
+      const j = JSON.parse(text) as { categories?: { name?: unknown; description?: unknown }[]; map?: Record<string, unknown>; exclude?: unknown };
       const cats = (Array.isArray(j.categories) ? j.categories : []).slice(0, 60).map((c) => ({ name: typeof c.name === 'string' ? c.name.slice(0, 40) : '?', description: typeof c.description === 'string' ? c.description.slice(0, 120) : '' }));
       const of = new Map<string, number>();
       for (const [tag, v] of Object.entries(j.map ?? {})) {
@@ -1326,16 +1373,24 @@ export class MediaService {
         // An excluded spelling wins over a categorised one with the same key.
         if (v === -1 || !of.has(k)) of.set(k, v);
       }
-      this.taxonomyCache = { cats, of };
+      // Words / phrases excluded in every spelling (genre-exclude.ts adds them to its built-in list).
+      const exclude = excludeRules(Array.isArray(j.exclude) ? j.exclude.slice(0, 500) : []);
+      this.taxonomyCache = { cats, of, exclude };
     } catch {
       this.d.log('warn', 'media: bundled genre map is not JSON');
     }
     return this.taxonomyCache;
   }
 
-  /** The category index of a genre name (-1 = never shown), or undefined. */
+  /** The bundled map's extra excluded words / phrases (genre-exclude.ts). */
+  private excludeExtra(): string[][] {
+    return this.taxonomy()?.exclude ?? [];
+  }
+
+  /** The category index of a genre name (-1 = never shown: genre-exclude.ts or the bundled map), or undefined. */
   private categoryOf(names: string[]): number | undefined {
     const t = this.taxonomy();
+    if (names.some((n) => isExcludedGenre(n, t?.exclude))) return -1;
     if (!t) return undefined;
     let found: number | undefined;
     for (const n of names) {
@@ -1392,7 +1447,11 @@ export class MediaService {
     const prefsNow = await this.prefs();
     const { hideAi } = prefsNow;
     const hiddenGenres = new Set(prefsNow.hidden.filter((h) => h.kind === 'genre').map((h) => hideKey(h.name)));
-    const sig = [JSON.stringify(aliases), hideAi ? 1 : 0, [...hiddenGenres].sort().join(''), list.map((s) => `${s.id}@${s.version}@${cache[s.id]?.at ?? 0}`).join(',')].join('');
+    // The genre map and the excluded tags are part of it: a new app file with a changed map is a new list for a UI
+    // that kept the old one (`since`).
+    const tax = this.taxonomy();
+    const taxSig = `${EXCLUDE_RULES_VERSION}:${tax ? `${tax.cats.length}/${tax.of.size}/${[...tax.of.values()].filter((v) => v === -1).length}/${tax.exclude.length}` : '-'}`;
+    const sig = [JSON.stringify(aliases), hideAi ? 1 : 0, [...hiddenGenres].sort().join(''), list.map((s) => `${s.id}@${s.version}@${cache[s.id]?.at ?? 0}`).join(','), taxSig].join('');
     if (this.genreIndex?.sig !== sig) this.genreIndex = { sig, version: shortHash(sig), ...this.mergeGenres(list, cache, aliases, hideAi, hiddenGenres) };
     const ix = this.genreIndex;
     const sources = list.map((s) => s.id);
@@ -1674,6 +1733,15 @@ export class MediaService {
         if (d !== undefined) x.durationSec = d;
       }
     }
+    const heights = await this.knownHeights();
+    for (const x of res.items) {
+      if (!x.hasVideo) continue;
+      if (x.height !== undefined) this.rememberHeight(sourceId, x.id, x.height);
+      else {
+        const h = heights.get(postKey(sourceId, x.id));
+        if (h !== undefined) x.height = h;
+      }
+    }
     const counts = await this.knownPhotoCounts();
     for (const x of res.items) {
       if (!x.hasVideo) continue;
@@ -1738,7 +1806,8 @@ export class MediaService {
     await this.scheduleBatch();
     const prefs = await this.prefs();
     const hid = prefs.hidden.length ? this.hiddenTest(prefs, sourceId) : null;
-    const shown = (x: MediaPost): boolean => !(prefs.hideAi && isAiMade(x)) && !(hid && (x.groups ?? []).some(hid));
+    const extra = this.excludeExtra();
+    const shown = (x: MediaPost): boolean => !hasExcludedGenre(x, extra) && !(prefs.hideAi && isAiMade(x)) && !(hid && (x.groups ?? []).some(hid));
     res = { ...res, items: res.items.filter(shown) };
     const out: MediaListPage = applyFilters(res, f, this.d.now());
     const kept = new Set(out.items);
@@ -1822,6 +1891,100 @@ export class MediaService {
     await Promise.all([worker(), worker(), worker()]);
     await this.scheduleBatch();
     return out;
+  }
+
+  /**
+   * Resolutions (shorter side) of videos a list showed none for (owner 2026-12-11: every video tile shows one): the
+   * remembered ones at once, the rest from their post pages, else read from the first video (probe.ts), at most
+   * LENGTHS_PER_CALL a call within the adapter's budget, 3 at a time. Remembered in media/heights.json and copied into
+   * the Saved entries of those posts (so Saved, its backup and its tiles keep it).
+   */
+  async heights(sourceId: string, ids: unknown): Promise<Record<string, number>> {
+    const list = (Array.isArray(ids) ? ids : []).filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length < 300).slice(0, LENGTHS_PER_CALL);
+    const known = await this.knownHeights();
+    await this.knownDurations();
+    const out: Record<string, number> = {};
+    const todo: string[] = [];
+    for (const id of list) {
+      const h = known.get(postKey(sourceId, id));
+      if (h !== undefined) out[id] = h;
+      else todo.push(id);
+    }
+    if (todo.length && (this.noHeights.get(sourceId) ?? 0) < 6) {
+      const a = await this.adapter(sourceId);
+      todo.splice(lookupBudgetOf(a, LENGTHS_PER_CALL));
+      let i = 0;
+      const worker = async (): Promise<void> => {
+        while (i < todo.length && (this.noHeights.get(sourceId) ?? 0) < 6) {
+          const id = todo[i++] as string;
+          try {
+            const d = await this.postOnce(sourceId, a, id);
+            if (d.durationSec !== undefined) this.rememberDuration(sourceId, id, d.durationSec);
+            let h = d.height;
+            const v = d.videos[0];
+            if (h === undefined && v) {
+              const facts = await probeFacts(cleanStream(await a.resolveVideo(v.ref)), { get: (u, hd) => this.d.get(u, hd), getBytes: (u, hd) => this.d.getBytes(u, hd) });
+              h = facts.height;
+              if (facts.durationSec !== undefined && d.durationSec === undefined) this.rememberDuration(sourceId, id, facts.durationSec);
+            }
+            if (h !== undefined) {
+              out[id] = h;
+              this.rememberHeight(sourceId, id, h);
+              this.noHeights.set(sourceId, 0);
+            } else this.noHeights.set(sourceId, (this.noHeights.get(sourceId) ?? 0) + 1);
+          } catch (err) {
+            this.d.log('warn', `media: resolution of a ${sourceId} post not found: ${String(err)}`);
+          }
+        }
+      };
+      await Promise.all([worker(), worker(), worker()]);
+    }
+    await this.keepHeightsInSaved(sourceId, out);
+    await this.scheduleBatch();
+    return out;
+  }
+
+  /** Saved entries of `sourceId` without a height get the ones just found. */
+  private async keepHeightsInSaved(sourceId: string, found: Record<string, number>): Promise<void> {
+    if (!Object.keys(found).length) return;
+    const s = await this.loadState();
+    let changed = false;
+    for (const x of s.saved ?? []) {
+      const h = x.sourceId === sourceId && x.post.height === undefined ? found[x.post.id] : undefined;
+      if (h === undefined) continue;
+      x.post.height = h;
+      changed = true;
+    }
+    if (changed) await this.saveState('saved');
+  }
+
+  private async knownHeights(): Promise<Map<string, number>> {
+    if (!this.heightsMap) {
+      this.heightsMap = factsFrom(await this.readJson<unknown>(this.d.local, HEIGHTS, {}));
+      if (this.d.local.exists(OLD_HEIGHTS)) {
+        this.d.local.remove(OLD_HEIGHTS);
+        const s = await this.loadState();
+        let changed = false;
+        for (const x of s.saved ?? [])
+          if (x.post.height !== undefined) {
+            delete x.post.height;
+            changed = true;
+          }
+        if (changed) await this.saveState('saved');
+      }
+    }
+    return this.heightsMap;
+  }
+
+  private rememberHeight(sourceId: string, postId: string, h: number): void {
+    const m = this.heightsMap;
+    if (!m || !Number.isFinite(h) || h <= 0) return;
+    const k = postKey(sourceId, postId);
+    if (m.get(k) === h) return;
+    m.delete(k);
+    m.set(k, Math.round(h));
+    while (m.size > MAX_DURATIONS) m.delete(m.keys().next().value as string);
+    this.heightsDirty = true;
   }
 
   /** One post's video length: the post page's, else read from its first video (probe.ts). */
@@ -1960,6 +2123,27 @@ export class MediaService {
     return p.hidden;
   }
 
+  /**
+   * Settings › ERO › Home Feed (media.setHomeFeed): which kinds of a source's posts go into ERO › Home's merged grid.
+   * `videos` / `photos` left out keep their current value (`on` sets both: the first call format). Stored by id in
+   * prefs, so it holds through an update or a reinstall and over the adapter's default; the source stays in Search All,
+   * Following, Continue Watching, Saved and the feeds.
+   */
+  async setHomeFeed(sourceId: string, args: { videos?: unknown; photos?: unknown; on?: unknown }): Promise<{ sourceId: string; homeFeed: HomeKinds }> {
+    const entry = sourceId ? (await this.index()).find((e) => e.id === sourceId) : undefined;
+    if (!entry) throw invalid('No such gallery source');
+    const p = { ...(await this.prefs()) };
+    const cur = p.home[sourceId] ?? homeKindsOf(entry.homeFeedDefault) ?? HOME_ALL;
+    const both = typeof args.on === 'boolean' ? args.on : undefined;
+    const next: HomeKinds = {
+      videos: typeof args.videos === 'boolean' ? args.videos : (both ?? cur.videos),
+      photos: typeof args.photos === 'boolean' ? args.photos : (both ?? cur.photos),
+    };
+    p.home = { ...p.home, [sourceId]: next };
+    await this.setPrefsRaw(p);
+    return { sourceId, homeFeed: next };
+  }
+
   /** Whether a group is on my Hidden list. */
   private hiddenTest(prefs: MediaPrefs, sourceId: string): (g: { kind: string; id?: string; name: string }) => boolean {
     if (!prefs.hidden.length) return () => false;
@@ -1984,6 +2168,7 @@ export class MediaService {
         feedEnd: raw?.feedEnd === 'loop' || raw?.feedEnd === 'shuffle' ? raw.feedEnd : 'next',
         searchOrder: raw?.searchOrder === 'match' ? 'match' : 'popular',
         hidden: Array.isArray(raw?.hidden) ? raw.hidden.filter((h) => h && typeof h.name === 'string' && GROUP_KINDS.includes(h.kind)).slice(0, 2000) : [],
+        home: homeChoices(raw),
       };
     }
     return this.prefsCache;
@@ -2074,6 +2259,8 @@ export class MediaService {
   }
 
   async search(sourceId: string, query: string, p: unknown, filters?: unknown, lane?: unknown): Promise<MediaListPage> {
+    // A search for a tag the app never shows (genre-exclude.ts) finds nothing.
+    if (isExcludedGenre(query, this.excludeExtra())) return { items: [], hasNext: false };
     const f = filtersOf(filters);
     const a = await this.adapter(sourceId);
     // No sort picked and "most popular first" on: ask the site for its most viewed (or top rated) matches, and
@@ -2110,7 +2297,7 @@ export class MediaService {
     const prefs = await this.prefs();
     const { hideAi } = prefs;
     const hid = this.hiddenTest(prefs, sourceId);
-    const items = res.items.filter((g) => !hid(g) && (kind !== 'genre' || (this.categoryOf([g.name]) !== -1 && !(hideAi && isAiTag(g.name))))).map((g) => {
+    const items = res.items.filter((g) => !hid(g) && (kind !== 'genre' || (this.categoryOf([g.name, g.id]) !== -1 && !(hideAi && isAiTag(g.name))))).map((g) => {
       const known = covers[coverKey(sourceId, g)];
       return g.cover || !known ? g : { ...g, cover: known };
     });
@@ -2126,6 +2313,8 @@ export class MediaService {
 
   async groupPosts(sourceId: string, group: unknown, p: unknown, filter: unknown, filters?: unknown, lane?: unknown): Promise<MediaListPage> {
     const g = groupRef(group);
+    // A genre the app never shows has no page (a stale link, a merged id): nothing is asked of the site.
+    if (g.kind === 'genre' && this.categoryOf([g.name, g.id]) === -1) return { items: [], hasNext: false };
     const f = filtersOf(filters);
     const kind = f.type ?? filterOf(filter);
     const a = await this.adapter(sourceId);
@@ -2755,7 +2944,7 @@ export class MediaService {
   async post(sourceId: string, postId: string, peek = false): Promise<MediaPostDetail & { position?: number; duration?: number; following: string[]; saved: boolean }> {
     const raw = cleanDetail(await (await this.adapter(sourceId)).post(postId));
     // Genre tags the app never shows (the bundled genre map) are left off the post too.
-    const detail = { ...raw, groups: raw.groups.filter((g) => g.kind !== 'genre' || this.categoryOf([g.name]) !== -1) };
+    const detail = { ...raw, groups: raw.groups.filter((g) => g.kind !== 'genre' || this.categoryOf([g.name, g.id]) !== -1) };
     if (detail.durationSec !== undefined && (await this.knownDurations())) this.rememberDuration(sourceId, postId, detail.durationSec);
     if (detail.videos.length && (await this.knownPhotoCounts())) this.rememberPhotoCount(sourceId, postId, detail.photos.length);
     await this.scheduleBatch();
@@ -3013,7 +3202,8 @@ export class MediaService {
   private async shownTest(sourceId: string): Promise<(x: Pick<MediaPost, 'title' | 'groups'>) => boolean> {
     const prefs = await this.prefs();
     const hid = prefs.hidden.length ? this.hiddenTest(prefs, sourceId) : null;
-    return (x) => !(prefs.hideAi && isAiMade(x)) && !(hid && (x.groups ?? []).some(hid));
+    const extra = this.excludeExtra();
+    return (x) => !hasExcludedGenre(x, extra) && !(prefs.hideAi && isAiMade(x)) && !(hid && (x.groups ?? []).some(hid));
   }
 
   /**
@@ -3084,15 +3274,19 @@ export class MediaService {
    * pages; `more` = there are at least that many). A source seen for the first time is marked now (nothing pretends
    * to be new). A source whose posts carry no dates gets no count.
    */
-  async homeFeed(sourceId: string, type: unknown, p: unknown, opts?: { lane?: unknown; refresh?: unknown }): Promise<HomeFeedPage> {
+  async homeFeed(sourceId: string, type: unknown, p: unknown, opts?: { lane?: unknown; refresh?: unknown; grid?: unknown }): Promise<HomeFeedPage> {
     const t = homeTypeOf(type);
+    // The merged grid (grid: true) keeps only the kinds Settings › Home Feed lets in, in its posts and its "new" count;
+    // the Watch feed and every other list ask without it.
+    const kinds = opts?.grid === true ? ((await this.sources()).find((x) => x.id === sourceId)?.homeFeed ?? null) : null;
+    const inGrid = (x: MediaPost): boolean => homeTypeMatch(x, t) && (!kinds || homeKindShown(x, kinds));
     const n = page(p);
     const a = await this.adapter(sourceId);
     if (opts?.refresh === true && n === 1) for (const k of [...this.homePages.keys()]) if (k.startsWith(`${sourceId}|`)) this.homePages.delete(k);
     const raw = await this.homeRaw(sourceId, a, t, n);
     const shown = await this.shownTest(sourceId);
     const res = await this.filtered(sourceId, a, { ...raw, items: [...raw.items] }, t === 'video' || t === 'photo' ? { type: t } : {}, opts?.lane);
-    const out: HomeFeedPage = { ...res, items: res.items.filter((x) => homeTypeMatch(x, t)), ...(res.pending ? { pending: res.pending.filter((x) => homeTypeMatch(x, t)) } : {}) };
+    const out: HomeFeedPage = { ...res, items: res.items.filter(inGrid), ...(res.pending ? { pending: res.pending.filter(inGrid) } : {}) };
     if (n !== 1) return out;
     const s = await this.loadState();
     s.seen ??= {};
@@ -3117,7 +3311,7 @@ export class MediaService {
         }
       }
       const all = countNew(pg.items, since);
-      const mine = countNew(pg.items.filter((x) => shown(x) && homeTypeMatch(x, t)), since);
+      const mine = countNew(pg.items.filter((x) => shown(x) && inGrid(x)), since);
       count += mine.count;
       dated ||= all.dated;
       if (!pg.hasNext || (newest && all.reachedOld)) {
@@ -3310,7 +3504,7 @@ export class MediaService {
    * row make one write), or right away without a timer.
    */
   private scheduleBatch(): Promise<void> {
-    if (!this.durationsDirty && !this.photoCountsDirty && !this.coversDirty) return Promise.resolve();
+    if (!this.durationsDirty && !this.photoCountsDirty && !this.coversDirty && !this.heightsDirty) return Promise.resolve();
     const t = this.d.timer;
     if (!t) return this.writeBatch();
     // Big learned maps (tens of thousands of posts) are rewritten at most every 15 s; flush() writes at once.
@@ -3327,6 +3521,11 @@ export class MediaService {
     this.batchTimer = undefined;
     await this.saveDurations();
     await this.savePhotoCounts();
+    if (this.heightsDirty && this.heightsMap) {
+      this.heightsDirty = false;
+      this.d.local.mkdirp('media');
+      await this.d.local.writeText(HEIGHTS, factsJson(this.heightsMap));
+    }
     if (this.coversDirty && this.covers) {
       this.coversDirty = false;
       this.d.local.mkdirp('media');

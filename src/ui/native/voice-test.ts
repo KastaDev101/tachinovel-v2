@@ -28,7 +28,7 @@
  *       studio reads, else 16-bit as before), shared to the PC to compare with its renders.
  * The passage is long paragraphs (Pocket's ~50-token seams), dialogue, a pause after "…", a system line and numbers.
  */
-import { callCore } from '../capacitor-client.ts';
+import { copyText } from './copy-text.ts';
 import { ExpressiveVoice } from './expressive-lab.ts';
 import { Narration, type NarrationState } from './narration.ts';
 import { domSpeechScript } from './speech-dom.ts';
@@ -365,16 +365,8 @@ function rememberStudio(k: StudioKnown): void {
   }
 }
 
-/** Clipboard first; else the share sheet (it has Copy), like Diagnostics. */
-export async function copyText(text: string): Promise<string> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return 'Copied';
-  } catch {
-    await callCore('native.share', { text });
-    return 'Copy Report';
-  }
-}
+// copyText lives in copy-text.ts (main bundle: the speed test uses it too); re-exported for the screens here.
+export { copyText };
 
 /** More › Developer › Voice Test, or (`long`) its 15-Minute Test. */
 export function openVoiceTest(opts: { long?: boolean } = {}): void {

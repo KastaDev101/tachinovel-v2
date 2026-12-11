@@ -14,6 +14,7 @@
  */
 import type { FileStore } from '@v1/shared/contracts/platform.ts';
 import { BACKUP_UI_KEYS } from './ui-keys.ts';
+import { homeChoices } from '../media/home.ts';
 
 /** `app`: app-wide screen settings (ui-keys.ts) and Web Novels' background-check settings, always included. */
 export type BackupSection = 'manga' | 'anime' | 'ero' | 'app';
@@ -124,7 +125,11 @@ const mediaPrefs: Merge = (cur, bak) => {
   const hid = (x: J): string => `${str(x.kind)}|${str(x.sourceId)}|${str(x.id)}|${x.sourceId ? '' : str(x.name).trim().toLowerCase()}`;
   const m = new Map<string, J>();
   for (const x of [...arr(cur.hidden), ...arr(bak.hidden)]) if (!m.has(hid(x))) m.set(hid(x), x);
-  return { ...bak, ...cur, hidden: [...m.values()] };
+  // Settings › ERO › Home Feed per source (home { id: { videos, photos } }; the first format's homeOff / homeOn lists
+  // read the same): this phone's choice wins for a source it has one, the backup's fills in the rest.
+  const home = { ...homeChoices(bak), ...homeChoices(cur) };
+  const { homeOff: _off, homeOn: _on, ...rest } = { ...bak, ...cur };
+  return { ...rest, hidden: [...m.values()], ...(Object.keys(home).length ? { home } : {}) };
 };
 
 const unionArrays: Merge = rec('items', (c, b) => [...new Set([...vals(c), ...vals(b)])]);

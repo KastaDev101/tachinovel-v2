@@ -269,7 +269,8 @@ function page(list: Show[], next: string): AnimePage<AnimeEntry> {
   return { items, hasNext, ...(hasNext ? { next: String(start + PAGE) } : {}) };
 }
 
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+/** The made-up site's network delay; the speed harness (tools/perf-ui.ts, `__TN_PERF__`) times the app without it. */
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, (globalThis as { __TN_PERF__?: { noDemoDelay?: boolean } }).__TN_PERF__?.noDemoDelay ? 0 : ms));
 
 /**
  * The two made-up sites. The second lists every other show of the first (same AniList ids, so Browse and search

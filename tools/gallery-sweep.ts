@@ -1,7 +1,7 @@
 // Gallery QA sweep (demo mode, never a real site): the real UI + core in WebKit against the synthetic galleries
 // of tests/crawler/fake-gallery.ts. Every step asserts a result and saves a screenshot; exits 1 on any failure.
 // npm run sweep:galleries [-- <out dir>] [--no-build]   (default out: .cache/gallery-sweep)
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildAll } from './build.ts';
 import { CrawlEnv } from '../tests/crawler/env.ts';
@@ -10,8 +10,18 @@ import { GALLERY_SITE, galleryAdapter } from '../tests/crawler/fake-gallery.ts';
 const root = path.resolve(import.meta.dirname, '..');
 const out = process.argv.slice(2).find((a) => !a.startsWith('--')) ?? path.join(root, '.cache', 'gallery-sweep');
 mkdirSync(out, { recursive: true });
-const www = path.join(root, '.cache', 'galsweep-www');
-if (!process.argv.includes('--no-build')) await buildAll({ flavor: 'personal', ads: false, dev: false, outDir: www });
+// Each run builds into its own folder. The page keeps the index.html it read at start and fetches the lazy scripts
+// (ui-manga.js, ui-ero-home.js, ...) from disk later; with one shared folder a second sweep's build replaced them
+// mid-run, so a page could run a newer ui-manga.js against an older index.html whose shared-module registry lacked
+// what the new script imports ("The superclass is not a constructor": preact's Component was missing). The finished
+// build becomes .cache/galsweep-www at the end, which --no-build reuses.
+const latest = path.join(root, '.cache', 'galsweep-www');
+const noBuild = process.argv.includes('--no-build');
+const www = noBuild ? latest : path.join(root, '.cache', `galsweep-www-${process.pid}`);
+if (!noBuild) {
+  rmSync(www, { recursive: true, force: true });
+  await buildAll({ flavor: 'personal', ads: false, dev: false, outDir: www });
+}
 
 const env = new CrawlEnv({ wwwDir: www, scheme: 'dark', seed: 1 });
 await env.prepare();
@@ -112,6 +122,49 @@ await step('ero-home', async () => {
   const pills = await gridTiles().evaluateAll((els) => els.filter((e) => (e.getAttribute('data-hv') === '1' ? e.querySelector('.tn-eh-dur') : e.querySelector('.tn-eh-cnt'))).length);
   check('merged grid: video tiles carry a duration pill, photo sets a count pill', n >= 9 && pills === n, `${pills}/${n}`);
   check('merged grid tags each tile with its source', (await home().locator('[data-testid="ero-home-new"] .tn-eh-tag').count()) === n);
+  // The resolution on every video tile here too (owner 2026-12-11), at 393x852: top left, clear of the bookmark, the
+  // length and the source tag; Gallery Two's 4K posts have no height on the list, so theirs come from media.heights.
+  {
+    const vp = page.viewportSize() ?? { width: 402, height: 874 };
+    await page.setViewportSize({ width: 393, height: 852 });
+    await gridTiles().first().scrollIntoViewIfNeeded();
+    await wait(3000);
+    const info = await gridTiles().evaluateAll((els) =>
+      els
+        .filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; })
+        .map((e) => {
+          const boxes = [...e.querySelectorAll<HTMLElement>('.tn-eh-q, .tn-eh-dur, .tn-eh-cnt, .tn-eh-tag, .tn-eh-saved')].map((x) => { const r = x.getBoundingClientRect(); return { c: x.className, l: r.left, r: r.right, t: r.top, b: r.bottom }; });
+          let clash = '';
+          for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+            const p = boxes[i]!; const q = boxes[j]!;
+            if (p.l < q.r - 0.5 && q.l < p.r - 0.5 && p.t < q.b - 0.5 && q.t < p.b - 0.5) clash = `${p.c} x ${q.c}`;
+          }
+          const tr = e.getBoundingClientRect();
+          const out = boxes.some((x) => x.l < tr.left - 0.5 || x.r > tr.right + 0.5 || x.t < tr.top - 0.5 || x.b > tr.bottom + 0.5);
+          return { key: e.getAttribute('data-skey') ?? '', video: e.getAttribute('data-hv') === '1', q: e.querySelector('.tn-eh-q')?.textContent ?? '', clash, out, w: Math.round(tr.width) };
+        }),
+    );
+    const vids = info.filter((x) => x.video);
+    const none = vids.filter((x) => !/^(\d{3,4}p|4K|8K)$/.test(x.q));
+    check('ERO Home grid (393x852): every video tile shows its resolution', vids.length > 0 && none.length === 0, none.length ? `missing: ${none.map((x) => x.key).join(',')}` : `${vids.length} videos: ${[...new Set(vids.map((x) => x.q))].join(' ')}`);
+    check('ERO Home grid: photo sets carry no resolution', info.filter((x) => !x.video).every((x) => x.q === ''));
+    // A Gallery Two 4K post further down the grid: scrolled to, then its tile asks the core (media.heights).
+    const keys = await gridAttr('data-skey');
+    const fourKey = keys.find((k) => k.startsWith('qa-gallery-two|') && Number(k.split('|')[1]?.slice(1)) % 4 === 3 && Number(k.split('|')[1]?.slice(1)) % 3 !== 0);
+    let fourQ = '';
+    if (fourKey) {
+      const t = home().locator(`[data-testid="ero-home-new"] .tn-eh-tile[data-skey="${fourKey}"]`);
+      await t.scrollIntoViewIfNeeded();
+      await waitFor(async () => (await t.locator('.tn-eh-q').count()) > 0, 8000);
+      fourQ = (await t.locator('.tn-eh-q').textContent().catch(() => '')) ?? '';
+    }
+    check('ERO Home grid: resolutions the list left out are read in (media.heights)', !!fourKey && fourQ === '4K', `${fourKey ?? 'no Gallery Two 4K post in the grid'}=${fourQ || '-'}`);
+    const bad = info.filter((x) => x.clash || x.out);
+    check(`ERO Home grid (393x852): no tile's pills overlap or spill out (~${info[0]?.w ?? '?'} pt tiles)`, bad.length === 0, bad.map((x) => `${x.key}: ${x.clash || 'out of the tile'}`).join(' | '));
+    await shot('ero-home-tile-resolution-393');
+    await page.setViewportSize(vp);
+    await wait(600);
+  }
   const head = ((await home().locator('[data-ehnewtitle]').textContent()) ?? '').trim();
   check('grid title is honest (no post dated today → Latest)', head === 'Latest', head);
   check('a saved post shows the bookmark', (await home().locator('[data-skey="qa-gallery-one|p6"] [data-ehsaved]').count()) <= 1 && (await home().locator('[data-ehsaved]').count()) <= 1);
@@ -202,6 +255,33 @@ await step('ero-home-see-all', async () => {
   await closeTop();
   check('back on Home', (await topId()) === '' || (await page.locator('.tn-v.is-open').count()) === 0);
 });
+// Settings › ERO › Home Feed: per source Videos / Photos for the Home's merged grid (tests/shell/home-feed.shell.ts
+// proves the grid rules in full); here: the screen, and Gallery One with both off leaves the grid and comes back.
+await step('ero-home-feed', async () => {
+  const keys = async (): Promise<string[]> => [...new Set((await gridAttr('data-skey')).map((k) => k.split('|')[0] ?? ''))];
+  await openEroSettings();
+  await page.locator('[data-testid="ero-home-feed"]').click();
+  await top().locator('[data-testid="home-feed-footer"]').waitFor({ timeout: 8000 });
+  const names = await top().locator('[data-hfsrc] b').allTextContents();
+  check('Home Feed lists every source, both kinds on', names.join('|') === 'Gallery One|Gallery Two' && (await top().locator('[data-hf][aria-pressed="true"]').count()) === 4, names.join(' | '));
+  await shot('home-feed');
+  for (const k of ['videos', 'photos']) { await top().locator(`[data-testid="home-feed-qa-gallery-one-${k}"]`).click(); await wait(700); }
+  const saved = (await env.core.call<{ home: Record<string, unknown> }>('media.prefs')).home['qa-gallery-one'];
+  check('Home Feed: Gallery One off is stored', JSON.stringify(saved) === '{"videos":false,"photos":false}', JSON.stringify(saved));
+  await back();
+  await closeEroSettings();
+  await waitFor(async () => (await gridTiles().count()) > 0 && !(await keys()).includes('qa-gallery-one'), 10_000);
+  const off = await keys();
+  check('Home grid drops a source with both kinds off; its card says so', !off.includes('qa-gallery-one') && off.includes('qa-gallery-two') && ((await home().locator('[data-media-src="qa-gallery-one"] [data-ehsrcnew]').textContent()) ?? '').trim() === 'Hidden from Home', off.join(','));
+  await openEroSettings();
+  await page.locator('[data-testid="ero-home-feed"]').click();
+  await top().locator('[data-testid="home-feed-footer"]').waitFor({ timeout: 8000 });
+  for (const k of ['videos', 'photos']) { await top().locator(`[data-testid="home-feed-qa-gallery-one-${k}"]`).click(); await wait(700); }
+  await back();
+  await closeEroSettings();
+  await waitFor(async () => (await keys()).includes('qa-gallery-one'), 10_000);
+  check('Home grid: Gallery One back with both on', (await keys()).includes('qa-gallery-one'));
+});
 await step('ero-home-no-share', async () => {
   const n = await home().locator('button, a').evaluateAll((els) => els.filter((e) => /share/i.test(`${e.textContent} ${e.getAttribute('aria-label') ?? ''}`)).length);
   check('no share control on ERO Home', n === 0, `${n} found`);
@@ -235,6 +315,45 @@ await step('tile-lengths', async () => {
   await scrollTop(0);
 });
 
+// The resolution on every video tile (owner 2026-12-11), at a phone-size 393x852: the label is there (Gallery Two leaves
+// its 4K posts' height off the list, so those come from media.heights) and no pill on a tile overlaps another, in the
+// grid and in the shelves above it.
+const tileResolutions = async (where: string, filled: boolean, needVideos = true): Promise<void> => {
+  const vp = page.viewportSize() ?? { width: 402, height: 874 };
+  await page.setViewportSize({ width: 393, height: 852 });
+  await wait(2500);
+  const info = await top().locator('.tn-m-tile:is([data-post],[data-x])').evaluateAll((els) =>
+    els
+      .filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth; })
+      .map((e) => {
+        const boxes = [...e.querySelectorAll<HTMLElement>('.tn-m-badge, .tn-m-meta, .tn-m-tsave, .tn-m-tdl')]
+          .filter((x) => getComputedStyle(x).display !== 'none' && x.getBoundingClientRect().width > 0)
+          .map((x) => { const r = x.getBoundingClientRect(); return { c: x.className, l: r.left, r: r.right, t: r.top, b: r.bottom }; });
+        let clash = '';
+        for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+          const p = boxes[i]!; const q = boxes[j]!;
+          if (p.l < q.r - 0.5 && q.l < p.r - 0.5 && p.t < q.b - 0.5 && q.t < p.b - 0.5) clash = `${p.c} x ${q.c}`;
+        }
+        const tr = e.getBoundingClientRect();
+        const out = boxes.some((x) => x.l < tr.left - 0.5 || x.r > tr.right + 0.5);
+        const b = e.querySelector<HTMLElement>('.tn-m-meta b');
+        return { id: (e as HTMLElement).dataset.post ?? (e as HTMLElement).dataset.x ?? '', shelf: !!e.closest('.tn-m-shelf'), video: (e.getAttribute('aria-label') ?? '').includes(', video'), q: b && getComputedStyle(b).display !== 'none' ? (b.textContent ?? '') : '', clash, out, w: Math.round(tr.width) };
+      }),
+  );
+  const vids = info.filter((x) => x.video);
+  const none = vids.filter((x) => !/^(\d{3,4}p|4K|8K)$/.test(x.q));
+  check(`${where} (393x852): every video tile shows its resolution`, (vids.length > 0 || !needVideos) && none.length === 0, none.length ? `missing: ${none.map((x) => `${x.id}${x.shelf ? ' (shelf)' : ''}`).join(',')}` : `${vids.length} videos: ${[...new Set(vids.map((x) => x.q))].join(' ')}`);
+  if (filled) {
+    const fourK = vids.filter((x) => !x.shelf && Number(x.id.slice(1)) % 4 === 3);
+    check(`${where}: resolutions the list left out are read in (media.heights)`, fourK.length > 0 && fourK.every((x) => x.q === '4K'), fourK.map((x) => `${x.id}=${x.q || '-'}`).join(' '));
+  }
+  const bad = info.filter((x) => x.clash || x.out);
+  check(`${where} (393x852): no tile's pills overlap or spill out (grid ~${info.find((x) => !x.shelf)?.w ?? '?'} pt, shelf ~${info.find((x) => x.shelf)?.w ?? '?'} pt)`, bad.length === 0, bad.map((x) => `${x.id}: ${x.clash || 'out of the tile'}`).join(' | '));
+  await shot(`tile-resolution-${where.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-393`);
+  await page.setViewportSize(vp);
+  await wait(600);
+};
+
 await step('lengths-from-video', async () => {
   await back();
   await page.locator('[data-media-src="qa-gallery-two"]').click();
@@ -243,6 +362,7 @@ await step('lengths-from-video', async () => {
   const metas = await top().locator('.tn-m-grid .tn-m-tile[aria-label*=", video"]').evaluateAll((els) => els.filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; }).map((e) => e.querySelector('.tn-m-meta')?.textContent ?? ''));
   check('a source that never states lengths gets them from the video file', metas.length > 0 && metas.every((m) => /0:02/.test(m)), metas.join(' | '));
   check('Gallery Two tiles have no account bookmark', (await top().locator('.tn-m-grid .tn-m-tile [data-xsave]').count()) === 0 && (await top().locator('.tn-m-grid .tn-m-tile [data-tsave]').count()) > 0);
+  await tileResolutions('Gallery Two', true);
   await back();
   await page.locator('[data-media-src="qa-gallery-one"]').click();
   await top().locator('.tn-m-tile[data-post]').first().waitFor({ timeout: 10_000 });
@@ -294,6 +414,54 @@ await step('chips-photos', async () => {
   await wait(1200);
   // After a Both post and back, the list keeps paging (it used to stall at page 1: the infinite-scroll check
   // below covers it on this same list).
+});
+
+// 4b. Chips tapped by their CENTER point, at the sweep's screen size and a phone-size 393×852: the point must hit the chip itself (a
+// regression once let the Filters button's 44 pt tap-area pseudo-element cover the page, so every chip tap opened the
+// Filters sheet), the chip turns on, the tiles change to that kind, and no sheet opens.
+await step('chips-center-tap', async () => {
+  const vp = page.viewportSize() ?? { width: 402, height: 874 };
+  for (const size of [vp, { width: 393, height: 852 }]) {
+  await page.setViewportSize(size);
+  await wait(600);
+  await scrollTop(0);
+  const at = `${size.width}×${size.height}`;
+  const sheetOpen = async (): Promise<boolean> => (await page.locator('#overlay-root .sheet-body, [data-testid="gallery-filters-done"]').count()) > 0;
+  const kinds = async (): Promise<{ v: boolean; b: boolean; id: string }[]> =>
+    top().locator('.tn-m-grid .tn-m-tile[data-post]').evaluateAll((els) => els.map((e) => ({ v: (e.getAttribute('aria-label') ?? '').includes(', video'), b: !!e.querySelector('.tn-m-bsep'), id: (e as HTMLElement).dataset.post ?? '' })));
+  const fits: Record<string, (t: { v: boolean; b: boolean }[]) => boolean> = {
+    video: (t) => t.length > 0 && t.every((x) => x.v),
+    photo: (t) => t.length > 0 && t.every((x) => !x.v),
+    both: (t) => t.length > 0 && t.every((x) => x.v && x.b),
+    all: (t) => t.some((x) => x.v) && t.some((x) => !x.v),
+  };
+  let before = (await kinds()).map((x) => x.id).join(',');
+  for (const f of ['video', 'photo', 'both', 'all']) {
+    const chip = top().locator(`[data-filter="${f}"]`).first();
+    const box = await chip.boundingBox();
+    if (!box) { check(`${f} chip (${at}): on screen`, false); continue; }
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    const hit = await page.evaluate(([px, py]) => {
+      const el = document.elementFromPoint(px as number, py as number);
+      const c = el?.closest<HTMLElement>('[data-filter]');
+      return { chip: c?.dataset.filter ?? null, what: el ? `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 40)}` : 'nothing', filters: !!el?.closest('[data-filters]') };
+    }, [x, y]);
+    check(`${f} chip (${at}): its center point hits the chip itself (not the Filters button)`, hit.chip === f && !hit.filters, `${hit.what} → ${hit.chip ?? '-'}`);
+    await page.mouse.click(x, y);
+    await wait(1800);
+    const on = await chip.evaluate((e) => e.classList.contains('on'));
+    check(`${f} chip (${at}): tapped at its center it turns on`, on);
+    check(`${f} chip (${at}): no sheet opens`, !(await sheetOpen()));
+    if (await sheetOpen()) { await page.keyboard.press('Escape'); await wait(600); }
+    const t = await kinds();
+    const ids = t.map((k) => k.id).join(',');
+    check(`${f} chip (${at}): the tiles change to that kind`, (fits[f] as (t: { v: boolean; b: boolean }[]) => boolean)(t) && ids !== before, `${t.length} tiles`);
+    before = ids;
+  }
+  }
+  await page.setViewportSize(vp);
+  await wait(600);
 });
 
 // 5. Filter sheet: sorts and filters over the whole list (the core's media.list), not page by page.
@@ -436,12 +604,17 @@ await step('back-to-top', async () => {
 // 6b. Bookmark in a tile's corner
 await step('tile-save', async () => {
   const id0 = await topId();
-  const visibleMarks = async (): Promise<number> => top().locator('.tn-m-grid .tn-m-tile').evaluateAll((els) => els.filter((t) => [...t.querySelectorAll('[data-tsave], [data-xsave], [data-tdl]')].some((m) => getComputedStyle(m).display !== 'none')).length);
-  // Direction A: no bookmark/download controls on tiles at rest (the seeded saved post p6 is the one exception).
-  const atRest = await top().locator('.tn-m-grid .tn-m-tile').evaluateAll((els) => els.filter((t) => t.getAttribute('data-post') !== 'p6' && [...t.querySelectorAll('[data-tsave], [data-xsave], [data-tdl]')].some((m) => getComputedStyle(m).display !== 'none')).length);
-  check('tiles show no controls at rest', atRest === 0, `${atRest} tiles with a visible control`);
-  const capPad = await top().locator('.tn-m-grid .tn-m-tile:not([data-post="p6"]) .tn-m-cap').first().evaluate((e) => parseFloat(getComputedStyle(e).paddingLeft) + parseFloat(getComputedStyle(e).paddingRight));
-  check('tile captions keep the full width', capPad <= 24, `${capPad}px padding`);
+  const visibleMarks = async (): Promise<number> => top().locator('.tn-m-grid .tn-m-tile').evaluateAll((els) => els.filter((t) => [...t.querySelectorAll('[data-tsave], [data-xsave]')].some((m) => getComputedStyle(m).display !== 'none')).length);
+  // Kasta 2026-12-11: every tile carries its own download button (bottom right); the bookmark shows only on saved
+  // posts (the seeded saved post p6 is the one at rest).
+  const tiles = top().locator('.tn-m-grid .tn-m-tile');
+  const nTiles = await tiles.count();
+  const withDl = await tiles.evaluateAll((els) => els.filter((t) => { const d = t.querySelector('[data-tdl]'); return !!d && getComputedStyle(d).display !== 'none'; }).length);
+  check('every tile has its download button', nTiles > 0 && withDl === nTiles, `${withDl}/${nTiles}`);
+  const marksAtRest = await tiles.evaluateAll((els) => els.filter((t) => t.getAttribute('data-post') !== 'p6' && [...t.querySelectorAll('[data-tsave], [data-xsave]')].some((m) => getComputedStyle(m).display !== 'none')).length);
+  check('only saved tiles show a bookmark at rest', marksAtRest === 0, `${marksAtRest} unsaved tiles with a bookmark`);
+  const capClear = await top().locator('.tn-m-grid .tn-m-tile:not([data-post="p6"])').first().evaluate((t) => { const c = t.querySelector('.tn-m-cap')?.getBoundingClientRect(); const d = t.querySelector('[data-tdl]')?.getBoundingClientRect(); const pr = parseFloat(getComputedStyle(t.querySelector('.tn-m-cap') as Element).paddingRight); return !!c && !!d && c.right - pr <= d.left + 1; });
+  check('the caption text stops before the download button', capClear);
   // Save a photo post on its page; back on the grid its tile shows the gold mark; tapping the mark unsaves.
   const photo = top().locator('.tn-m-grid .tn-m-tile[data-post]:not([aria-label*=", video"])').first();
   const pid = await photo.getAttribute('data-post');
@@ -461,7 +634,7 @@ await step('tile-save', async () => {
     const gone = (await mark.evaluate((e) => getComputedStyle(e).display).catch(() => 'none')) === 'none';
     check('tapping the mark unsaves without opening the post', (await topId()) === id0 && gone && (await env.core.call<unknown[]>('media.saved')).length === n0, `screen ${await topId()}`);
   }
-  check('only saved tiles carry a mark afterwards', (await visibleMarks()) <= 1);
+  check('only saved tiles carry a bookmark afterwards', (await visibleMarks()) <= 1);
   await scrollTop(0);
 });
 
@@ -475,9 +648,10 @@ await step('post-account-bookmark', async () => {
   check('post page has the site bookmark', (await x.count()) === 1);
   if (await x.count()) {
     const label = (await x.getAttribute('aria-label')) ?? '';
-    const glyph = await x.locator('.icon').getAttribute('class');
+    // The site bookmark is the X-logo bookmark glyph (svg.tn-m-xglyph); Saved is the plain bookmark icon.
+    const xGlyph = await x.locator('svg.tn-m-xglyph').count();
     const saveGlyph = await top().locator('[data-testid="post-save"] .icon').getAttribute('class');
-    check('site bookmark and Saved look different and are labelled', /Gallery One/.test(label) && glyph !== saveGlyph && !/bookmark/.test(glyph ?? ''), `${label} | ${glyph} | ${saveGlyph}`);
+    check('site bookmark and Saved look different and are labelled', /Gallery One/.test(label) && xGlyph === 1 && (await top().locator('[data-testid="post-save"] svg.tn-m-xglyph').count()) === 0, `${label} | x ${xGlyph} | ${saveGlyph}`);
     const p0 = await x.getAttribute('aria-pressed');
     await x.click();
     await wait(900);
@@ -804,13 +978,27 @@ await step('feed', async () => {
         const b = v.getBoundingClientRect();
         const d = Math.max(Math.abs(a.left - b.left), Math.abs(a.top - b.top), Math.abs(a.width - b.width), Math.abs(a.height - b.height));
         const playing = v.readyState >= 2 && !v.error;
-        return { ok: d <= 1 && playing, detail: `${playing ? 'playing' : v.error ? 'video failed in this test browser' : 'loading'}, poster ${a.width.toFixed(0)}x${a.height.toFixed(0)}@${a.left.toFixed(0)},${a.top.toFixed(0)} video ${b.width.toFixed(0)}x${b.height.toFixed(0)}@${b.left.toFixed(0)},${b.top.toFixed(0)} diff ${d.toFixed(1)}px` };
+        const how = Object.getOwnPropertyDescriptor(v, 'readyState') ? 'playing (test file played as WebKit would: no media engine here)' : 'playing';
+        return { ok: d <= 1 && playing, detail: `${playing ? how : v.error ? 'video failed in this test browser' : 'loading'}, poster ${a.width.toFixed(0)}x${a.height.toFixed(0)}@${a.left.toFixed(0)},${a.top.toFixed(0)} video ${b.width.toFixed(0)}x${b.height.toFixed(0)}@${b.left.toFixed(0)},${b.top.toFixed(0)} diff ${d.toFixed(1)}px` };
       });
       if (r.ok) break;
-      // WebKit on Windows may not decode the test mp4: then the boxes are compared as laid out (same CSS box).
+      // Playwright's WebKit on Windows has no media engine (measured 12-11: every file errors with code 4, H.264 MP4,
+      // VP8 WebM and blob URLs alike; no MediaSource, no captureStream), so no fixture can play here. The slide then
+      // plays the test file as WebKit would: its real size (tiny.mp4 is 96x160), no error, frames ready, and the events
+      // a starting video fires; the app lays the playing video out and the boxes are measured after that.
       if (/failed/.test(r.detail)) {
-        r.ok = /diff (0|1)(\.\d)?px/.test(r.detail);
-        break;
+        await top().locator('[data-feed]').evaluate(async (f) => {
+          const el = f as HTMLElement;
+          const i = Math.round(el.scrollTop / Math.max(1, el.clientHeight));
+          const v = el.querySelector<HTMLVideoElement>(`[data-slide="${i}"] > video`);
+          if (!v) return;
+          const fake: Record<string, unknown> = { error: null, readyState: 4, videoWidth: 96, videoHeight: 160, paused: false };
+          for (const [k, val] of Object.entries(fake)) Object.defineProperty(v, k, { configurable: true, get: () => val });
+          for (const t of ['loadedmetadata', 'loadeddata', 'canplay', 'play', 'playing', 'timeupdate']) v.dispatchEvent(new Event(t));
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null))));
+        });
+        await wait(300);
+        continue;
       }
       await wait(400);
     }
@@ -1015,6 +1203,8 @@ await step('saved', async () => {
   await tab('saved');
   check('Saved lists 2 posts', (await top().locator('.tn-m-tile').count()) === 2);
   check('Saved has Download All', (await top().locator('[data-dlall]').count()) > 0);
+  // The sweep's Saved holds photo sets only (video tiles in Saved: tests/shell/gallery-big-download.shell.ts).
+  await tileResolutions('Saved', false, false);
 });
 await tab('home');
 await step('ero-home-saved-mark', async () => {
@@ -1416,4 +1606,12 @@ console.log(`\n${results.length - fails.length}/${results.length} passed; consol
 for (const e of consoleErrors.slice(0, 10)) console.log('  console:', e);
 writeFileSync(path.join(out, 'results.json'), JSON.stringify({ results, consoleErrors }, null, 2));
 await env.close();
+if (!noBuild) {
+  try {
+    rmSync(latest, { recursive: true, force: true });
+    renameSync(www, latest);
+  } catch {
+    rmSync(www, { recursive: true, force: true }); // another run is publishing its build (or reading it): keep theirs
+  }
+}
 process.exitCode = fails.length || consoleErrors.length ? 1 : 0;

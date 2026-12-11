@@ -96,6 +96,8 @@ export interface GalleryPowerState {
   lowPower: boolean;
   cellular?: boolean;
   networkKnown?: boolean;
+  /** Low Data Mode on the current network (app builds with GalleryPower `constrained`; missing = not known). */
+  constrained?: boolean;
 }
 
 export const TachiNative = registerPlugin<TachiNativePlugin>('TachiNative');

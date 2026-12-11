@@ -296,7 +296,15 @@ describe('gallery filters', () => {
     expect(formatDuration(3723)).toBe('1:02:03');
     expect(qualityLabel(2160)).toBe('4K');
     expect(qualityLabel(1080)).toBe('1080p');
-    expect(qualityLabel(480)).toBeNull();
+    // Every resolution is shown now (owner 2026-12-11), by the shorter side.
+    expect(qualityLabel(1440)).toBe('1440p');
+    expect(qualityLabel(720)).toBe('720p');
+    expect(qualityLabel(480)).toBe('480p');
+    expect(qualityLabel(540)).toBe('540p');
+    expect(qualityLabel(360)).toBe('360p');
+    expect(qualityLabel(4320)).toBe('8K');
+    expect(qualityLabel(undefined)).toBeNull();
+    expect(qualityLabel(0)).toBeNull();
   });
 });
 
@@ -827,7 +835,7 @@ describe('rate-limited sources: lookups, account sync, adapter storage', () => {
     requests: string[];
     bm: (page: number) => unknown;
   }
-  function setup(local = memoryStore()): { svc: MediaService; site: Site; local: ReturnType<typeof memoryStore>; sleeps: number[] } {
+  function setup(local = memoryStore(), videoBytes?: Buffer): { svc: MediaService; site: Site; local: ReturnType<typeof memoryStore>; sleeps: number[] } {
     const site: Site = { requests: [], bm: () => ({ items: [], hasNext: false }) };
     const sleeps: number[] = [];
     const lib = {
@@ -854,7 +862,12 @@ describe('rate-limited sources: lookups, account sync, adapter storage', () => {
         if (u.pathname.startsWith('/post/')) return Promise.resolve(reply({ id: u.pathname.slice(6), title: 't', hasVideo: true, durationSec: 120, photos: [{ url: 'https://rl.test/p.jpg' }], videos: [{ ref: 'v' }], groups: [] }));
         return Promise.resolve({ status: 404, url, text: '', headers: {} });
       },
-      getBytes: () => Promise.resolve({ status: 404, headers: {}, base64: '' }),
+      getBytes: (_url, h) => {
+        if (!videoBytes) return Promise.resolve({ status: 404, headers: {}, base64: '' });
+        const m = /bytes=(\d+)-(\d+)/.exec(h.Range ?? '');
+        const part = m ? videoBytes.subarray(Number(m[1]), Number(m[2]) + 1) : videoBytes;
+        return Promise.resolve({ status: m ? 206 : 200, headers: {}, base64: part.toString('base64') });
+      },
       pickFile: () => Promise.resolve(null),
       readAbsolute: () => null,
       confirm: () => Promise.resolve(true),
@@ -867,6 +880,38 @@ describe('rate-limited sources: lookups, account sync, adapter storage', () => {
     });
     return { svc, site, local, sleeps };
   }
+
+  it('media.heights: reads a resolution from the video when the list and post page have none, remembers it, keeps it in Saved', async () => {
+    const tiny = readFileSync(path.join(root, 'tests', 'fixtures', 'media', 'tiny.mp4'));
+    const t = setup(memoryStore(), tiny);
+    await t.svc.add({ code: SRC('') }, { silent: true });
+    await t.svc.save('rl-media', { id: 'h1', title: 'x', hasVideo: true }, true);
+    // tiny.mp4 is 96x160: the shorter side.
+    expect(await t.svc.heights('rl-media', ['h1'])).toEqual({ h1: 96 });
+    expect((await t.svc.saved()).find((x) => x.post.id === 'h1')?.post.height).toBe(96);
+    const before = posts(t.site);
+    expect(await t.svc.heights('rl-media', ['h1'])).toEqual({ h1: 96 }); // remembered: no second read
+    expect(posts(t.site)).toBe(before);
+    await t.svc.flush();
+    expect(t.local.files.get('media/heights2.json')).toContain('h1');
+    // A list page later gets it filled in from what was learned.
+    const page = await t.svc.latest('rl-media', 1, 'all');
+    expect(page.items.every((x) => x.height === undefined)).toBe(true); // a1/b1/c1 never looked up
+  });
+
+  it('media.heights: the first cut\'s heights.json (raw heights) is dropped once, with the saved copies', async () => {
+    const tiny = readFileSync(path.join(root, 'tests', 'fixtures', 'media', 'tiny.mp4'));
+    const store = memoryStore();
+    const t = setup(store, tiny);
+    await t.svc.add({ code: SRC('') }, { silent: true });
+    await t.svc.save('rl-media', { id: 'h1', title: 'x', hasVideo: true, height: 1920 }, true);
+    const fresh = setup(store, tiny);
+    store.files.set('media/heights.json', JSON.stringify({ 'rl-media|h1': 1920 }));
+    // The old file is gone after the first look-up, the saved post's 1920 too, and the video's own 96 is read in.
+    expect(await fresh.svc.heights('rl-media', ['h1'])).toEqual({ h1: 96 });
+    expect(store.files.has('media/heights.json')).toBe(false);
+    expect((await fresh.svc.saved()).find((x) => x.post.id === 'h1')?.post.height).toBe(96);
+  });
   const posts = (r: Site) => r.requests.filter((x) => x.startsWith('/post/')).length;
 
   it('reads an adapter lookup budget (default, capped, 0, junk ignored)', () => {

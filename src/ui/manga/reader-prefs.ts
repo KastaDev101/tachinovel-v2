@@ -45,7 +45,8 @@ export const READER_DEFAULTS: Omit<ReaderSettings, 'gap' | 'tapZones'> = {
   crop: false,
   bg: 'black',
   invertTaps: false,
-  pageNumber: true,
+  // Off (2026-12-11): with the bars hidden the screen shows only the pages unless this is chosen.
+  pageNumber: false,
   doubleTapZoom: false,
   grayscale: false,
   autoSpeed: 80,

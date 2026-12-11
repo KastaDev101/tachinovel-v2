@@ -16,8 +16,14 @@
  * hidden the status bar hides and the home indicator auto-hides (src/ui/native/immersive.ts). The bars float over
  * the pages in the app's glass material: series, chapter and source on top; page scrubber, reading modes,
  * auto-scroll and settings in a floating panel at the bottom.
+ * Bars hidden = nothing but the pages (Kasta 2026-12-11, "literally just the story"): no page number (Show Page
+ * Number is off unless chosen), the chapter rows between chapters keep their space but go blank, no toasts (the
+ * reader's own or the app's; an error brings the bars back instead), no scroll indicator, no status bar, home
+ * indicator or LIVE badge (MainViewController.swift).
+ * Scrolling speed (docs/perf/2026-12-11/manhwa-reader.md): the strip's pages don't re-render on page turns (Memo), the
+ * page being read is found by a binary search, pages decode ahead and far pages give up their bitmaps (page-img.tsx).
  */
-import type { VNode } from 'preact';
+import { Component, type VNode } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { toUiError, type UiError } from '@v1/ui/bridge/client.ts';
 import { Row, Segmented, SelectRow, Section, Slider, Spinner, SwitchRow } from '@v1/ui/components/controls.tsx';
@@ -26,7 +32,7 @@ import { Icon } from '@v1/ui/components/icon.tsx';
 import { Sheet } from '@v1/ui/components/sheet.tsx';
 import { pop, replaceTop, type Route } from '@v1/ui/state/nav.ts';
 import { callCore } from '../capacitor-client.ts';
-import { mangaCall, mangaChanged, mangaSources } from './data.ts';
+import { mangaCall, mangaChanged, mangaSources, prefetchChapter } from './data.ts';
 import { mangaPrefs, modeFor, setMangaPrefs, setSeriesMode, type ReaderMode, type TapZones } from './prefs.ts';
 import { AUTO_SPEED, readerSettingsFor, readerStore, resetSeriesSettings, setReaderSetting, type ReaderBg, type ScaleMode, type SeriesOverrides } from './reader-prefs.ts';
 import { useAutoScroll } from './auto-scroll.ts';
@@ -34,6 +40,7 @@ import { useImmersive } from '../native/use-immersive.ts';
 import { isLight, type PageScan } from './crop.ts';
 import { PageImg } from './page-img.tsx';
 import { pageRelayUrl } from './page-src.ts';
+import { prefetchLevel } from '../net-policy.ts';
 import { savedChapterPages } from './downloads.ts';
 import { makeSpreads, tapZone, webOnlyChapter } from './reader-logic.ts';
 import type { MangaChapter, MangaDetails, MangaPageImage } from './types.ts';
@@ -58,8 +65,35 @@ function mid(t: TouchList): { x: number; y: number } {
   return { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 };
 }
 
+/** Renders again only when one of `deps` changed: the webtoon strip's chapters don't follow every page turn. */
+class Memo extends Component<{ deps: readonly unknown[]; render: () => VNode }> {
+  override shouldComponentUpdate(next: { deps: readonly unknown[] }): boolean {
+    const a = this.props.deps;
+    return a.length !== next.deps.length || a.some((v, i) => v !== next.deps[i]);
+  }
+  override render(): VNode {
+    return this.props.render();
+  }
+}
+
 function noMotion(): boolean {
   return window.__TACHI_DEV__?.noAnimations === true || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+/**
+ * Warms page images ahead: the same address (and CORS mode) the page's own <img> uses, so WebKit's cache serves it
+ * (the native relay on the phone); pages needing headers off the phone load through the core, so they are skipped.
+ */
+function warmPages(pages: MangaPageImage[]): void {
+  for (const p of pages) {
+    const relay = pageRelayUrl(p);
+    const u = relay ?? (p.headers || p.text !== undefined || p.web ? '' : p.url);
+    if (!u) continue;
+    const img = new Image();
+    if (relay) img.crossOrigin = 'anonymous';
+    img.decoding = 'async';
+    img.src = u;
+  }
 }
 
 export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; chapterKey: string; title?: string; atEnd?: boolean }): VNode {
@@ -146,6 +180,9 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
     replaceTop({ name: 'mangaReader', sourceId: props.sourceId, key: props.mangaKey, chapterKey: ch.key, ...(props.title ? { title: props.title } : {}), ...(atEnd ? { atEnd: true } : {}) } as unknown as Route);
   }
 
+  const goToRef = useRef(goTo);
+  goToRef.current = goTo;
+
   // ---------- progress ----------
   const pending = useRef<{ chapterKey: string; page: number; pageCount?: number; read: boolean } | null>(null);
   const saveTimer = useRef(0);
@@ -230,16 +267,21 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
     if (!curLoaded) return;
     // The same address (and CORS mode) the page's own <img> uses, so WebKit's cache serves it: the native relay on
     // the phone; pages needing headers off the phone load through the core, so a plain preload would only waste a request.
-    for (const p of curLoaded.pages.slice(cur.page + 1, cur.page + 1 + prefs.preload)) {
-      const relay = pageRelayUrl(p);
-      const u = relay ?? (p.headers || p.text !== undefined || p.web ? '' : p.url);
-      if (!u) continue;
-      const img = new Image();
-      if (relay) img.crossOrigin = 'anonymous';
-      img.decoding = 'async';
-      img.src = u;
-    }
+    warmPages(curLoaded.pages.slice(cur.page + 1, cur.page + 1 + prefs.preload));
   }, [curLoaded, cur.page, prefs.preload]);
+
+  // ---------- next chapter, before it is asked for ----------
+  // Halfway through a chapter: the next one's page list is read at the lowest priority (core net/prefetch.ts, only
+  // while the source is idle) so it opens at once; on Wi-Fi its first images are warmed too.
+  const warmedNext = useRef('');
+  useEffect(() => {
+    if (!curLoaded || !nextCh || nextCh.locked || nextCh.downloaded || warmedNext.current === nextCh.key) return;
+    if (cur.page + 1 < Math.ceil(pageCount / 2)) return;
+    const level = prefetchLevel();
+    if (level === 'none') return;
+    warmedNext.current = nextCh.key;
+    void prefetchChapter(props.sourceId, props.mangaKey, nextCh.key).then((r) => level === 'full' && warmPages((r.pages ?? []).slice(0, 3)));
+  }, [curLoaded, nextCh, cur.page, pageCount]);
 
   // ---------- webtoon ----------
   // Start where it was left, keep the place when the oldest chapter drops out.
@@ -267,17 +309,25 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
       ticking.current = false;
       const sc = scroller.current;
       if (!sc) return;
-      // The page under the screen's upper third is the one being read.
-      const line = sc.getBoundingClientRect().top + sc.clientHeight / 3;
-      const imgs = sc.querySelectorAll<HTMLElement>('[data-page]');
-      for (const el of imgs) {
-        const r = el.getBoundingClientRect();
-        if (r.top <= line && r.bottom > line) {
-          const key = el.dataset['chapter'] ?? '';
-          const page = Number(el.dataset['page']);
-          setCur((c) => (c.chapterKey === key && c.page === page ? c : { chapterKey: key, page }));
-          break;
-        }
+      // The page under the screen's upper third is the one being read: a binary search over the pages in strip order
+      // (offsetTop is in the scroller's content, which is their offset parent), a handful of reads per frame.
+      const line = sc.scrollTop + sc.clientHeight / 3;
+      const els = sc.querySelectorAll<HTMLElement>('[data-page]');
+      let lo = 0;
+      let hi = els.length - 1;
+      let hit: HTMLElement | undefined;
+      while (lo <= hi) {
+        const m = (lo + hi) >> 1;
+        const el = els[m] as HTMLElement;
+        if (el.offsetTop <= line) {
+          hit = el;
+          lo = m + 1;
+        } else hi = m - 1;
+      }
+      if (hit && hit.offsetTop + hit.offsetHeight > line) {
+        const key = hit.dataset['chapter'] ?? '';
+        const page = Number(hit.dataset['page']);
+        setCur((c) => (c.chapterKey === key && c.page === page ? c : { chapterKey: key, page }));
       }
       // The last page fully scrolled past the bottom: read.
       if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4) {
@@ -299,7 +349,18 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   }, [paged]);
 
   // ---------- full screen: bars hidden → status bar and home indicator hide (src/ui/native/immersive.ts) ----------
-  useImmersive(!bars && !sheet);
+  const clean = !bars && !sheet;
+  useImmersive(clean);
+  // The app's own toasts (download done, update check…) stay off the pages too (manga.css .mg-clean).
+  useEffect(() => {
+    document.documentElement.classList.toggle('mg-clean', clean);
+  }, [clean]);
+  useEffect(() => () => document.documentElement.classList.remove('mg-clean'), []);
+  // A problem while reading (the next chapter didn't load, a site check): the bars come back with it, never a toast
+  // over the clean pages.
+  useEffect(() => {
+    if (error && loaded.length) setBars(true);
+  }, [error]);
   function startAuto(): void {
     setSheet(false);
     setBars(false);
@@ -710,6 +771,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
       crop={rs.crop ? (paged ? 'all' : 'sides') : undefined}
       scan={rs.bg === 'auto'}
       onScan={(n, r) => onScan(l.chapter.key, n, r)}
+      virtual={!paged}
     />
   );
   const reloadAll = (): void => {
@@ -725,37 +787,44 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
     body = (
       <div class={`mg-scroll${zoomed ? ' is-zoomed' : ''}`} ref={scroller} onScroll={onScroll} data-testid="manga-webtoon">
         <div class={`mg-strip${rs.gap ? ' is-gap' : ''}`} ref={strip} style={rs.sidePad ? { '--mg-side': `${rs.sidePad}%` } : undefined}>
-          {loaded.map((l, li) => {
-            const i = chapters?.findIndex((c) => c.key === l.chapter.key) ?? -1;
-            const before = li === 0 && i >= 0 ? chapters?.[i + 1] : undefined;
-            const after = i > 0 ? chapters?.[i - 1] : undefined;
-            const title = chapters?.[i]?.title ?? l.chapter.title;
-            return (
-              <section key={l.chapter.key} data-section={l.chapter.key}>
-                {li === 0 && before && (
-                  <button type="button" class="mg-transition tap tap-dim" onClick={() => goTo(before, true)} data-testid="manga-prev-chapter">
-                    <Icon name="chevron.up" size={16} />
-                    {before.title}
-                  </button>
-                )}
-                {l.pages.map((p) => page(l, p, p.index < prefs.preload + 1))}
-                <div class="mg-transition is-end" data-testid="manga-chapter-end">
-                  <span class="mg-end-title">Finished {title}</span>
-                  {after ? (
-                    after.locked ? (
-                      <span class="mg-end-sub">
-                        <Icon name="lock.fill" size={13} /> {after.title} is locked
-                      </span>
-                    ) : (
-                      <span class="mg-end-sub">Next: {after.title}</span>
-                    )
-                  ) : (
-                    <span class="mg-end-sub">No more chapters yet</span>
-                  )}
-                </div>
-              </section>
-            );
-          })}
+          {loaded.map((l, li) => (
+            // One Memo per chapter: a page turn renders none of them, a joining chapter renders only itself.
+            <Memo
+              key={l.chapter.key}
+              deps={[l, li === 0, chapters, prefs.preload, rs.crop, rs.bg === 'auto']}
+              render={() => {
+                  const i = chapters?.findIndex((c) => c.key === l.chapter.key) ?? -1;
+                  const before = li === 0 && i >= 0 ? chapters?.[i + 1] : undefined;
+                  const after = i > 0 ? chapters?.[i - 1] : undefined;
+                  const title = chapters?.[i]?.title ?? l.chapter.title;
+                  return (
+                    <section data-section={l.chapter.key}>
+                      {li === 0 && before && (
+                        <button type="button" class="mg-transition tap tap-dim" onClick={() => goToRef.current(before, true)} data-testid="manga-prev-chapter">
+                          <Icon name="chevron.up" size={16} />
+                          {before.title}
+                        </button>
+                      )}
+                      {l.pages.map((p) => page(l, p, p.index < prefs.preload + 1))}
+                      <div class="mg-transition is-end" data-testid="manga-chapter-end">
+                        <span class="mg-end-title">Finished {title}</span>
+                        {after ? (
+                          after.locked ? (
+                            <span class="mg-end-sub">
+                              <Icon name="lock.fill" size={13} /> {after.title} is locked
+                            </span>
+                          ) : (
+                            <span class="mg-end-sub">Next: {after.title}</span>
+                          )
+                        ) : (
+                          <span class="mg-end-sub">No more chapters yet</span>
+                        )}
+                      </div>
+                    </section>
+                  );
+              }}
+            />
+          ))}
           {appending && (
             <div class="mg-more">
               <Spinner />
@@ -994,7 +1063,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
               onChange={(v) => set({ bg: v })}
               testId="manga-bg"
             />
-            <SwitchRow title="Show Page Number" checked={rs.pageNumber} onChange={(v) => set({ pageNumber: v })} testId="manga-pagenumber" />
+            <SwitchRow title="Show Page Number" subtitle="Over the pages while the bars are hidden" checked={rs.pageNumber} onChange={(v) => set({ pageNumber: v })} testId="manga-pagenumber" />
             <SwitchRow title="Grayscale" checked={rs.grayscale} onChange={(v) => set({ grayscale: v })} testId="manga-grayscale" />
           </Section>
           <Section header="Controls">

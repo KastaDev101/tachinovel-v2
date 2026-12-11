@@ -17,6 +17,7 @@ import { ANIME_STARTER_LISTS, defaultListId } from '../../core/anime/lists.ts';
 import { errorToast } from '@v1/ui/state/toast.ts';
 import { toUiError } from '@v1/ui/bridge/client.ts';
 import type { AnimeDemoApi } from './demo-entry.ts';
+import type { AnimeDemoEngineReady } from './demo-engine-entry.ts';
 import { clearDemoStore } from './demo-store.ts';
 import { lazyScript } from '../shell/lazy-script.tsx';
 import { countNewEpisodes } from './updates-badge.ts';
@@ -30,8 +31,10 @@ function noEngine(err: unknown): boolean {
   return e?.code === 'UNKNOWN_METHOD' || /Unknown method anime\./.test(e?.message ?? '');
 }
 
+/** ui-anime-demo-engine.js (demo-engine-entry.ts): the engine the demo runs on, loaded just before ui-anime-demo.js. */
+const animeDemoEngineScript = lazyScript<AnimeDemoEngineReady>('ui-anime-demo-engine.js', '__tnAnimeDemoEngine', 'The Anime demo didn’t load');
 /** ui-anime-demo.js (demo-entry.ts): the demo. Loaded before the first call it answers, so it has run while Demo Sources answer. */
-export const animeDemoScript = lazyScript<AnimeDemoApi>('ui-anime-demo.js', '__tnAnimeDemo', 'The Anime demo didn’t load');
+export const animeDemoScript = lazyScript<AnimeDemoApi>('ui-anime-demo.js', '__tnAnimeDemo', 'The Anime demo didn’t load', animeDemoEngineScript);
 
 async function demoCall<T>(method: string, args?: unknown): Promise<T> {
   return (await animeDemoScript.load()).demoCall<T>(method, args);

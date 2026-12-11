@@ -500,3 +500,61 @@ enum H264SPS {
                             chroma: chroma, depthLuma: depthLuma, depthChroma: depthChroma)
     }
 }
+
+/// An HLS "packed audio" rendition (raw ADTS AAC pieces, each led by an ID3 tag with its start time; often the
+/// separate sound of a 1440p/4K stream): the AAC frames go straight into an audio-only MP4 starting at 0.
+final class PackedAudioRemux {
+    private let muxer: MP4Muxer
+    private var buffer: [UInt8] = []
+
+    init(output: URL, limit: Int64) throws {
+        muxer = try MP4Muxer(url: output, limit: limit)
+    }
+
+    /// True when a piece starts like packed audio: an ID3 tag ("ID3") or an ADTS sync word.
+    static func looksPacked(_ data: Data) -> Bool {
+        let b = [UInt8](data.prefix(3))
+        guard b.count >= 2 else { return false }
+        if b.count == 3, b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 { return true }
+        return b[0] == 0xFF && (b[1] & 0xF6) == 0xF0
+    }
+
+    /// The bytes after any leading ID3v2 tags (10-byte header, syncsafe size, optional 10-byte footer).
+    static func withoutID3(_ b: [UInt8]) -> ArraySlice<UInt8> {
+        var start = 0
+        while start + 10 <= b.count, b[start] == 0x49, b[start + 1] == 0x44, b[start + 2] == 0x33 {
+            let size = b[(start + 6) ..< (start + 10)].reduce(0) { ($0 << 7) | Int($1 & 0x7F) }
+            start += 10 + size + ((b[start + 5] & 0x10) != 0 ? 10 : 0)
+        }
+        return start < b.count ? b[start...] : []
+    }
+
+    /// One whole piece.
+    func feed(_ data: Data) throws {
+        buffer.append(contentsOf: Self.withoutID3([UInt8](data)))
+        let buf = buffer
+        var i = 0
+        scan: while true {
+            switch AudioFrames.adts(buf, at: i) {
+            case .needMore:
+                break scan
+            case .skip:
+                i += 1
+            case .frame(let frame):
+                muxer.setAudio(frame.info)
+                try muxer.addAudio(buf[(i + frame.header) ..< (i + frame.length)], samples: frame.samples)
+                i += frame.length
+            }
+        }
+        buffer = Array(buf[i...])
+        try muxer.flush()
+    }
+
+    func finish() throws {
+        try muxer.finish()
+    }
+
+    func abort() {
+        muxer.abort()
+    }
+}

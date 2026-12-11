@@ -6,7 +6,7 @@ import { AnimeGenreScreen, AnimeSearchScreen } from './discover.tsx';
 import { AnimeUpdatesScreen } from './lists.tsx';
 import { AnimeListsScreen, AnimeMigrateScreen } from './more.tsx';
 import { AnimeSeriesScreen } from './series.tsx';
-import { AnimePlayerScreen } from './web-player.tsx';
+import { AnimePlayerScreen } from './player-lazy.tsx';
 
 export function AnimeRoute({ to }: { to: AnimeTo }): VNode {
   switch (to.screen) {

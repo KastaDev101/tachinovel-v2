@@ -56,7 +56,7 @@ function memoryStorage(): Storage {
   };
 }
 
-const { createDownloadQueue, DlError, LaneController } = await import('../src/ui/media/download-queue.ts');
+const { createDownloadQueue, DlError, LaneController, nativeMoving, FINISHING_MAX_MS } = await import('../src/ui/media/download-queue.ts');
 type Deps = Parameters<typeof createDownloadQueue>[0];
 type Item = Parameters<Deps['run']>[0];
 type Ctl = Parameters<Deps['run']>[1];
@@ -539,4 +539,37 @@ describe('the app queue (native bridge faked)', () => {
     expect(call).toBe(2);
     expect(polls).toBeGreaterThanOrEqual(2);
   }, 15_000);
+});
+
+describe('watchdog second opinion while the native side checks the saved file (owner 2026-12-11)', () => {
+  it('every file done and still active counts as moving (the rewrite/re-encode sends no progress), up to FINISHING_MAX_MS', () => {
+    const st = { active: true, done: 1, total: 1, fraction: 1 };
+    const first = nativeMoving(st, undefined, undefined, 0);
+    expect(first).toMatchObject({ moving: true, finishing: true });
+    // Same numbers a minute later: before this fix that was a stall (cancelled; after 3 tries deleted).
+    expect(nativeMoving(st, first.mark, 0, 60_000).moving).toBe(true);
+    expect(nativeMoving(st, first.mark, 0, 30 * 60_000).moving).toBe(true);
+    expect(nativeMoving(st, first.mark, 0, FINISHING_MAX_MS + 1).moving).toBe(false);
+  });
+
+  it('mid-download: moving only when the numbers changed; inactive is never moving', () => {
+    const a = nativeMoving({ active: true, done: 0, total: 1, fraction: 0.4 }, undefined, undefined, 0);
+    expect(a.moving).toBe(true);
+    expect(nativeMoving({ active: true, done: 0, total: 1, fraction: 0.4 }, a.mark, undefined, 1).moving).toBe(false);
+    expect(nativeMoving({ active: true, done: 0, total: 1, fraction: 0.41 }, a.mark, undefined, 1).moving).toBe(true);
+    expect(nativeMoving({ active: false, done: 1, total: 1, fraction: 1 }, a.mark, undefined, 1).moving).toBe(false);
+  });
+
+  it('a long checking phase with the moving second opinion is not cancelled by the watchdog', async () => {
+    let checking = true;
+    const h = harness(async (_it, ctl: Ctl) => {
+      ctl.progress(1); // the last byte arrived
+      await new Promise((r) => setTimeout(r, 900)); // then ~4 watchdog periods of silence while the file is checked
+      checking = false;
+      return { skipped: 0 };
+    }, { moving: () => Promise.resolve(checking) });
+    h.q.start();
+    await expect(h.q.add(item('big')).done).resolves.toEqual({ skipped: 0 });
+    expect(h.aborts).toEqual([]);
+  });
 });

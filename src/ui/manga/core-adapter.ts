@@ -222,6 +222,21 @@ function page(p: MangaPage, headers: Record<string, string> | undefined): MangaP
   };
 }
 
+/** manga.list's arguments in the core's shapes (also the next page's prefetch). */
+async function listArgs(call: CoreCall, a: Args): Promise<Record<string, unknown>> {
+  const sourceId = str(a, 'sourceId');
+  if (!filterDefs.has(sourceId) && a.filters && Object.keys(a.filters).length) filterDefs.set(sourceId, await call<CoreFilter[]>('manga.filters', { sourceId }));
+  const values = filterValues(filterDefs.get(sourceId) ?? [], a.filters as Record<string, string | string[]> | undefined);
+  const q = str(a, 'query');
+  return {
+    sourceId,
+    page: Number(a.page) || 1,
+    ...(q || values.length ? { query: q, filters: values } : { listing: str(a, 'listing') }),
+    // Browse's merged home: its page renders wait behind the screens the owner opened (core render queue).
+    ...(a.background === true ? { background: true } : {}),
+  };
+}
+
 /** One screen call through the core. */
 export async function coreAnswer(call: CoreCall, method: string, raw: unknown): Promise<unknown> {
   const a = (raw ?? {}) as Args;
@@ -233,17 +248,7 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
     case 'manga.filters':
       return filters(sourceId, await call<CoreFilter[]>('manga.filters', { sourceId }));
     case 'manga.list': {
-      if (!filterDefs.has(sourceId) && a.filters && Object.keys(a.filters).length) filterDefs.set(sourceId, await call<CoreFilter[]>('manga.filters', { sourceId }));
-      const values = filterValues(filterDefs.get(sourceId) ?? [], a.filters as Record<string, string | string[]> | undefined);
-      const q = str(a, 'query');
-      const args = {
-        sourceId,
-        page: Number(a.page) || 1,
-        ...(q || values.length ? { query: q, filters: values } : { listing: str(a, 'listing') }),
-        // Browse's merged home: its page renders wait behind the screens the owner opened (core render queue).
-        ...(a.background === true ? { background: true } : {}),
-      };
-      const r = await call<MangaPageResult>('manga.list', args);
+      const r = await call<MangaPageResult>('manga.list', await listArgs(call, a));
       return { items: r.entries.map((e) => summary(sourceId, e)), hasNext: r.hasNextPage } satisfies MangaListPage;
     }
     case 'manga.details': {
@@ -412,6 +417,20 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
         ...(r.resume ? { resume: { key: r.resume.key, title: chapterTitle(r.resume) } } : {}),
         ...(r.entry ? { entry: libraryEntry(r.entry) } : {}),
       } satisfies MangaMigrateSummary;
+    }
+    case 'manga.prefetch': {
+      // Idle prefetch (core net/prefetch.ts): the screen's own shapes mapped like the calls they warm up.
+      const kind = str(a, 'kind');
+      const scope = str(a, 'scope') || sourceId;
+      if (kind === 'list') return call('manga.prefetch', { ...(await listArgs(call, a)), scope, kind });
+      if (kind === 'series') {
+        const keys = (Array.isArray(a.keys) ? a.keys : []).filter((k): k is string => typeof k === 'string').slice(0, 6);
+        return call('manga.prefetch', { sourceId, scope, kind, items: keys.map((k) => entryOf({ sourceId, key: k })) });
+      }
+      const chapter = (await chaptersFor(call, a, [str(a, 'chapterKey')]))[0] ?? { key: str(a, 'chapterKey') };
+      const r = await call<{ queued: number; pages?: MangaPage[] | null }>('manga.prefetch', { sourceId, scope, kind: 'chapter', manga: entryOf(a), chapter });
+      const headers = sourceInfo.get(sourceId)?.imageHeaders;
+      return { queued: r.queued, pages: r.pages ? r.pages.map((p) => page(p, headers)) : null };
     }
     case 'manga.verify':
       // url: a chapter that reads on the site opens its own page in the in-app sheet (verify.ts readOnSite).

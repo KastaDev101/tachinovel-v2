@@ -102,11 +102,13 @@ public class LiveReloadPlugin: CAPPlugin, CAPBridgedPlugin {
 enum LiveReloadOverlay {
     private static let badgeTag = 0x4C49_5645
     private static let bannerTag = 0x4C49_5646
+    /// A reader is full screen (MainViewController.homeIndicatorHidden): the badge steps aside, nothing but the pages.
+    static var immersive = false
 
     static func update(in view: UIView) {
         let now = LiveReload.state.current
         let badge = (view.viewWithTag(badgeTag) as? LiveInsetLabel) ?? makeBadge(in: view)
-        badge.isHidden = !now.active
+        badge.isHidden = !now.active || immersive
         badge.text = now.reachable ? "LIVE" : "LIVE · PC OFFLINE"
         badge.backgroundColor = now.reachable ? .systemRed : .systemGray
         view.bringSubviewToFront(badge)

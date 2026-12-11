@@ -28,6 +28,7 @@ import { clearVideoDiagnostics, type Rescue, rescueVideo, videoDiagnostics, type
 import { peekStart, resumeAt, shortDate } from './media-time.ts';
 import { bestMatches, bestMatchesNorm, didYouMean, norm, rankByMatch } from './search-rank.ts';
 import { type Sharpener, sharpenVideo } from './sharpen.ts';
+import { bufferedAhead, guardStarvation, type StarveGuard } from './starve-guard.ts';
 import { startDownloadsCleanup } from './download-measure.ts';
 import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownloadFinished, watchDownload } from './download-queue.ts';
 import { decorateTile, type DownloadFileInfo, drawCard, ensureDownloadsStyle, headHtml, wireHead, wireLongPress } from './downloads-ui.ts';
@@ -60,6 +61,8 @@ export interface MediaSourceInfo {
   feeds?: { id: string; name: string }[];
   /** Posts can also be bookmarked on the user's own site account (media.accountBookmark). */
   accountSave?: boolean;
+  /** The kinds of its posts in ERO › Home's merged grid when not every post (Settings › ERO › Home Feed). */
+  homeFeed?: { videos: boolean; photos: boolean };
 }
 
 /** The source id when its images must go through the core, else undefined (plain <img>). */
@@ -166,7 +169,7 @@ function downloadIdOf(sourceId: string, postId: string): string {
  * cover could be saved, or when the post is removed from the line. Used by the post page and tiles; Saved › Download
  * All adds its posts straight to the queue.
  */
-async function downloadPost(source: MediaSourceInfo, post: MediaPost, d: MediaPostDetail, dlId: string, onFraction: (f: number) => void): Promise<{ skipped: number; reason?: string }> {
+async function downloadPost(source: MediaSourceInfo, post: MediaPost, d: MediaPostDetail, dlId: string, onFraction: (f: number) => void): Promise<{ skipped: number; reason?: string; note?: string }> {
   const r = enqueueDownload({ source, post, id: dlId, detail: d });
   if (r.status === 'queued') toast('Already in line');
   else if (r.inLine > 1) toast(`Added to downloads · ${r.inLine} in line`);
@@ -183,8 +186,8 @@ onDownloadFinished(() => {
 });
 
 /** The toast after a download: how many videos were left out, and why (the first one's reason). */
-function downloadedToast(r: { skipped: number; reason?: string }): string {
-  if (!r.skipped) return 'Downloaded';
+function downloadedToast(r: { skipped: number; reason?: string; note?: string }): string {
+  if (!r.skipped) return r.note ? `Downloaded · ${r.note}` : 'Downloaded';
   return `Downloaded · ${r.skipped} video${r.skipped === 1 ? '' : 's'} skipped${r.reason ? ` (${r.reason.replace(/\.$/, '')})` : ''}`;
 }
 
@@ -395,7 +398,7 @@ const CSS = `
 .tn-m-why{font-size:12px;opacity:.7;max-width:260px;text-align:center}
 .tn-m-sstate[hidden]{display:none}
 .tn-m-slide.is-paused::after{content:'';position:absolute;left:50%;top:50%;width:64px;height:64px;margin:-32px;border-radius:32px;background:rgba(0,0,0,.45) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='white'%3E%3Cpath d='M8 5v14l11-7z'/%3E%3C/svg%3E") center/30px no-repeat;pointer-events:none}
-.tn-m-scap{position:absolute;left:0;right:calc(72px + env(safe-area-inset-right));bottom:0;padding:60px 16px calc(32px + env(safe-area-inset-bottom)) max(16px,calc(8px + env(safe-area-inset-left)));background:linear-gradient(transparent,rgba(0,0,0,.75));pointer-events:none}
+.tn-m-scap{position:absolute;left:0;right:calc(72px + env(safe-area-inset-right));bottom:0;padding:60px 16px calc(66px + env(safe-area-inset-bottom)) max(16px,calc(8px + env(safe-area-inset-left)));background:linear-gradient(transparent,rgba(0,0,0,.75));pointer-events:none}
 .tn-m-scap>*{pointer-events:auto}
 .tn-m-scap p{margin:6px 0 4px;font-size:15px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .tn-m-sgroup.tn-m-sgroup{font-weight:700;font-size:15px;color:#fff}
@@ -403,26 +406,26 @@ const CSS = `
 .tn-m-sside{position:absolute;right:calc(10px + env(safe-area-inset-right));bottom:calc(28px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:18px}
 .tn-m-sside button{display:flex;flex-direction:column;align-items:center;gap:4px;color:#fff;font-size:11px;font-weight:600;text-shadow:0 1px 3px rgba(0,0,0,.6)}
 .tn-m-sside button:active{opacity:.6}
-.tn-m-sprog{position:absolute;left:0;right:0;bottom:0;height:2px;background:rgba(255,255,255,.2);transition:height .15s,opacity .2s}
+.tn-m-sprog{position:absolute;left:0;right:0;bottom:var(--tl,0px);height:2px;background:rgba(255,255,255,.2);transition:height .15s,opacity .2s}
 .tn-m-sprog i{display:block;height:100%;width:0;background:#fff}
-/* The timeline: an invisible strip over the thin progress line; touch it and drag to move through the video. */
-.tn-m-scrub{position:absolute;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:env(safe-area-inset-bottom);height:30px;z-index:2;touch-action:none}
-.tn-m-scrubt{position:absolute;left:0;right:0;bottom:16px;text-align:center;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.7);opacity:0;pointer-events:none;transition:opacity .15s}
+/* Timeline: a thin line 24 pt above the home-indicator inset in a 56 pt touch band (never in the inset). */
+.tn-m-scrub{--tl:20px;position:absolute;left:env(safe-area-inset-left);right:env(safe-area-inset-right);bottom:calc(env(safe-area-inset-bottom) + 4px);height:56px;z-index:2;touch-action:none}
+.tn-m-scrubt{position:absolute;left:0;right:0;bottom:calc(var(--tl) + 14px);text-align:center;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.7);opacity:0;pointer-events:none;transition:opacity .15s}
 .tn-m-slide.is-scrubbing .tn-m-sprog{height:6px;opacity:1}
 .tn-m-slide.is-scrubbing .tn-m-scrubt{opacity:1}
-.tn-m-stime{position:absolute;left:max(12px,env(safe-area-inset-left));bottom:10px;padding:2px 7px;border-radius:8px;background:rgba(0,0,0,.45);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;pointer-events:none;transition:opacity .2s}
+.tn-m-stime{position:absolute;left:12px;bottom:calc(var(--tl) + 8px);padding:2px 7px;border-radius:8px;background:rgba(0,0,0,.45);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;pointer-events:none;transition:opacity .2s}
 .tn-m-stime:empty,.tn-m-slide.is-scrubbing .tn-m-stime,.tn-m-feedv.is-bare .tn-m-stime{opacity:0}
 .tn-m-slide.is-scrubbing .tn-m-scap{opacity:0}
 /* Frame preview while dragging a timeline (a muted copy of the video, seeked to the drag point). */
-.tn-m-fprev{position:absolute;bottom:calc(100% + 34px);width:min(68vw,480px,calc(58vh * 9 / 16));aspect-ratio:9/16;border-radius:10px;overflow:hidden;background:#111;border:2px solid #fff;box-shadow:0 8px 30px rgba(0,0,0,.5);pointer-events:none;z-index:4}
-.tn-m-fprev.is-wide{width:min(92vw,640px)}
+.tn-m-fprev{position:absolute;bottom:calc(100% + 12px);width:min(68vw,480px,calc(58vh * 9 / 16));aspect-ratio:9/16;border-radius:10px;overflow:hidden;background:#111;border:2px solid #fff;box-shadow:0 8px 30px rgba(0,0,0,.5);pointer-events:none;z-index:4}
+.tn-m-fprev.is-wide{width:min(92vw,640px,calc(52vh * 16 / 9))}
 .tn-m-fprev[hidden]{display:none}
 .tn-m-fprev video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .tn-m-fprev span{position:absolute;left:0;right:0;bottom:0;padding:14px 0 5px;text-align:center;font-size:16px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;background:linear-gradient(transparent,rgba(0,0,0,.7))}
 /* Tap away from the middle: every control hides (truly full screen); tap again to bring them back. */
 .tn-m-fbar,.tn-m-scap,.tn-m-sside,.tn-m-frail{transition:opacity .2s}
 /* Bookmarks in the feed: bottom right, like reels (account bookmark above the app's own). */
-.tn-m-frail{position:absolute;right:calc(8px + env(safe-area-inset-right));bottom:calc(44px + env(safe-area-inset-bottom));z-index:3;display:flex;flex-direction:column;gap:14px}
+.tn-m-frail{position:absolute;right:calc(8px + env(safe-area-inset-right));bottom:calc(68px + env(safe-area-inset-bottom));z-index:3;display:flex;flex-direction:column;gap:14px}
 .tn-m-frail.tn-m-frail button{width:48px;height:48px;border-radius:24px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.32);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.22);filter:drop-shadow(0 1px 3px rgba(0,0,0,.5))}
 .tn-m-frail.tn-m-frail button[hidden]{display:none}
 .tn-m-frail.tn-m-frail button[aria-pressed="true"]{color:var(--tint)}
@@ -461,13 +464,14 @@ const CSS = `
 .tn-m-cat span{font-size:12px;color:var(--label-secondary)}
 .tn-m-player{position:relative;margin:4px -16px 0;background:#000;aspect-ratio:16/9;overflow:hidden}
 .tn-m-player.is-full{position:fixed;inset:0;margin:0;aspect-ratio:auto;z-index:130}
-.tn-m-pctl{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:8px;padding:18px 8px calc(6px + var(--pad-b,0px));background:linear-gradient(transparent,rgba(0,0,0,.6));color:#fff;transition:opacity .2s}
+.tn-m-pctl{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:flex-end;gap:8px;padding:18px 8px calc(4px + var(--pad-b,0px));background:linear-gradient(transparent,rgba(0,0,0,.6));color:#fff;transition:opacity .2s}
 .tn-m-player.is-full .tn-m-pctl{--pad-b:env(safe-area-inset-bottom);padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
 .tn-m-player.is-bare .tn-m-pctl{opacity:0;pointer-events:none}
 .tn-m-pctl .tn-m-fprev{bottom:calc(100% + 6px)}
-.tn-m-pctl.tn-m-pctl button{width:36px;height:36px;flex:none;border-radius:18px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.35)}
-.tn-m-pctl input{flex:1;min-width:0;accent-color:#fff;height:28px}
-.tn-m-pctl .t{font-size:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tn-m-pctl.tn-m-pctl button{width:36px;height:36px;margin-bottom:2px;flex:none;border-radius:18px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.35)}
+.tn-m-pseek{flex:1;min-width:0;height:56px;box-sizing:border-box;padding-bottom:6px;display:flex;align-items:flex-end;touch-action:none}
+.tn-m-pseek input{flex:1;min-width:0;margin:0;accent-color:#fff;height:28px;pointer-events:none}
+.tn-m-pctl .t{font-size:12px;line-height:16px;margin-bottom:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .tn-m-seek{position:absolute;top:50%;transform:translateY(-50%);padding:8px 14px;border-radius:20px;background:rgba(0,0,0,.55);color:#fff;font-weight:600;font-size:15px;pointer-events:none;z-index:3;animation:tn-m-fade .65s ease-out forwards}
 .tn-m-seek.l{left:12%}
 .tn-m-seek.r{right:12%}
@@ -659,17 +663,21 @@ function noteAccount(source: MediaSourceInfo, p: Pick<MediaPost, 'id' | 'account
   return key;
 }
 /**
- * The site-account bookmark's glyph: a person badge (+ / ✓), so it never reads as a second Saved bookmark (Saved =
- * the bookmark glyph, kept on this phone; this one = the post bookmarked on the user's own site account).
+ * The site-account bookmark's glyph: a bookmark with an X drawn inside (Kasta 2026-12-11: the old person badge read
+ * as "follow"). Saved = the plain bookmark, kept on this phone; this one = the post bookmarked on the user's own site
+ * account. Outline when off, filled (the X cut dark) when on.
  */
-const ACCOUNT_OFF = 'person.crop.circle.badge.plus';
-const ACCOUNT_ON = 'person.crop.circle.badge.checkmark';
+function accountGlyph(on: boolean, size: number): string {
+  // The X logo (simple-icons, CC0) inside the bookmark, so it never reads as "remove".
+  const mark = `<path transform="translate(8.1 6.4) scale(.325)" fill="${on ? '#1c1c1e' : 'currentColor'}" d="M18.901 1.153h3.68l-8.04 9.19L24 22.846h-7.406l-5.8-7.584-6.638 7.584H.474l8.6-9.83L0 1.154h7.594l5.243 6.932ZM17.61 20.644h2.039L6.486 3.24H4.298Z"/>`;
+  return `<svg class="tn-m-xglyph" width="${size + 3}" height="${size + 3}" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 3h11a1.5 1.5 0 0 1 1.5 1.5V21l-7-4.4L5 21V4.5A1.5 1.5 0 0 1 6.5 3z" fill="${on ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>${mark}</svg>`;
+}
 /** The account-bookmark control's look; `el` keeps its size in data-xsize. */
 function drawAccount(el: HTMLElement): void {
   const key = el.dataset.xsave ?? '';
   const on = accountState.get(key) === true;
   const name = sourceNames.get(key.slice(0, key.indexOf('|'))) ?? 'the site';
-  el.innerHTML = icon(on ? ACCOUNT_ON : ACCOUNT_OFF, Number(el.dataset.xsize) || 17);
+  el.innerHTML = accountGlyph(on, Number(el.dataset.xsize) || 17);
   el.classList.toggle('on', on);
   el.setAttribute('aria-label', on ? `Remove ${name} bookmark` : `Bookmark on ${name}`);
   el.setAttribute('aria-pressed', String(on));
@@ -677,7 +685,7 @@ function drawAccount(el: HTMLElement): void {
 function accountHtml(key: string, size: number, cls: string): string {
   const on = accountState.get(key) === true;
   const name = sourceNames.get(key.slice(0, key.indexOf('|'))) ?? 'the site';
-  return `<span class="${cls}${on ? ' on' : ''}" role="button" tabindex="0" data-xsave="${esc(key)}" data-xsize="${size}" aria-label="${esc(on ? `Remove ${name} bookmark` : `Bookmark on ${name}`)}" aria-pressed="${on}">${icon(on ? ACCOUNT_ON : ACCOUNT_OFF, size)}</span>`;
+  return `<span class="${cls}${on ? ' on' : ''}" role="button" tabindex="0" data-xsave="${esc(key)}" data-xsize="${size}" aria-label="${esc(on ? `Remove ${name} bookmark` : `Bookmark on ${name}`)}" aria-pressed="${on}">${accountGlyph(on, size)}</span>`;
 }
 function drawAccounts(key?: string): void {
   const sel = key ? `[data-xsave="${window.CSS.escape(key)}"]` : '[data-xsave]';
@@ -877,47 +885,86 @@ function setImage(el: HTMLImageElement, url: string, sourceId: string | undefine
 // Video lengths a list didn't show: tiles on screen ask the core (post pages, remembered), a few at a time per source.
 const noLengths = new Set<string>(); // sources whose post pages never had a length (asked twice): stop asking
 const lengthMiss = new Map<string, number>();
-const lengthQueue = new Map<string, Set<string>>();
-const lengthBusy = new Set<string>();
+// Resolutions a list didn't show (owner 2026-12-11: every video tile says 1080p / 4K…): filled the same way.
+const noHeights = new Set<string>();
 let lengthIO: IntersectionObserver | null = null;
-function lengthTiles(sourceId: string, id: string): HTMLElement[] {
-  return [...document.querySelectorAll<HTMLElement>(`.tn-m-tile[data-lsid="${window.CSS.escape(sourceId)}"][data-post="${window.CSS.escape(id)}"]`)];
-}
-function showLength(tile: HTMLElement, sec: number): void {
-  tile.removeAttribute('data-lsid');
+/** The tile's top-right pill (made when the tile has none yet). */
+function metaOf(tile: HTMLElement): HTMLElement {
   let meta = tile.querySelector<HTMLElement>('.tn-m-meta');
   if (!meta) {
     meta = document.createElement('span');
     meta.className = 'tn-m-meta';
     tile.querySelector('img')?.after(meta);
   }
+  // The pill now says "video": drop the bare play pill (kept when it carries a photo count).
+  const pill = tile.querySelector('.tn-m-badge');
+  if (pill && !/\d/.test(pill.textContent ?? '')) pill.remove();
+  return meta;
+}
+function showLength(tile: HTMLElement, sec: number): void {
+  const meta = metaOf(tile);
   if (!meta.textContent?.includes(':')) {
     const t = document.createElement('span');
     t.textContent = formatDuration(sec);
     meta.append(t);
   }
-  // The length pill now says "video": drop the bare play pill (kept when it carries a photo count).
-  const pill = tile.querySelector('.tn-m-badge');
-  if (pill && !/\d/.test(pill.textContent ?? '')) pill.remove();
 }
-function pumpLengths(sourceId: string): void {
-  const q = lengthQueue.get(sourceId);
-  if (!q?.size || lengthBusy.has(sourceId) || noLengths.has(sourceId)) return;
+function showHeight(tile: HTMLElement, h: number, sourceId: string): void {
+  const q = qualityLabel(h);
+  if (!q || tile.querySelector('.tn-m-meta b')) return;
+  const b = document.createElement('b');
+  b.textContent = q;
+  metaOf(tile).prepend(b);
+  // The drawn post too: Save / Download / the feed opened from this tile carry it.
+  const post = tilePosts.get(`${sourceId}|${tile.dataset.post ?? tile.dataset.x ?? ''}`);
+  if (post) post.height = h;
+}
+/** What tiles ask the core for once on screen: data-lsid → media.lengths, data-hsid → media.heights. */
+const FILLS = {
+  lsid: { method: 'media.lengths', stop: noLengths, show: (t: HTMLElement, v: number) => showLength(t, v) },
+  hsid: { method: 'media.heights', stop: noHeights, show: showHeight },
+} as const;
+type FillKey = keyof typeof FILLS;
+/**
+ * Tiles of other screens (ERO Home's grid, by their first class) show a filled-in value their own way; they carry the
+ * same data-lsid / data-hsid and the post id in data-fid.
+ */
+const tileViews = new Map<string, Record<FillKey, (t: HTMLElement, v: number) => void>>();
+export const setTileView = (cls: string, view: Record<FillKey, (t: HTMLElement, v: number) => void>): void => void tileViews.set(cls, view);
+const fillQueue = new Map<string, Set<string>>();
+const fillBusy = new Set<string>();
+function pumpFill(k: FillKey, sourceId: string): void {
+  const f = FILLS[k];
+  const qk = `${k}|${sourceId}`;
+  const q = fillQueue.get(qk);
+  if (!q?.size || fillBusy.has(qk) || f.stop.has(sourceId)) return;
   const ids = [...q].slice(0, 12);
   for (const id of ids) q.delete(id);
-  lengthBusy.add(sourceId);
-  void callCore<Record<string, number>>('media.lengths', { sourceId, ids })
+  fillBusy.add(qk);
+  void callCore<Record<string, number>>(f.method, { sourceId, ids })
     .then((got) => {
-      const n = Object.keys(got).length;
-      lengthMiss.set(sourceId, n ? 0 : (lengthMiss.get(sourceId) ?? 0) + 1);
-      if ((lengthMiss.get(sourceId) ?? 0) >= 2) noLengths.add(sourceId);
-      for (const [id, sec] of Object.entries(got)) for (const t of lengthTiles(sourceId, id)) showLength(t, sec);
-      for (const id of ids) if (!(id in got)) for (const t of lengthTiles(sourceId, id)) t.removeAttribute('data-lsid');
+      if (k === 'lsid') {
+        lengthMiss.set(sourceId, Object.keys(got).length ? 0 : (lengthMiss.get(sourceId) ?? 0) + 1);
+        if ((lengthMiss.get(sourceId) ?? 0) >= 2) noLengths.add(sourceId);
+      }
+      const s = window.CSS.escape(sourceId);
+      for (const id of ids) {
+        const i = window.CSS.escape(id);
+        // Saved's tiles keep the post id in data-x (data-post would open it as a list tile).
+        for (const t of document.querySelectorAll<HTMLElement>(`[data-${k}="${s}"]:is([data-post="${i}"],[data-x="${i}"],[data-fid="${i}"])`)) {
+          t.removeAttribute(`data-${k}`);
+          const v = got[id];
+          const own = tileViews.get(t.classList[0] ?? '');
+          if (v === undefined) continue;
+          if (own) own[k](t, v);
+          else f.show(t, v, sourceId);
+        }
+      }
     })
-    .catch(() => noLengths.add(sourceId))
+    .catch(() => f.stop.add(sourceId))
     .finally(() => {
-      lengthBusy.delete(sourceId);
-      setTimeout(() => pumpLengths(sourceId), 50);
+      fillBusy.delete(qk);
+      setTimeout(() => pumpFill(k, sourceId), 50);
     });
 }
 function watchLengths(root: ParentNode): void {
@@ -928,19 +975,22 @@ function watchLengths(root: ParentNode): void {
         if (!e.isIntersecting) continue;
         const el = e.target as HTMLElement;
         lengthIO?.unobserve(el);
-        const sid = el.dataset.lsid;
-        const id = el.dataset.post;
-        if (!sid || !id) continue;
-        let q = lengthQueue.get(sid);
-        if (!q) lengthQueue.set(sid, (q = new Set()));
-        q.add(id);
-        touched.add(sid);
+        const id = el.dataset.post ?? el.dataset.x ?? el.dataset.fid;
+        for (const k of ['lsid', 'hsid'] as const) {
+          const sid = el.dataset[k];
+          if (!sid || !id) continue;
+          const qk = `${k}|${sid}`;
+          let q = fillQueue.get(qk);
+          if (!q) fillQueue.set(qk, (q = new Set()));
+          q.add(id);
+          touched.add(qk);
+        }
       }
-      for (const sid of touched) pumpLengths(sid);
+      for (const qk of touched) pumpFill(qk.slice(0, 4) as FillKey, qk.slice(5));
     },
     { rootMargin: '200px' },
   );
-  for (const el of root.querySelectorAll<HTMLElement>('.tn-m-tile[data-lsid]')) lengthIO.observe(el);
+  for (const el of root.querySelectorAll<HTMLElement>('[data-lsid],[data-hsid]')) lengthIO.observe(el);
 }
 function watchTile(el: HTMLElement): void {
   if (!lengthIO) watchLengths(document.createElement('div'));
@@ -952,9 +1002,8 @@ new MutationObserver((records) => {
   for (const r of records) {
     for (const n of r.addedNodes) {
       if (!(n instanceof HTMLElement)) continue;
-      if (n.classList.contains('tn-m-tile')) {
-        if (n.dataset.lsid) watchTile(n);
-      } else if (n.firstElementChild) watchLengths(n);
+      if (n.dataset.lsid || n.dataset.hsid) watchTile(n);
+      else if (n.firstElementChild) watchLengths(n);
     }
   }
 }).observe(document.documentElement, { childList: true, subtree: true });
@@ -1544,6 +1593,7 @@ function postTile(p: MediaPost, resume?: number, source?: MediaSourceInfo): stri
   const len = lengthOf(p);
   // A video the list shows no length for: the tile asks the core for it once it comes on screen (lengthWatch).
   const needLen = source && p.hasVideo && len === undefined && !noLengths.has(source.id) ? ` data-lsid="${esc(source.id)}"` : '';
+  const needHeight = source && p.hasVideo && p.height === undefined && !noHeights.has(source.id) ? ` data-hsid="${esc(source.id)}"` : '';
   const q = qualityLabel(p.height);
   // Videos: the length (and quality) pill says "video" already; the play pill shows only when neither is known.
   const meta = q || len !== undefined ? `<span class="tn-m-meta">${q ? `<b>${q}</b>` : ''}${len !== undefined ? `<span>${formatDuration(len)}</span>` : ''}</span>` : '';
@@ -1556,7 +1606,7 @@ function postTile(p: MediaPost, resume?: number, source?: MediaSourceInfo): stri
       ? ''
       : `<span class="tn-m-badge">${icon('play.fill', 11)}</span>`;
   const spoken = `${len !== undefined ? `, ${Math.max(1, Math.round(len / 60))} minutes` : ''}${q ? `, ${q}` : ''}`;
-  return `<button type="button" class="tn-m-tile" data-post="${esc(p.id)}"${needLen} aria-label="${esc(p.title)}${p.hasVideo ? ', video' : ''}${spoken}">${img(p.cover, '', relay)}${badge}${meta}<span class="tn-m-cap">${esc(p.title)}</span>${save}${resume ? `<span class="tn-m-resume" style="width:${Math.round(Math.min(1, resume) * 100)}%"></span>` : ''}</button>`;
+  return `<button type="button" class="tn-m-tile" data-post="${esc(p.id)}"${needLen}${needHeight} aria-label="${esc(p.title)}${p.hasVideo ? ', video' : ''}${spoken}">${img(p.cover, '', relay)}${badge}${meta}<span class="tn-m-cap">${esc(p.title)}</span>${save}${resume ? `<span class="tn-m-resume" style="width:${Math.round(Math.min(1, resume) * 100)}%"></span>` : ''}</button>`;
 }
 
 function groupCard(g: GroupCard, relay?: string): string {
@@ -3237,6 +3287,15 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
             .then((upscale) => playNative({ url: st.url, headers: st.headers ?? {}, startAt: el.currentTime, upscale, ...(st.retag ? { retag: true } : {}) }))
             .then(() => undefined),
       });
+      // A starving buffer pauses cleanly with the spinner (never a slow-motion picture), plays on at 3 s ahead.
+      guardStarvation(el, {
+        wanted: () => !closed && video === el && el.isConnected,
+        onHold: () => {
+          msg.innerHTML = '<span class="spin"></span>';
+          box?.append(msg);
+        },
+        onResume: () => msg.remove(),
+      });
       el.src = pageUrl(s) ?? s.url;
       box.querySelector('img')?.remove();
       box.prepend(el);
@@ -3261,7 +3320,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     box.querySelector('.tn-m-pctl')?.remove();
     const bar = document.createElement('div');
     bar.className = 'tn-m-pctl';
-    bar.innerHTML = `<button type="button" data-pmute aria-label="Sound"></button><input type="range" min="0" max="1000" value="0" step="1" aria-label="Position" data-pseek><span class="t" data-ptime>0:00</span>${source.accountSave ? `<button type="button" data-xsave="${esc(`${source.id}|${post.id}`)}" data-xsize="18"></button>` : ''}<button type="button" data-psave aria-label="Save"></button><button type="button" data-pfull aria-label="Full screen">${icon('arrow.up.left.and.arrow.down.right', 18)}</button>`;
+    bar.innerHTML = `<button type="button" data-pmute aria-label="Sound"></button><span class="tn-m-pseek" data-pseekw><input type="range" min="0" max="1000" value="0" step="1" aria-label="Position" data-pseek></span><span class="t" data-ptime>0:00</span>${source.accountSave ? `<button type="button" data-xsave="${esc(`${source.id}|${post.id}`)}" data-xsize="18"></button>` : ''}<button type="button" data-psave aria-label="Save"></button><button type="button" data-pfull aria-label="Full screen">${icon('arrow.up.left.and.arrow.down.right', 18)}</button>`;
     box.append(bar);
     const mute = bar.querySelector('[data-pmute]') as HTMLButtonElement;
     const full = bar.querySelector('[data-pfull]') as HTMLButtonElement;
@@ -3290,7 +3349,10 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       range.value = String(Math.round((el.currentTime / el.duration) * 1000));
       time.textContent = `${formatDuration(el.currentTime)} / ${formatDuration(el.duration)}`;
     });
-    el.addEventListener('pause', () => box.classList.add('is-paused'));
+    // A starvation hold (starve-guard.ts) shows the spinner, not the paused state.
+    el.addEventListener('pause', () => {
+      if (!el.dataset.starveHold) box.classList.add('is-paused');
+    });
     el.addEventListener('play', () => box.classList.remove('is-paused'));
     range.addEventListener('input', () => {
       dragging = true;
@@ -3304,6 +3366,37 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       dragging = false;
       framePreview(bar, el).hide();
       if (Number.isFinite(el.duration)) el.currentTime = (Number(range.value) / 1000) * el.duration;
+    });
+    // The timeline's touch band (owner, 2026-12-11: grabbing it at the screen's edge swiped the app away): the line and
+    // buttons sit 24 pt up (in full screen above the home-indicator inset); a 56 pt band (36 above the line, 20 below)
+    // takes the touch anywhere along it, not only on the knob (the input itself takes none). Drag; let go to jump.
+    const band = bar.querySelector('[data-pseekw]') as HTMLElement;
+    let held = -1;
+    const seekAt = (x: number): void => {
+      const rr = range.getBoundingClientRect();
+      range.value = String(Math.round(Math.max(0, Math.min(1, (x - rr.left) / Math.max(1, rr.width))) * 1000));
+      range.dispatchEvent(new Event('input'));
+    };
+    band.addEventListener('pointerdown', (ev) => {
+      if (!Number.isFinite(el.duration) || el.duration <= 0) return;
+      ev.preventDefault();
+      held = ev.pointerId;
+      band.setPointerCapture(ev.pointerId);
+      seekAt(ev.clientX);
+    });
+    band.addEventListener('pointermove', (ev) => {
+      if (ev.pointerId === held) seekAt(ev.clientX);
+    });
+    band.addEventListener('pointerup', (ev) => {
+      if (ev.pointerId !== held) return;
+      held = -1;
+      range.dispatchEvent(new Event('change'));
+    });
+    band.addEventListener('pointercancel', (ev) => {
+      if (ev.pointerId !== held) return;
+      held = -1;
+      dragging = false;
+      framePreview(bar, el).hide();
     });
     mute.addEventListener('click', (ev) => {
       ev.stopPropagation();
@@ -3368,7 +3461,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     // One listener per player box (a retry wires a new video into the same box).
     playerTaps.set(box, (ev) => {
       if (!box.classList.contains('is-bare')) hideLater();
-      if ((ev.target as Element).closest('button, input, .msg')) return;
+      if ((ev.target as Element).closest('button, input, [data-pseekw], .msg')) return;
       taps(ev);
     });
     if (!box.dataset.wired) {
@@ -4108,6 +4201,10 @@ function resolvedPut(k: string, st: MediaStream): void {
 }
 /** Slow network: the browser says so (Save Data, 2G/3G), or the last two reels each took over 1.5 s to start. */
 const startTimes: number[] = [];
+/** Seconds the reel on screen must have buffered ahead before its neighbours start buffering. */
+const WARM_AHEAD_S = 8;
+/** Longest a playing reel without buffer info keeps its neighbours waiting (ms). */
+const WARM_MAX_WAIT_MS = 4000;
 function slowNet(): boolean {
   const c = (navigator as Navigator & { connection?: { effectiveType?: string; saveData?: boolean } }).connection;
   if (c && (c.saveData === true || /(^|-)2g$|^3g$/.test(c.effectiveType ?? ''))) return true;
@@ -4848,7 +4945,7 @@ export function openSaved(): Panel {
     .map((k) => `<button type="button" class="tn-m-chip${k === kind ? ' on' : ''}" data-skind="${k}">${{ all: 'All', video: 'Videos', photo: 'Photos', both: 'Both' }[k]}</button>`)
     .join('')}${
     acctSources.length
-      ? `<span class="tn-m-chipsep" aria-hidden="true"></span><button type="button" class="tn-m-chip" data-sacct="only" aria-pressed="false">${esc(acctName)}</button><button type="button" class="tn-m-chip" data-sacct="none" aria-pressed="false">No ${esc(acctName)}</button>`
+      ? `</div><div class="tn-m-chips tn-m-acct"><button type="button" class="tn-m-chip" data-sacct="only" aria-pressed="false">Only ${esc(acctName)}</button><button type="button" class="tn-m-chip" data-sacct="none" aria-pressed="false">No ${esc(acctName)}</button>`
       : ''
   }</div><div class="tn-m-dlall"><button type="button" class="btn alt" data-dlall></button><span data-dlall-note></span></div><div class="tn-m-dlall" data-gone-note hidden><span data-gone-text></span><button type="button" class="btn alt" data-gone-remove>Remove</button></div><div data-saved><div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(6)}</div></div>`;
   /** No chip picked: the list is read from the core a page at a time (5,000 saved posts are never sent at once). */
@@ -5481,6 +5578,8 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     record(i, v, true);
     rescues.get(v)?.stop();
     rescues.delete(v);
+    guards.get(v)?.stop();
+    guards.delete(v);
     sharpeners.get(v)?.stop();
     sharpeners.delete(v);
     v.pause();
@@ -5505,6 +5604,8 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   const lookupRetried = new Set<number>();
   /** Each mounted video's recovery chain. */
   const rescues = new Map<HTMLVideoElement, Rescue>();
+  /** Each mounted video's starvation guard (starve-guard.ts: a clean pause + spinner instead of slow motion). */
+  const guards = new Map<HTMLVideoElement, StarveGuard>();
   /**
    * Videos are kept from one behind to two ahead of the one on screen (a fast double swipe lands on a warm one); on a
    * slow network only one ahead, so the next reel gets the whole connection.
@@ -5533,6 +5634,49 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     resolveQ.length = 0;
     for (const j of [i + 1, i + 2, i - 1, i + 3, i + 4]) if (j >= 0 && j < posts.length && !streams.has(j)) resolveQ.push(j);
     pumpResolve();
+  };
+  /**
+   * Warm-ups share the connection with the reel on screen, so they start only once it has WARM_AHEAD_S buffered ahead
+   * (or all of it): on a slow network the playing video is never starved by its neighbours (a starved video drops
+   * frames: the "slow motion" look). One poll loop per reel on screen; on a fast network it passes within a moment.
+   */
+  let warmFor = -1;
+  const scheduleWarm = (i: number): void => {
+    if (warmFor === i) return;
+    warmFor = i;
+    const since = performance.now();
+    const tick = (): void => {
+      if (closed || active !== i) {
+        if (warmFor === i) warmFor = -1;
+        return;
+      }
+      const v = slideOf(i)?.querySelector('video') ?? null;
+      const ahead = v ? bufferedAhead(v) : 0;
+      // No buffer info from the player (NaN): its own "can play through" stands in. A reel that failed has nothing to
+      // protect (its neighbours warm now), and one that plays without ever reporting a buffer gets them after
+      // WARM_MAX_WAIT_MS as long as it isn't starving right then.
+      const failed = !!v?.error;
+      const waited = performance.now() - since > WARM_MAX_WAIT_MS && !!v && v.readyState >= 3 && Number.isNaN(ahead);
+      if (!failed && !waited && (!v || (Number.isNaN(ahead) ? v.readyState < 4 : ahead < WARM_AHEAD_S))) {
+        window.setTimeout(tick, 300);
+        return;
+      }
+      warmFor = -1;
+      void play(i + 1, true);
+      if (slowNet()) return;
+      void play(i + 2, true);
+      if (i > 0) void play(i - 1, true);
+    };
+    window.setTimeout(tick, 120);
+  };
+  /** The reel on screen stalled: neighbours still downloading are dropped (the whole connection goes to it); they warm again once it is safe. */
+  const yieldTo = (i: number): void => {
+    for (const j of [...withVideo]) {
+      if (j === i) continue;
+      const w = slideOf(j)?.querySelector('video');
+      if (w && bufferedAhead(w) !== Infinity) unload(j);
+    }
+    scheduleWarm(i);
   };
   /** The reel on screen and when it got there: its time to the first frame tells a slow network apart. */
   let startFor = -1;
@@ -5609,7 +5753,9 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
         }
       });
       v.addEventListener('waiting', () => {
-        if (active === i) showState(el, '<span class="spin"></span>');
+        if (active !== i) return;
+        showState(el, '<span class="spin"></span>');
+        if (!posts[i]?.local) yieldTo(i);
       });
       // The total length as soon as the video knows it (lists without a length show it too).
       const tl = el.querySelector<HTMLElement>('.tn-m-stime');
@@ -5673,6 +5819,21 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
               .then(() => undefined),
         }),
       );
+      // A starving buffer pauses cleanly with the spinner (never a slow-motion picture) and plays on at 3 s ahead;
+      // downloads play from the phone and are never held.
+      if (!x?.local) {
+        guards.set(
+          v,
+          guardStarvation(v, {
+            wanted: () => !closed && active === i && vv.isConnected,
+            onHold: () => {
+              showState(el, '<span class="spin"></span>');
+              yieldTo(i);
+            },
+            onResume: () => showState(el, ''),
+          }),
+        );
+      }
       fitTall(v, el);
       const playUrl = pageUrl(s) ?? s.url;
       corsForLocal(v, playUrl);
@@ -5737,18 +5898,12 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       if (i >= posts.length - 8) void more();
       return;
     }
-    const slow = slowNet();
-    if (slow) lowerGridImages();
+    if (slowNet()) lowerGridImages();
     window.setTimeout(() => {
       if (closed || active !== i) return;
       for (const j of [...withVideo]) if (!keeps(j)) unload(j);
-      void play(i + 1, true);
     }, 120);
-    window.setTimeout(() => {
-      if (closed || active !== i || slow) return;
-      void play(i + 2, true);
-      if (i > 0) void play(i - 1, true);
-    }, 400);
+    scheduleWarm(i);
     // Well ahead of the end (the core keeps reading as further offsets are asked for).
     if (i >= posts.length - 8) void more();
   };

@@ -99,8 +99,13 @@ export interface MediaPost {
   photoCount?: number;
   /** Video length in seconds (tile badge, length filter). */
   durationSec?: number;
-  /** Best video height in pixels, e.g. 1080 (tile badge, quality filter). */
+  /** Best video size in pixels as its shorter side, e.g. 1080 for 1920x1080 and for a vertical 1080x1920 (tile badge "1080p", quality filter). */
   height?: number;
+  /**
+   * Width in pixels of that same video, when the adapter knows both sides: the app then keeps min(width, height) as
+   * `height` (so an adapter may pass a raw 1080x1920 as width 1080 + height 1920) and drops `width`.
+   */
+  width?: number;
   /** View count, when the site shows one. */
   views?: number;
   /** Likes or rating, 0-100 (percent), when the site shows one. */
@@ -176,6 +181,12 @@ export interface MediaAdapter {
   latestLabel?: string;
   /** The site's own search order is best (personal ranking): the app never swaps in a most-popular sort. */
   keepsOrder?: boolean;
+  /**
+   * Its default in ERO › Home's merged grid (Settings › ERO › Home Feed): false = left out (a source with so many posts
+   * it would flood it), or { videos, photos } for one kind only. It stays everywhere else; the user's own Videos /
+   * Photos switches override it either way.
+   */
+  homeFeed?: boolean | { videos?: boolean; photos?: boolean };
   /**
    * Post pages the app may open per list page (and per tile-length request) to learn lengths or photo counts the
    * list didn't show (default 24 per page, 12 per request). 0 = the lists already carry everything the site knows

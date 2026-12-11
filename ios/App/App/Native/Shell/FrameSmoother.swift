@@ -312,6 +312,14 @@ final class VideoPipeline: @unchecked Sendable {
         }
     }
 
+    /// The overlay stepped aside (slow network): the kept frames go, so nothing stale is shown or interpolated later.
+    func reset() {
+        queue.async { [self] in
+            ring.clear()
+            lastShown = -1
+        }
+    }
+
     /// Smoothing stopped for this video: its session goes (the ring and the scaler stay).
     func endSmoothing() {
         queue.async { [self] in interpolator.end() }

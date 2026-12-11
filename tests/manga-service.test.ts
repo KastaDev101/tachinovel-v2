@@ -6,6 +6,8 @@ import { describe, expect, it } from 'vitest';
 import type { FileStore } from '@v1/shared/contracts/platform.ts';
 import * as lib from '../src/core/lazy/manga-host.ts';
 import { MangaService, mangaWireError, newestFirst, type MangaServiceDeps } from '../src/core/manga/service.ts';
+import { ResultCache } from '../src/core/net/result-cache.ts';
+import { Prefetcher } from '../src/core/net/prefetch.ts';
 import { DEMO_FILTERS, DEMO_SOURCE_JSON, demoAix, demoSourceWasm, fakeSite, makeZip } from './helpers/aidoku-demo-source.ts';
 
 function store(): FileStore & { files: Map<string, string> } {
@@ -53,7 +55,7 @@ const JS_SOURCE = `module.exports = { format: 'tachinovel-manga/1', create(ctx) 
 
 const b64 = (s: string): string => Buffer.from(s, 'utf8').toString('base64');
 
-function setup(opts: { local?: ReturnType<typeof store>; synced?: ReturnType<typeof store>; bundled?: Record<string, string>; warmPasses?: boolean } = {}) {
+function setup(opts: { local?: ReturnType<typeof store>; synced?: ReturnType<typeof store>; bundled?: Record<string, string>; warmPasses?: boolean; net?: MangaServiceDeps['net'] } = {}) {
   const site = fakeSite();
   const local = opts.local ?? store();
   const synced = opts.synced ?? store();
@@ -62,15 +64,18 @@ function setup(opts: { local?: ReturnType<typeof store>; synced?: ReturnType<typ
   const cookies = new Map<string, string>();
   const warmed: string[] = [];
   const checks: string[] = [];
+  const gets: string[] = [];
   const deps: MangaServiceDeps = {
     local,
     synced,
     loadLib: () => Promise.resolve(lib),
     get: (url) => {
+      gets.push(url);
       const r = site.get(url);
       return Promise.resolve({ status: r.status, url, text: r.body, headers: {} });
     },
     getBytes: (req) => {
+      gets.push(req.url);
       if (req.url.includes('/broken/')) return Promise.resolve({ status: 404, url: req.url, headers: { 'content-type': 'text/html' }, base64: b64('<html>gone</html>') });
       if (/\.(jpg|webp)$/.test(req.url)) return Promise.resolve({ status: 200, url: req.url, headers: { 'content-type': 'image/jpeg' }, base64: b64('JPEG') });
       const r = site.get(req.url);
@@ -94,12 +99,37 @@ function setup(opts: { local?: ReturnType<typeof store>; synced?: ReturnType<typ
       return Promise.resolve(true);
     },
     ...(bundled ? { readBundled: (rel: string) => bundled[rel] ?? null } : {}),
+    ...(opts.net ? { net: opts.net } : {}),
   };
   const svc = new MangaService(deps);
-  return { svc, site, local, synced, warmed, checks, tick: (ms: number) => (now += ms) };
+  return { svc, site, local, synced, warmed, checks, gets, tick: (ms: number) => (now += ms) };
 }
 
 const tower = { key: 'moon-tower', title: 'Moon Tower' };
+
+describe('MangaService parsed-result cache + idle prefetch', () => {
+  it('a revisit and a prefetched series cost no site request', async () => {
+    const timers = { set: (ms: number, cb: () => void) => setTimeout(cb, ms) as unknown as number, clear: (id: number) => clearTimeout(id) };
+    const net = { results: new ResultCache({ now: () => Date.now() }), prefetch: new Prefetcher(() => Date.now(), timers) };
+    const { svc, gets } = setup({ net });
+    await svc.add({ aixBase64: Buffer.from(demoAix()).toString('base64') });
+    await svc.list({ sourceId: 'test.demo', listing: 'popular' });
+    const n = gets.length;
+    expect((await svc.list({ sourceId: 'test.demo', listing: 'popular' })).entries).toHaveLength(3);
+    expect(gets.length).toBe(n);
+    // The tile on screen, prefetched: opening it afterwards reads nothing from the site.
+    expect((await svc.prefetch({ sourceId: 'test.demo', kind: 'series', items: [tower] })).queued).toBe(2);
+    for (let i = 0; i < 40 && net.prefetch.waiting() > 0; i++) await new Promise((r) => setTimeout(r, 50));
+    await new Promise((r) => setTimeout(r, 100));
+    const m = gets.length;
+    expect(m).toBeGreaterThan(n);
+    await svc.details('test.demo', tower);
+    await svc.chapters('test.demo', tower);
+    expect(gets.length).toBe(m);
+    // Already fresh: nothing queued.
+    expect((await svc.prefetch({ sourceId: 'test.demo', kind: 'series', items: [tower] })).queued).toBe(0);
+  });
+});
 
 describe('MangaService', () => {
   it('installs an Aidoku package and a JS adapter; lists, removes', async () => {

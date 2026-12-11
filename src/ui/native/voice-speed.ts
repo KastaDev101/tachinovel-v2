@@ -11,7 +11,7 @@
 import type { PluginListenerHandle } from '@capacitor/core';
 import { ExpressiveVoice } from './expressive-lab.ts';
 import { isDeveloper } from './dev-flags.ts';
-import { copyText } from './voice-test.ts';
+import { copyText } from './copy-text.ts';
 import { esc, panel, toast, verdict } from './panel.ts';
 
 type Obj = Record<string, unknown>;

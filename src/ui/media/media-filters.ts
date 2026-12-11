@@ -138,12 +138,17 @@ export function formatDuration(sec: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${r}` : `${m}:${r}`;
 }
 
-/** Tile badge for a video height: 4K / 1080p / 720p, nothing below HD. */
+/**
+ * Tile badge for a video's resolution (owner 2026-12-11: every video tile shows it). `height` is the shorter side (a
+ * 1080x1920 reel is "1080p"); MediaPost.height. 8K / 4K / 1440p / 1080p / 720p, below that the nearest common step.
+ */
 export function qualityLabel(height: number | undefined): string | null {
-  if (height === undefined) return null;
+  if (height === undefined || !Number.isFinite(height) || height < 100) return null;
+  if (height >= 4000) return '8K';
   if (height >= 2000) return '4K';
   if (height >= 1400) return '1440p';
   if (height >= 1000) return '1080p';
   if (height >= 700) return '720p';
-  return null;
+  for (const step of [540, 480, 360, 240]) if (height >= step * 0.9) return `${step}p`;
+  return '144p';
 }

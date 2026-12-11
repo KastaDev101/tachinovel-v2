@@ -4,7 +4,8 @@
  * tiny generated test video, so the ERO tab can be crawled with no network.
  *
  * The data covers every gallery code path: video and photo posts, videos with and without a length on the
- * list (so tiles fetch the missing ones; Gallery Two never states a length, so it is read from the video), several qualities, views and ratings (most-popular-first), people
+ * list (so tiles fetch the missing ones; Gallery Two never states a length, so it is read from the video), several qualities
+ * (Gallery Two leaves the 4K one off its list, so tiles ask media.heights and its post page says 2160), views and ratings (most-popular-first), people
  * and genres, an AI-tagged post (hidden by default), long titles, multi-video posts and paging.
  */
 import { readFileSync } from 'node:fs';
@@ -72,7 +73,7 @@ export function galleryAdapter(id: string, name: string, variant: number): strin
       date: new Date(NOW - i * DAY * 2).toISOString(), views: ((i * 7919 + V * 31) % 997) * 113, rating: 40 + ((i * 37 + V) % 60),
       groups: [{ kind: 'person', id: 'a' + (i % 8), name: people[i % 8] }, { kind: 'genre', id: 'g' + (i % 6), name: genres[i % 6] }] };
     if (V === 0 && i % 5 === 2) p.accountSaved = true;
-    if (video) { if (V === 0 && i % 4 !== 1) p.durationSec = 45 + ((i * 53) % 1500); p.height = [480, 720, 1080, 2160][i % 4]; }
+    if (video) { if (V === 0 && i % 4 !== 1) p.durationSec = 45 + ((i * 53) % 1500); if (V === 0 || i % 4 !== 3) p.height = [480, 720, 1080, 2160][i % 4]; }
     else p.photoCount = 8 + (i % 20);
     return p;
   };
@@ -150,7 +151,7 @@ export function galleryAdapter(id: string, name: string, variant: number): strin
       const n = Number(pid.slice(1));
       const photos = p.hasVideo ? (n % 2 ? Array.from({ length: 5 }, (_, k) => ({ url: SITE + '/p/' + (n * 10 + k) + '.png', width: 180, height: 270 })) : []) : Array.from({ length: p.photoCount }, (_, k) => ({ url: SITE + '/p/' + (n * 10 + k) + '.png', width: 180, height: 270 }));
       const videos = p.hasVideo ? Array.from({ length: n % 2 ? 3 : 1 }, (_, k) => ({ ref: 'v' + n + '-' + k, title: 'Clip ' + (k + 1), durationSec: 30 + k * 47 })) : [];
-      return { ...p, durationSec: p.hasVideo && V === 0 ? 45 + ((n * 53) % 1500) : undefined, photos, videos, url: SITE + '/post/' + pid };
+      return { ...p, durationSec: p.hasVideo && V === 0 ? 45 + ((n * 53) % 1500) : undefined, ...(p.hasVideo ? { height: [480, 720, 1080, 2160][n % 4] } : {}), photos, videos, url: SITE + '/post/' + pid };
     },
     ...(V === 0 ? { async bookmark(pid, on) { bookmarkCalls.push(pid + ':' + (on ? 'on' : 'off')); const p = all.find((x) => x.id === pid); if (p) p.accountSaved = !!on; } } : {}),
     async resolveVideo(ref) {

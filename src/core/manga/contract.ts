@@ -554,6 +554,15 @@ export interface MangaMethods {
    * asked for it, else the source's site.
    */
   'manga.verify': { args: { sourceId: string; url?: string }; result: { passed: boolean } };
+  /**
+   * Idle prefetch so the next screen opens at once (lowest priority, only while the source is idle, dropped when
+   * `scope` changes): 'list' = page `page` of a listing/search; 'series' = details + chapter list of `items` (max 6);
+   * 'chapter' = the page list of `chapter` (answered, so the reader can warm its first images).
+   */
+  'manga.prefetch': {
+    args: { sourceId: string; scope?: string; kind: 'list' | 'series' | 'chapter'; listing?: string; query?: string; page?: number; filters?: MangaFilterValue[]; items?: MangaEntry[]; manga?: MangaEntry; chapter?: MangaChapter };
+    result: { queued: number; pages?: MangaPage[] | null };
+  };
   'manga.library.get': { args: void; result: MangaLibrary };
   'manga.library.add': { args: { sourceId: string; manga: MangaEntry; categories?: string[] }; result: MangaLibraryEntry };
   'manga.library.remove': { args: { sourceId: string; key: string }; result: { removed: boolean } };

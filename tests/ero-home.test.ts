@@ -7,10 +7,11 @@
 import { describe, expect, it } from 'vitest';
 import type { FileStore } from '@v1/shared/contracts/platform.ts';
 import { MEDIA_FORMAT, type MediaPost } from '../src/core/media/contract.ts';
-import { countNew, homeTypeMatch, homeTypeOf, isCosPost, startOfDay } from '../src/core/media/home.ts';
+import { countNew, homeChoices, homeKindShown, homeKindsOf, homeTypeMatch, homeTypeOf, isCosPost, startOfDay } from '../src/core/media/home.ts';
 import { createMediaAdapter, type MediaHostDeps } from '../src/core/media/host.ts';
 import { MediaService } from '../src/core/media/service.ts';
-import { genreCount, type HomeFeedPage, mergeNewest, newLabel, pickGenres, Rounds, subtitleText, timeLeft } from '../src/ui/ero-home/model.ts';
+import { collectBackup, restoreBackup } from '../src/core/backup/sections.ts';
+import { genreCount, homeFeedOff, homeGridSources, type HomeFeedPage, mergeNewest, newLabel, pickGenres, Rounds, subtitleText, timeLeft } from '../src/ui/ero-home/model.ts';
 import type { GenreEntry, MediaSourceInfo } from '../src/ui/media/media-ui.ts';
 
 const DAY = 86_400_000;
@@ -71,7 +72,7 @@ const SRC = (id: string, total = 30, dated = true) => `module.exports = { format
     async resolveVideo() { return { url: 'https://${id}.test/v.mp4', type: 'mp4' }; },
   }; } };`;
 
-function setup(): { svc: MediaService; clock: { t: number }; offline: Set<string>; asked: string[] } {
+function setup(): { svc: MediaService; clock: { t: number }; offline: Set<string>; asked: string[]; local: ReturnType<typeof store> } {
   const clock = { t: NOW };
   const offline = new Set<string>();
   const asked: string[] = [];
@@ -92,8 +93,9 @@ function setup(): { svc: MediaService; clock: { t: number }; offline: Set<string
         label,
       ),
   };
+  const local = store();
   const svc = new MediaService({
-    local: store(),
+    local,
     synced: store(),
     loadLib: () => Promise.resolve(lib),
     get: (url) => {
@@ -110,7 +112,7 @@ function setup(): { svc: MediaService; clock: { t: number }; offline: Set<string
     now: () => clock.t,
     limits: { callMs: 2000, lookupMs: 150, progressMs: 10_000, batchMs: 20 },
   });
-  return { svc, clock, offline, asked };
+  return { svc, clock, offline, asked, local };
 }
 
 const ids = (items: { id: string }[]): string[] => items.map((x) => x.id);
@@ -373,5 +375,198 @@ describe('ERO Home UI model', () => {
     expect(second.items.map((x) => x.source.id).sort()).toEqual(['s0', 's1', 's2', 's4', 's5']);
     expect(second.hasNext).toBe(false);
     expect(pages.s3).toBe(1);
+  });
+});
+
+/**
+ * Settings › ERO › Home Feed (owner, 2026-12-11): per source, which kinds of its posts go into the Home's merged grid
+ * (New Today / Earlier, its Watch card art, the "N new" it reads), as Videos / Photos switches; it stays everywhere
+ * else. Default every post; an adapter may declare homeFeed: false (both off); the user's choice overrides it and is
+ * kept by id through an update, a reinstall, a restart and a backup. The first stored format (homeOff / homeOn) migrates.
+ */
+describe('Home Feed (media.setHomeFeed, prefs home)', () => {
+  /** SRC with "Both" posts: video post i with i % 4 = 1 also has 3 photos. */
+  const BOTH = (id: string, extra = ''): string => SRC(id).replace('{ durationSec: 60 + i, height: 1080 }', '{ durationSec: 60 + i, height: 1080, ...(i % 4 === 1 ? { photoCount: 3 } : {}) }').replace("version: '1.0.0',", `version: '1.0.0',${extra}`);
+  const kindOf = (p: MediaPost): 'video' | 'photo' | 'both' => (!p.hasVideo ? 'photo' : (p.photoCount ?? 0) > 0 ? 'both' : 'video');
+  const flag = async (svc: MediaService, id: string): Promise<{ videos: boolean; photos: boolean } | undefined> => (await svc.sources()).find((s) => s.id === id)?.homeFeed;
+  async function gridAll(svc: MediaService, id: string, type = 'all'): Promise<MediaPost[]> {
+    const out: MediaPost[] = [];
+    for (let n = 1; n < 20; n++) {
+      const r = await svc.homeFeed(id, type, n, { grid: true });
+      out.push(...r.items);
+      if (!r.hasNext) break;
+    }
+    return out;
+  }
+
+  it('the rule on each post’s own data: all four combinations, a Both post shows when either is on', () => {
+    const video = { hasVideo: true };
+    const photo = { hasVideo: false, photoCount: 8 };
+    const both = { hasVideo: true, photoCount: 3 };
+    const table: [boolean, boolean, boolean, boolean, boolean][] = [
+      // videos, photos → video, photo, both
+      [true, true, true, true, true],
+      [true, false, true, false, true],
+      [false, true, false, true, true],
+      [false, false, false, false, false],
+    ];
+    for (const [videos, photos, v, ph, b] of table) {
+      const k = { videos, photos };
+      expect([homeKindShown(video, k), homeKindShown(photo, k), homeKindShown(both, k)], JSON.stringify(k)).toEqual([v, ph, b]);
+    }
+    expect(homeKindsOf(false)).toEqual({ videos: false, photos: false });
+    expect(homeKindsOf({ photos: false })).toEqual({ videos: true, photos: false });
+    expect(homeKindsOf('x')).toBeUndefined();
+    // The first format migrates; `home` wins for an id in both.
+    expect(homeChoices({ homeOff: ['a', 'b'], homeOn: ['c'], home: { b: { videos: true, photos: false }, d: 'bad' } })).toEqual({
+      a: { videos: false, photos: false },
+      b: { videos: true, photos: false },
+      c: { videos: true, photos: true },
+    });
+  });
+
+  it('the grid gets only the kinds let in; the source’s own lists and the Watch feed keep everything', async () => {
+    const { svc } = setup();
+    await svc.add({ code: BOTH('s1') }, { silent: true });
+    const every = await gridAll(svc, 's1');
+    expect(new Set(every.map(kindOf))).toEqual(new Set(['video', 'photo', 'both']));
+    for (const [videos, photos] of [[true, true], [true, false], [false, true], [false, false]] as const) {
+      expect(await svc.setHomeFeed('s1', { videos, photos })).toEqual({ sourceId: 's1', homeFeed: { videos, photos } });
+      const got = await gridAll(svc, 's1');
+      const want = every.filter((p) => homeKindShown(p, { videos, photos }));
+      expect(ids(got).sort(), `${videos}/${photos}`).toEqual(ids(want).sort());
+      for (const p of got) expect(kindOf(p) === 'video' ? videos : kindOf(p) === 'photo' ? photos : videos || photos).toBe(true);
+      // Untouched elsewhere: the Watch feed's pages (no grid flag) and the source's own list.
+      expect(ids(await allPages(svc, 's1', 'all')).sort()).toEqual(ids(every).sort());
+      expect((await svc.latest('s1', 1, 'all')).items.length).toBeGreaterThan(0);
+    }
+    // The other setter fields keep their value; `on` sets both (the first call format).
+    await svc.setHomeFeed('s1', { videos: true });
+    expect(await flag(svc, 's1')).toEqual({ videos: true, photos: false });
+    await svc.setHomeFeed('s1', { on: true });
+    expect(await flag(svc, 's1')).toBeUndefined();
+    await expect(svc.setHomeFeed('nope', { videos: false })).rejects.toThrow();
+  });
+
+  it('"new" counts only the kinds let in', async () => {
+    const { svc, clock } = setup();
+    await svc.add({ code: BOTH('s1') }, { silent: true });
+    clock.t = NOW - 9 * DAY;
+    await svc.markSeen('s1');
+    clock.t = NOW;
+    const fresh = async (): Promise<number | undefined> => (await svc.homeFeed('s1', 'all', 1, { grid: true, refresh: true })).fresh?.count;
+    const every = (await allPages(svc, 's1', 'all')).filter((p) => Date.parse(p.date ?? '') > NOW - 9 * DAY);
+    expect(await fresh()).toBe(every.length);
+    await svc.setHomeFeed('s1', { videos: false, photos: true });
+    expect(await fresh()).toBe(every.filter((p) => homeKindShown(p, { videos: false, photos: true })).length);
+    expect(await fresh()).toBeLessThan(every.length);
+  });
+
+  it('defaults to every post; stored by id; survives update, reinstall and a restart', async () => {
+    const { svc, local } = setup();
+    await svc.add({ code: SRC('s1') }, { silent: true });
+    await svc.add({ code: SRC('s2') }, { silent: true });
+    expect((await svc.prefs()).home).toEqual({});
+    expect((await svc.sources()).map((s) => s.homeFeed)).toEqual([undefined, undefined]);
+    await svc.setHomeFeed('s1', { videos: false });
+    expect(await flag(svc, 's1')).toEqual({ videos: false, photos: true });
+    expect(JSON.parse(local.files.get('media/prefs.json') ?? '{}')).toMatchObject({ home: { s1: { videos: false, photos: true } } });
+    await svc.setPrefs({ feedEnd: 'loop' }); // other settings leave it alone
+    await svc.add({ code: SRC('s1').replace("version: '1.0.0'", "version: '1.1.0'") }, { silent: true });
+    expect(await flag(svc, 's1')).toEqual({ videos: false, photos: true });
+    await svc.remove('s1');
+    await svc.add({ code: SRC('s1') }, { silent: true });
+    await svc.reloadState();
+    expect(await flag(svc, 's1')).toEqual({ videos: false, photos: true });
+    expect(await flag(svc, 's2')).toBeUndefined();
+  });
+
+  it('an adapter may declare homeFeed: false (both off by default); the user’s switches override it both ways and hold through updates', async () => {
+    const { svc } = setup();
+    await svc.add({ code: BOTH('big', ' homeFeed: false,') }, { silent: true });
+    expect(await flag(svc, 'big')).toEqual({ videos: false, photos: false });
+    expect((await svc.prefs()).home).toEqual({}); // a default, not a stored choice
+    await svc.setHomeFeed('big', { photos: true });
+    expect(await flag(svc, 'big')).toEqual({ videos: false, photos: true });
+    await svc.add({ code: BOTH('big', ' homeFeed: false,').replace("version: '1.0.0'", "version: '1.1.0'") }, { silent: true });
+    await svc.reloadState();
+    expect(await flag(svc, 'big')).toEqual({ videos: false, photos: true });
+    // { videos, photos } declares one kind; with no user choice, dropping the default puts it back in.
+    const { svc: other } = setup();
+    await other.add({ code: BOTH('big', ' homeFeed: { photos: false },') }, { silent: true });
+    expect(await flag(other, 'big')).toEqual({ videos: true, photos: false });
+    await other.add({ code: BOTH('big').replace("version: '1.0.0'", "version: '1.2.0'") }, { silent: true });
+    expect(await flag(other, 'big')).toBeUndefined();
+  });
+
+  it('migrates the first stored format and reads a bad file safely', async () => {
+    const { svc, local } = setup();
+    await svc.add({ code: SRC('a') }, { silent: true });
+    await svc.add({ code: SRC('b') }, { silent: true });
+    local.files.set('media/prefs.json', JSON.stringify({ hideAi: true, homeOff: ['a', 7, ''], homeOn: ['b'] }));
+    await svc.reloadState();
+    expect((await svc.prefs()).home).toEqual({ a: { videos: false, photos: false }, b: { videos: true, photos: true } });
+    expect(await flag(svc, 'a')).toEqual({ videos: false, photos: false });
+    await svc.setPrefs({ feedEnd: 'next' });
+    const saved = JSON.parse(local.files.get('media/prefs.json') ?? '{}') as Record<string, unknown>;
+    expect(saved).not.toHaveProperty('homeOff');
+    expect(saved.home).toEqual({ a: { videos: false, photos: false }, b: { videos: true, photos: true } });
+    local.files.set('media/prefs.json', JSON.stringify({ home: 'x', homeOff: 'a' }));
+    await svc.reloadState();
+    expect((await svc.prefs()).home).toEqual({});
+  });
+
+  it('travels in the ERO backup: round trip, and a merge where this phone’s choice per source wins (old backups migrate)', async () => {
+    const { svc, local } = setup();
+    await svc.add({ code: SRC('s1') }, { silent: true });
+    await svc.setHomeFeed('s1', { photos: false });
+    const data = await collectBackup({ local, synced: store() }, { ero: true });
+    const fresh = { local: store(), synced: store() };
+    await restoreBackup(fresh, data, 'replace');
+    expect(JSON.parse(fresh.local.files.get('media/prefs.json') ?? '{}')).toMatchObject({ home: { s1: { videos: true, photos: false } } });
+    const other = { local: store(), synced: store() };
+    other.local.files.set('media/prefs.json', JSON.stringify({ hideAi: false, hidden: [], home: { s9: { videos: false, photos: true } } }));
+    await restoreBackup(other, data, 'merge');
+    expect(JSON.parse(other.local.files.get('media/prefs.json') ?? '{}')).toMatchObject({ home: { s1: { videos: true, photos: false }, s9: { videos: false, photos: true } } });
+    const mine = { local: store(), synced: store() };
+    mine.local.files.set('media/prefs.json', JSON.stringify({ hideAi: true, hidden: [], home: { s1: { videos: true, photos: true } } }));
+    await restoreBackup(mine, data, 'merge');
+    expect(JSON.parse(mine.local.files.get('media/prefs.json') ?? '{}')).toMatchObject({ home: { s1: { videos: true, photos: true } } });
+    // A backup in the first format merges as both off / both on.
+    const legacy = structuredClone(data);
+    expect(legacy.ero?.['local/media/prefs.json']).toBeDefined();
+    (legacy.ero as Record<string, unknown>)['local/media/prefs.json'] = { hideAi: true, hidden: [], homeOff: ['s7'] };
+    const target = { local: store(), synced: store() };
+    target.local.files.set('media/prefs.json', JSON.stringify({ hideAi: true, hidden: [] }));
+    await restoreBackup(target, legacy, 'merge');
+    const merged = JSON.parse(target.local.files.get('media/prefs.json') ?? '{}') as Record<string, unknown>;
+    expect(merged.home).toEqual({ s7: { videos: false, photos: false } });
+    expect(merged).not.toHaveProperty('homeOff');
+    // Into a phone with no prefs file the backup's file is copied as it is: the core reads the first format the same.
+    const blank = { local: store(), synced: store() };
+    await restoreBackup(blank, legacy, 'merge');
+    expect(homeChoices(JSON.parse(blank.local.files.get('media/prefs.json') ?? '{}') as Record<string, unknown>)).toEqual({ s7: { videos: false, photos: false } });
+    expect(JSON.stringify(await collectBackup({ local, synced: store() }, { ero: false }))).not.toContain('"home"');
+  });
+
+  it('the Home asks only the sources in the grid behind each pill; the card note marks both-off', async () => {
+    const S = (id: string, homeFeed?: { videos: boolean; photos: boolean }) => ({ id, name: id, ...(homeFeed ? { homeFeed } : {}) }) as MediaSourceInfo;
+    const list = [S('off', { videos: false, photos: false }), S('vid', { videos: true, photos: false }), S('pho', { videos: false, photos: true }), S('all')];
+    expect(homeGridSources(list).map((s) => s.id)).toEqual(['vid', 'pho', 'all']);
+    expect(homeGridSources(list, 'video').map((s) => s.id)).toEqual(['vid', 'pho', 'all']); // pho still adds its Both posts
+    expect(homeGridSources(list, 'photo').map((s) => s.id)).toEqual(['pho', 'all']);
+    expect(list.map(homeFeedOff)).toEqual([true, false, false, false]);
+    const asked: string[] = [];
+    const fetchPage = ({ sourceId, page }: { sourceId: string; page: number }): Promise<HomeFeedPage> => {
+      asked.push(sourceId);
+      return Promise.resolve({ items: [{ id: `${sourceId}-${page}`, title: 'x', hasVideo: true, date: new Date(NOW - page * HOUR).toISOString() }], hasNext: false, fresh: { count: 3, more: false } });
+    };
+    const fresh = new Map<string, { count: number; more: boolean } | null>();
+    const grid = homeGridSources(list);
+    const r = new Rounds(fetchPage, grid, 'all', 'test', (id, _p, res) => fresh.set(id, res?.fresh ?? null), 10);
+    const got = await r.next();
+    expect(asked.sort()).toEqual(['all', 'pho', 'vid']);
+    expect(got.items.some((x) => x.source.id === 'off')).toBe(false);
+    expect(subtitleText(list.length, grid.map((s) => fresh.get(s.id)))).toBe('4 sources · 9 new');
   });
 });

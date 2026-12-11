@@ -6,6 +6,10 @@
  * height so the webtoon strip can keep the reading position (onSized). Crop Borders (crop.ts): webtoon pages are
  * widened and clipped at the sides (no new image, slices still join); paged pages are redrawn cropped on a canvas,
  * held invisible for a moment on the first look so the uncropped page never flashes.
+ * Webtoon speed (docs/perf/2026-12-11/manhwa-reader.md, `virtual`): a page coming within 3 screens below (1 above) is
+ * fetched and decoded ahead (img.decode(), off the main thread), so it is ready before it scrolls in; a loaded page
+ * more than 6 screens away swaps for an empty box of exactly its height (its size is remembered per image), so WebKit
+ * can drop the decoded bitmap: a long strip keeps only the pages around the screen in memory. Never a layout shift.
  */
 import type { VNode } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -15,6 +19,36 @@ import { mangaCall } from './data.ts';
 import { pageRelayUrl } from './page-src.ts';
 import type { MangaPageImage } from './types.ts';
 import { readOnSite } from './verify.ts';
+
+/** Natural sizes of pages seen this run (by URL): a page shown again (or a box standing in for it) is sized at once. */
+const natural = new Map<string, readonly [number, number]>();
+
+/** One IntersectionObserver per scroll container and margin, shared by every page in it. */
+type Shared = Map<string, { io: IntersectionObserver; fns: Map<Element, (on: boolean) => void> }>;
+const observers = new WeakMap<Element, Shared>();
+function watch(root: Element, margin: string, el: Element, fn: (on: boolean) => void): () => void {
+  let byMargin = observers.get(root);
+  if (!byMargin) observers.set(root, (byMargin = new Map() as Shared));
+  let o = byMargin.get(margin);
+  if (!o) {
+    const fns = new Map<Element, (on: boolean) => void>();
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) fns.get(e.target)?.(e.isIntersecting);
+    }, { root, rootMargin: margin });
+    o = { io, fns };
+    byMargin.set(margin, o);
+  }
+  const { io, fns } = o;
+  fns.set(el, fn);
+  io.observe(el);
+  return () => {
+    io.unobserve(el);
+    fns.delete(el);
+  };
+}
+/** Fetch + decode ahead: 3 screens below, 1 above. Mounted: 6 screens either way. */
+const AHEAD = '100% 0px 300% 0px';
+const KEEP = '600% 0px 600% 0px';
 
 export function PageImg(props: {
   sourceId: string;
@@ -29,6 +63,8 @@ export function PageImg(props: {
   /** Read the page's edge colour too (Auto background). */
   scan?: boolean;
   onScan?: (page: number, scan: PageScan) => void;
+  /** Webtoon strip: decode ahead, and stand in an empty box for a page far off screen. */
+  virtual?: boolean;
 }): VNode {
   const p = props.page;
   const key = scanKey(p.url);
@@ -46,6 +82,9 @@ export function PageImg(props: {
   const proxied = !relayed && p.headers !== undefined;
   const [src, setSrc] = useState<string | null>(relayed ?? (proxied ? null : p.url));
   const [failed, setFailed] = useState(false);
+  /** Within 3 screens (decode ahead) / more than 6 screens away (an empty box stands in). */
+  const [near, setNear] = useState(false);
+  const [far, setFar] = useState(false);
   const tried = useRef(false);
   const box = useRef<HTMLElement | null>(null);
   const setBox = (el: HTMLElement | null): void => {
@@ -122,6 +161,29 @@ export function PageImg(props: {
     return () => io.disconnect();
   }, [p.url]);
 
+  // Webtoon: decode ahead, and drop far pages (only once loaded, so the box knows its exact height).
+  const dims = p.width !== undefined && p.height !== undefined ? ([p.width, p.height] as const) : natural.get(p.url);
+  const canVirtual = props.virtual === true && p.text === undefined && !p.web && !failed;
+  useEffect(() => {
+    const el = box.current;
+    const root = el?.closest('.mg-scroll');
+    if (!canVirtual || !el || !root || typeof IntersectionObserver === 'undefined') return;
+    const offAhead = watch(root, AHEAD, el, (on) => {
+      if (!alive.current) return;
+      setNear(on);
+      if (on && el instanceof HTMLImageElement) predecode(el);
+    });
+    const offKeep = watch(root, KEEP, el, (on) => {
+      if (!alive.current) return;
+      if (!on && el instanceof HTMLImageElement && el.complete && el.naturalWidth) setFar(true);
+      else if (on) setFar(false);
+    });
+    return () => {
+      offAhead();
+      offKeep();
+    };
+  }, [canVirtual, far, src]);
+
   const data = { 'data-page': p.index, 'data-chapter': props.chapterKey, ...(p.local ? { 'data-local': '1' } : {}) };
   if (p.text !== undefined)
     return (
@@ -164,7 +226,7 @@ export function PageImg(props: {
         </button>
       </div>
     );
-  const sized = p.width !== undefined && p.height !== undefined;
+  const sized = dims !== undefined;
   const wideCls = wide ? ' is-wide' : '';
   const im = imgEl.current;
   if (c && props.crop === 'all' && im?.naturalWidth) {
@@ -174,7 +236,7 @@ export function PageImg(props: {
     const f = Math.min(1, Math.sqrt(16e6 / (cw * ch)));
     return <canvas ref={setBox} class={`mg-page${wideCls}`} {...data} width={Math.round(cw * f)} height={Math.round(ch * f)} role="img" aria-label={`Page ${p.index + 1}`} />;
   }
-  const style: Record<string, string> = sized ? { aspectRatio: `${p.width} / ${p.height}` } : {};
+  const style: Record<string, string> = dims ? { aspectRatio: `${dims[0]} / ${dims[1]}` } : {};
   if (c && props.crop === 'sides' && c.l + c.r >= 0.01) {
     // Wider than the strip by the cut, shifted left by the left cut, clipped to the strip (the strip hides the rest).
     const k = 1 / (1 - c.l - c.r);
@@ -182,6 +244,8 @@ export function PageImg(props: {
     style['marginLeft'] = `${-c.l * k * 100}%`;
     style['clipPath'] = `inset(0 ${c.r * 100}% 0 ${c.l * 100}%)`;
   }
+  // Far off screen: an empty box of the page's exact height (same width rules), nothing decoded.
+  if (far && canVirtual && dims) return <div ref={setBox} class={`mg-page mg-ph${wideCls}`} {...data} style={style} aria-hidden="true" />;
   return (
     <img
       ref={setBox}
@@ -190,7 +254,7 @@ export function PageImg(props: {
       src={src ?? undefined}
       alt={`Page ${p.index + 1}`}
       {...data}
-      loading={props.eager ? 'eager' : 'lazy'}
+      loading={props.eager || near ? 'eager' : 'lazy'}
       decoding="async"
       draggable={false}
       style={style}
@@ -199,6 +263,7 @@ export function PageImg(props: {
         const before = el.offsetHeight;
         el.classList.remove('is-unsized');
         imgEl.current = el;
+        if (el.naturalWidth && el.naturalHeight) natural.set(p.url, [el.naturalWidth, el.naturalHeight]);
         if (el.naturalWidth > el.naturalHeight !== wide) setWide(!wide);
         props.onSized?.(el, before);
         runScan(el);
@@ -209,4 +274,29 @@ export function PageImg(props: {
       }}
     />
   );
+}
+
+/**
+ * Decodes a page before it is painted (once loaded). WebKit on iOS decodes big images on its decoder threads; an
+ * engine that decodes on the main thread instead (WebKit on Windows does: 200 ms for an 800×20000 strip) would stall
+ * scrolling, so two decodes in a row that held the main thread over 48 ms switch decoding ahead off for this run.
+ */
+let decodeAhead = true;
+let slowDecodes = 0;
+function predecode(el: HTMLImageElement): void {
+  if (!decodeAhead || !el.src) return;
+  const go = (): void => {
+    if (!decodeAhead || !el.naturalWidth) return;
+    const t = performance.now();
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => {
+      ch.port1.close();
+      if (performance.now() - t <= 48) slowDecodes = 0;
+      else if (++slowDecodes >= 2) decodeAhead = false;
+    };
+    ch.port2.postMessage(0);
+    void el.decode().catch(() => undefined);
+  };
+  if (el.complete) go();
+  else el.addEventListener('load', go, { once: true });
 }

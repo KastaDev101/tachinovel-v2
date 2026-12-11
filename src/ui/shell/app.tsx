@@ -59,6 +59,7 @@ import { MangaLazy, mangaUpdatesBadge, preloadMangaUi } from '../manga/lazy.tsx'
 import { AnimeSection, animeBarTabs } from '../anime/section.tsx';
 import { preloadAnimeUi } from '../anime/lazy.tsx';
 import { EroSection, eroBarTabs } from '../media/ero-host.tsx';
+import { eroHomeScript } from '../ero-home/lazy.ts';
 import './shell.css';
 import './tokens-a.css'; // design A token + component layer: after every v1 and shell style (DECISION.md §3)
 import './screen-props.ts';
@@ -343,7 +344,13 @@ export function start(): void {
   render(<App />, host);
   void boot();
   if (__FLAVOR__ === 'personal') {
-    preloadMangaUi();
-    preloadAnimeUi(2500);
+    // The section the app reopens on loads its screens' script at once, alongside the boot call, instead of after the
+    // first paint (cold start on Manhwa: the script used to start ~80 ms after the page, docs/perf/2026-12-11); the
+    // others when the page is idle, so a first switch finds them ready.
+    const opening = activeSection.peek();
+    preloadMangaUi(opening === 'manhwa' ? 0 : 1500);
+    preloadAnimeUi(opening === 'anime' ? 0 : 2500);
+    if (opening === 'ero') void eroHomeScript.load().catch(() => undefined);
+    else eroHomeScript.prefetch(3500);
   }
 }

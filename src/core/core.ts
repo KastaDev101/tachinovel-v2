@@ -29,6 +29,7 @@ import { type BrowserRenderResult, createNativePlatform, type NativePlatform } f
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { type CheckResult, Ota } from './ota/ota.ts';
 import type { GroupKind, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
+import type { HomeKinds } from './media/home.ts';
 import type { MangaDownloadSettings, MangaMethods } from './manga/contract.ts';
 import { MangaService, mangaWireError } from './manga/service.ts';
 import type { MangaDownloads } from './manga/downloads.ts';
@@ -48,6 +49,11 @@ import { SourceSwitches } from './source-switches.ts';
 import { TrialVerdicts, type TrialVerdict } from './trial-verdicts.ts';
 import { type FollowEntry, type GenresResult, type HistoryEntry, type MediaHostLib, type MediaListPage, type ListPage, type MixPage, type MixPart, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, type EnhanceCleanup, MediaService, type MediaSourceInfo, type HomeFeedPage, type HomeFollow, type HomeWatch } from './media/service.ts';
 import { createRenderQueue } from './render-queue.ts';
+import { HttpCache } from './net/http-cache.ts';
+import { StoredRateMemory } from './net/rate-memory.ts';
+import { ResultCache } from './net/result-cache.ts';
+import { Prefetcher } from './net/prefetch.ts';
+import { ChallengeGate } from './media/rate.ts';
 import type { RoundRobinResult } from './updates/round-robin.ts';
 import {
   afterNovelRun,
@@ -203,6 +209,8 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   /** Which of these "sourceId|postId" keys are saved (tiles on screen, at most 2000). */
   'media.savedHas': { args: { keys: string[] }; result: string[] };
   'media.lengths': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
+  /** Video resolutions (shorter side) a list showed none for: the tile's "1080p" badge. */
+  'media.heights': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
   'media.downloads': { args: void; result: DownloadEntry[] };
   'media.downloadAdd': { args: { sourceId: string; post: MediaPost; id: string; files: { name: string; kind: 'photo' | 'video'; bytes: number }[] }; result: DownloadEntry };
   'media.downloadRemove': { args: { id: string }; result: { removed: boolean } };
@@ -230,6 +238,8 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'media.prefs': { args: void; result: MediaPrefs };
   'media.hide': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: HiddenEntry[] };
   'media.setPrefs': { args: Partial<MediaPrefs>; result: MediaPrefs };
+  /** Settings › ERO › Home Feed: which kinds of a source's posts go into ERO › Home's merged grid (prefs home, by id; over the adapter's homeFeed). */
+  'media.setHomeFeed': { args: { sourceId: string; videos?: boolean; photos?: boolean; on?: boolean }; result: { sourceId: string; homeFeed: HomeKinds } };
   'media.durations': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
   /** compact: categories carry memberKeys only; since: the version held (unchanged → { unchanged: true }, empty lists). */
   'media.genres': { args: { refresh?: boolean; compact?: boolean; since?: string } | undefined; result: GenresResult };
@@ -237,7 +247,7 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   /** ERO › Home (media/home.ts): Continue Watching + Following across every source, filtered by the type pill. */
   'media.home': { args: { type?: string; all?: boolean } | undefined; result: { watching: HomeWatch[]; following: HomeFollow[] } };
   /** ERO › Home: a source's newest posts behind the pill; page 1 carries its "new since the last visit" count. */
-  'media.homeFeed': { args: { sourceId: string; type?: string; page?: number; lane?: string; refresh?: boolean }; result: HomeFeedPage };
+  'media.homeFeed': { args: { sourceId: string; type?: string; page?: number; lane?: string; refresh?: boolean; grid?: boolean }; result: HomeFeedPage };
   /** ERO › Home › Following: new posts of one followed group since it was last opened (null = no dates). */
   'media.followNew': { args: { sourceId: string; group: MediaGroupRef; type?: string }; result: { count: number | null; more: boolean; cover?: string } };
   /** A source (no group) or a followed group was opened: its posts stop counting as new on ERO Home. */
@@ -364,7 +374,35 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     }
     return { status: r.status, url: r.url, text: r.body, headers: r.headers };
   };
+  // Every adapter GET (galleries, manhwa, anime) shares one response cache and one learned-pace memory (src/core/net).
+  const net = {
+    cache: new HttpCache({ now: () => platform.now(), store: platform.local, timer: host.timers, log: (level, message) => platform.log(level, message) }),
+    memory: StoredRateMemory.start(platform.local, () => platform.now(), host.timers),
+    gate: new ChallengeGate(() => platform.now()),
+    // Parsed results; a stale one shown while the fresh one loads tells the UI when it changed (net.refreshed:
+    // { section, sourceId, call, args }), and the screen showing it reads again.
+    // Idle prefetch: one job at a time, spread out, only while its source is idle (net/prefetch.ts).
+    prefetch: new Prefetcher(() => platform.now(), host.timers),
+    results: new ResultCache({
+      now: () => platform.now(),
+      store: platform.local,
+      timer: host.timers,
+      log: (level, message) => platform.log(level, message),
+      onRefreshed: (key) => {
+        const m = /^(\w+):(.*?)@[^|]*\|(\w+)\|(.*)$/s.exec(key);
+        if (!m) return;
+        let args: unknown = null;
+        try {
+          args = JSON.parse(m[4] ?? 'null');
+        } catch {
+          // keep null
+        }
+        host.emit('net.refreshed', JSON.stringify({ section: m[1], sourceId: m[2], call: m[3], args }));
+      },
+    }),
+  };
   const media = new MediaService({
+    net,
     local: platform.local,
     synced: platform.synced,
     loadLib: () => platform.importLazyModule<MediaHostLib>('media-host'),
@@ -392,6 +430,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   // Manhwa: personal flavor only. Sources of every kind (Aidoku WASM packages, our JS adapters; PC later) run in the
   // lazy manga-host bundle; library/progress/history follow iCloud like the novel library.
   const manga = new MangaService({
+    net,
     local: platform.local,
     synced: platform.synced,
     // A library / progress save that failed (a full iPhone): one notice per session, like the novels' (v1 storage alarm).
@@ -511,6 +550,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   const anime = (): Promise<AnimeService> => {
     animeService ??= platform.importLazyModule<AnimeHostLib>('anime-host').then((lib) =>
       lib.createAnimeService({
+        net,
         local: platform.local,
         synced: platform.synced,
         writeFailed: (err) => app.services.storageAlarm.stateWriteFailed(err),
@@ -968,6 +1008,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.follows': () => (personal(), media.follows()),
     'media.saved': (args) => (personal(), media.saved(args ?? undefined)),
     'media.lengths': (args) => (personal(), media.lengths(sid(args), args.ids)),
+    'media.heights': (args) => (personal(), media.heights(sid(args), args.ids)),
     'media.downloads': () => (personal(), media.downloads()),
     'media.downloadAdd': (args) => (personal(), media.downloadAdd(sid(args), args.post, args.id, args.files)),
     'media.downloadRemove': (args) => (personal(), media.downloadRemove(args.id)),
@@ -980,6 +1021,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.prefs': () => (personal(), media.prefs()),
     'media.hide': (args) => (personal(), media.hide(typeof args.sourceId === 'string' ? args.sourceId : '', args.group, args.on)),
     'media.setPrefs': (args) => (personal(), media.setPrefs(args)),
+    'media.setHomeFeed': (args) => (personal(), media.setHomeFeed(typeof args.sourceId === 'string' ? args.sourceId : '', args)),
     'media.durations': (args) => (personal(), media.durationsOf(sid(args), args.ids)),
     'media.genres': (args) => (personal(), media.genres(args?.refresh === true, { compact: args?.compact, since: args?.since })),
     'media.genreMerge': (args) => (personal(), media.genreMerge(args?.from, args?.into ?? null)),
@@ -998,7 +1040,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     },
     'media.follow': (args) => media.follow(sid(args), args.group, args.on),
     'media.home': (args) => (personal(), media.home(args?.type, args?.all === true)),
-    'media.homeFeed': (args) => (personal(), media.homeFeed(sid(args), args.type, args.page, { lane: args.lane, refresh: args.refresh })),
+    'media.homeFeed': (args) => (personal(), media.homeFeed(sid(args), args.type, args.page, { lane: args.lane, refresh: args.refresh, grid: args.grid })),
     'media.followNew': (args) => (personal(), media.followNew(sid(args), args.group, args.type)),
     'media.markSeen': (args) => (personal(), media.markSeen(sid(args), args.group)),
     'manga.sources': () => mw(() => (personal(), manga.sources())),
@@ -1012,6 +1054,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     // The count filter's background counting (src/ui/discover/count-cache.ts) renders behind the screens the owner opened.
     'manga.chapters': (args) => mw(() => manga.tracked(sid(args), args.background === true ? 'background' : 'user', () => manga.chapters(sid(args), args.manga))),
     'manga.pages': (args) => mw(() => manga.tracked(sid(args), 'user', () => manga.pages(sid(args), args.manga, args.chapter))),
+    // Idle prefetch asked by the screens (lowest priority, outside the user lanes; net/prefetch.ts).
+    'manga.prefetch': (args) => mw(() => manga.prefetch(args)),
     'manga.image': (args) => mw(() => manga.image(sid(args), args.url, args.headers, args.fallback)),
     'manga.verify': (args) => mw(() => manga.tracked(sid(args), 'user', () => manga.verify(sid(args), args.url))),
     'manga.library.get': () => mw(() => (personal(), manga.libraryGet())),
@@ -1154,8 +1198,28 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     const id = typeof env.id === 'number' ? env.id : 0;
     const fn = typeof env.method === 'string' ? table[env.method] : undefined;
     if (!fn) return fail(id, Object.assign(new Error(`Unknown method ${String(env.method)}`), { code: 'UNKNOWN_METHOD' }));
+    // An explicit refresh (pull to refresh, Refresh buttons): every cached page is asked again (with its validators,
+    // so an unchanged page costs a 304), never answered from the short fresh window.
+    const a = env.args as { refresh?: unknown; force?: unknown } | null | undefined;
+    if (a && typeof a === 'object' && (a.refresh === true || a.force === true) && /^(media|manga|anime)\./.test(String(env.method))) {
+      net.cache.markAllStale();
+      net.results.markAllStale();
+      net.prefetch.cancel();
+    }
+    // Settings › Storage › Clear cache also drops the saved source pages (net/http).
+    if (env.method === 'storage.clear' && (env.args as { category?: unknown } | null)?.category === 'cache') {
+      net.cache.clear();
+      net.results.clear();
+    }
     try {
-      const result = await fn(env.args as never);
+      let result = await fn(env.args as never);
+      // Saved source pages and parsed results count as Cache (Settings › Storage), and Clear cache empties them (above).
+      if (env.method === 'storage.usage' || env.method === 'storage.clear') {
+        const u = result as { bytes?: Record<string, number> } | null;
+        if (u?.bytes && typeof u.bytes.cache === 'number') result = { ...u, bytes: { ...u.bytes, cache: u.bytes.cache + net.cache.diskBytes() + net.results.diskBytes() } };
+      }
+      // A check passed in the verify sheet: hosts blocked by a check take requests again at once (not at the next probe).
+      if (/^(media|manga|anime)\.verify$/.test(String(env.method)) && (result as { passed?: unknown } | null)?.passed !== false) net.gate.clear();
       // The UI booted from the new free-sideload layout: its old copies may go at the next launch.
       if (env.method === 'app.boot') {
         platform.layout?.confirm();

@@ -79,6 +79,8 @@ export interface EnvOptions {
   seed: number;
   /** Open the app on this section (novels | manhwa | anime | ero | settings), like a phone that was left there. */
   startSection?: string;
+  /** Another screen than DEVICE's portrait iPhone 16 Pro (e.g. landscape: 852×393, insets 0 / 21 / 59 / 59). */
+  device?: { viewport: { width: number; height: number }; safe: { top: number; bottom: number; left: number; right: number } };
 }
 
 /** In-page Date/Math.random determinism (also used in the core's vm context). */
@@ -143,8 +145,8 @@ export function inlineScript(html: string): string | null {
 }
 
 /** Rewrite env(safe-area-inset-*) to the device's insets and re-hash the inline script for the CSP. */
-export function deviceHtml(html: string): string {
-  const s = DEVICE.safe;
+export function deviceHtml(html: string, safe: { top: number; bottom: number; left: number; right: number } = DEVICE.safe): string {
+  const s = safe;
   const sub = (text: string): string =>
     text.replace(/env\(\s*safe-area-inset-(top|bottom|left|right)\s*(?:,[^)]*)?\)/g, (_m, side: 'top' | 'bottom' | 'left' | 'right') => `${s[side]}px`);
   const oldJs = inlineScript(html);
@@ -202,6 +204,10 @@ export class CrawlEnv {
   private server!: Server;
   private port = 0;
   private html = '';
+  /** The emulated safe-area insets (DEVICE's unless `opts.device` gives others). */
+  get safe(): { top: number; bottom: number; left: number; right: number } {
+    return this.opts.device?.safe ?? DEVICE.safe;
+  }
   private snapshotDir = '';
   private listeners = new Map<string, string>();
   /** Calls the UI made to the core since the last `takeCalls()`. */
@@ -316,7 +322,7 @@ export class CrawlEnv {
     this.snapshotDir = mkdtempSync(path.join(tmpdir(), 'tn2-crawl-seed-'));
     cpSync(core.dir, this.snapshotDir, { recursive: true });
     core.dispose();
-    this.html = deviceHtml(readFileSync(path.join(this.opts.wwwDir, 'index.html'), 'utf8'));
+    this.html = deviceHtml(readFileSync(path.join(this.opts.wwwDir, 'index.html'), 'utf8'), this.safe);
   }
 
   async launch(): Promise<void> {
@@ -355,8 +361,8 @@ export class CrawlEnv {
     this.port = (this.server.address() as { port: number }).port;
     this.browser = await webkit.launch();
     this.context = await this.browser.newContext({
-      viewport: DEVICE.viewport,
-      screen: DEVICE.viewport,
+      viewport: this.opts.device?.viewport ?? DEVICE.viewport,
+      screen: this.opts.device?.viewport ?? DEVICE.viewport,
       deviceScaleFactor: DEVICE.deviceScaleFactor,
       isMobile: true,
       hasTouch: true,
@@ -385,10 +391,10 @@ export class CrawlEnv {
     await page.exposeBinding('__capPost', (_src, json: string) => this.onPluginMessage(json));
     await page.addInitScript(clockShim(FIXED_NOW, this.opts.seed));
     await page.addInitScript(INSTRUMENT);
-    await page.addInitScript(crawlerRuntime, { safeTop: DEVICE.safe.top, safeBottom: DEVICE.safe.bottom });
+    await page.addInitScript(crawlerRuntime, { safeTop: this.safe.top, safeBottom: this.safe.bottom });
     // v1 dev flags read by the production UI: emulated safe areas, no transitions (stable screenshots).
     await page.addInitScript(
-      `window.__TACHI_DEV__={safeArea:${JSON.stringify({ top: DEVICE.safe.top, bottom: DEVICE.safe.bottom })},noAnimations:true};` +
+      `window.__TACHI_DEV__={safeArea:${JSON.stringify({ top: this.safe.top, bottom: this.safe.bottom })},noAnimations:true};` +
         // v1's one-time reader tips cover the reader; the crawler checks them once via help instead.
         `try{localStorage.setItem('tachinovel.tips.reader','1')}catch(e){}`,
     );
@@ -445,8 +451,20 @@ export class CrawlEnv {
       return;
     }
     this.pluginCalls.push({ plugin: msg.pluginId, method: msg.methodName, options: msg.options });
+    // A test may answer a native call itself, later (e.g. a download that takes minutes): undefined = the usual mock.
+    const hooked = this.nativeHook?.(msg.pluginId, msg.methodName, msg.options);
+    if (hooked) {
+      void hooked.then(
+        (r) => reply(true, r),
+        (err: unknown) => reply(false, err instanceof Error ? err.message : String(err)),
+      );
+      return;
+    }
     reply(true, this.pluginReply(msg.pluginId, msg.methodName, msg.options));
   }
+
+  /** Answers native plugin calls before the mock does (shell tests); undefined falls through to the mock. */
+  nativeHook: ((plugin: string, method: string, o: Record<string, unknown>) => Promise<unknown> | undefined) | undefined;
 
   private setNarration(next: NarrationMockState): void {
     this.narration = next;
@@ -661,6 +679,32 @@ export class CrawlEnv {
     // Web Novels' Library, or the section the crawl starts in (whose panes mount when it shows).
     const ready = !this.opts.startSection || this.opts.startSection === 'novels' ? '[data-testid="screen-library"]' : `.section-pane.is-active[data-section="${this.opts.startSection}"] .tab-pane.is-active`;
     await this.page.locator(ready).first().waitFor({ timeout: 20_000 });
+  }
+
+  /**
+   * A cold launch on the seeded store that keeps the page's localStorage (flags already set, the section left open),
+   * like the phone killing and reopening the app: a fresh core from the snapshot (its first app.boot reads the files),
+   * then the page loads. Doesn't wait for any screen: the perf harness (tools/perf-ui.ts) times what follows.
+   */
+  async coldStart(): Promise<void> {
+    const old = this.core as CoreHarness | undefined;
+    this.listeners.clear();
+    this.answers.length = 0;
+    const core = this.newCore();
+    for (const name of readdirSync(this.snapshotDir)) {
+      rmSync(path.join(core.dir, name), { recursive: true, force: true });
+      cpSync(path.join(this.snapshotDir, name), path.join(core.dir, name), { recursive: true });
+    }
+    core.evaluate();
+    this.core = core;
+    old?.dispose();
+    this.inFlight = 0;
+    await this.page.goto(`http://127.0.0.1:${this.port}/`, { waitUntil: 'commit' });
+  }
+
+  /** The seeded store's folder (copied into every fresh core): tools/perf-core.ts boots a no-JIT core on it. */
+  get seedSnapshot(): string {
+    return this.snapshotDir;
   }
 
   /**
