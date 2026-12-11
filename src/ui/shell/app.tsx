@@ -4,7 +4,7 @@
  *
  *   Web Novels  Library · Updates · Browse · History · More     (v1's screens; More = Listen, Voices, Downloads, …)
  *   Manhwa      Library · Updates · Browse · History · More     (src/ui/manga; More = For You, Downloads, settings)
- *   Anime       Library · Updates · Browse · History · More     (src/ui/anime; placeholders until its data lands)
+ *   Anime       Library · Browse · Downloads · History · More   (src/ui/anime; Browse = a discovery home, sources in Settings)
  *   ERO         Home · Saved · Downloads · Recent · Watch       (src/ui/media/ero-section.ts)
  *   Settings    app-wide settings + a page per content type     (settings-screens.tsx)
  *
@@ -42,6 +42,7 @@ import { UpdatesScreen } from '@v1/ui/screens/updates.tsx';
 import { installLifecycle } from '@v1/ui/state/lifecycle.ts';
 import { activeTab, pop, popToRoot, push, selectTab, stack, type Route, type TabName } from '@v1/ui/state/nav.ts';
 import { boot, bootError, booted, installEventListeners, library, settings, updatesBadge } from '@v1/ui/state/store.ts';
+import { installBackLabels } from './back-label.ts';
 import { ensureShellSymbols } from './icons.ts';
 import { renderV2Route, type V2Route } from './routes.tsx';
 import { SectionBar, type BarTab } from './section-bar.tsx';
@@ -199,12 +200,11 @@ function renderRoute(route: Route | V2Route): VNode {
     case 'mangaSeries':
     case 'mangaReader':
     case 'mangaSearch':
+    case 'mangaGenre':
     case 'mangaDownloads':
     case 'mangaForYou':
     case 'mangaCategories':
     case 'settingsAnime':
-    case 'animeForYou':
-    case 'animeDownloads':
     case 'anime':
       return renderV2Route(route);
   }
@@ -280,6 +280,7 @@ function installRunningDeepLinks(): void {
 
 export function start(): void {
   applyDevSafeArea();
+  installBackLabels();
   installPressManager();
   installEventListeners();
   installLifecycle();

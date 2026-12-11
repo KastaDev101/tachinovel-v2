@@ -103,6 +103,7 @@ final class NativeHostAPI {
             }
         }
         set(obj, "browserFetch", fn(browserFetch))
+        set(obj, "browserRender", browserRenderFunction())
 
         // Browse › Galleries sources Kasta signed in to (in the visible site sheet): read one of that site's cookies
         // (e.g. a CSRF token the site wants echoed in a header), or sign out by clearing the site's cookies.
@@ -169,6 +170,27 @@ final class NativeHostAPI {
         }
         set(obj, "wasmProbe", fn(wasmProbe))
         return obj
+    }
+
+    /// The adapters' ctx.browser.render (BrowserRenderer in BrowserFetcher.swift): JSON {url, waitFor, timeoutMs,
+    /// headers?, scroll?} → JSON {url, html, found, challenge}. App builds up to 415 lack it (adapters fall back).
+    private func browserRenderFunction() -> AnyObject {
+        nonisolated(unsafe) let api = self
+        let render: @convention(block) (String, JSVal) -> Void = { requestJson, cb in
+            nonisolated(unsafe) let callback = cb
+            guard let request = BrowserRenderer.Request(json: requestJson) else {
+                return api.reply(callback, error: "browserRender: invalid request")
+            }
+            DispatchQueue.main.async {
+                BrowserRenderer.shared.render(request) { result in
+                    switch result {
+                    case .success(let json): api.reply(callback, error: nil, result: json)
+                    case .failure(let error): api.reply(callback, error: error.localizedDescription)
+                    }
+                }
+            }
+        }
+        return fn(render)
     }
 
     private func info(in ctx: JSContext) -> JSVal {
@@ -317,8 +339,9 @@ final class NativeHostAPI {
     /// core/ of the web bundle this launch runs (the app's, or a web update: WebBundle.swift).
     private static func bundled(_ rel: String) -> URL? {
         guard !rel.contains(".."), !rel.hasPrefix("/") else { return nil }
-        // Gallery sources packed into the app file on the PC: always the shipped copy (a web update doesn't carry them).
-        if rel.hasPrefix("media-sources/") {
+        // Gallery, manga and anime sources packed into the app file on the PC: always the shipped copy (a web update
+        // doesn't carry them).
+        if rel.hasPrefix("media-sources/") || rel.hasPrefix("manga-sources/") || rel.hasPrefix("anime-sources/") {
             return WebBundle.embeddedRoot.appendingPathComponent(rel)
         }
         return WebBundle.current.root.appendingPathComponent("core", isDirectory: true).appendingPathComponent(rel)

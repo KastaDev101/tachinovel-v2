@@ -6,6 +6,9 @@
 //  memory, so a large video stalled or failed ("Try Again") in the Downloads feed.
 //  Only plain names inside the downloads folder are served (GalleryDownloadStore.cleanId / isPlainName).
 //  Registered on the web view's configuration in MainViewController.webViewConfiguration(for:).
+//  Every answer (206 ranges and errors too) carries Access-Control-Allow-Origin: * : the page (capacitor://localhost)
+//  loads these videos with crossOrigin="anonymous" so the low-res sharpener may read their frames (media-ui.ts
+//  corsForLocal); without the header that load fails.
 //
 
 import Foundation
@@ -16,6 +19,11 @@ final class GalleryLocalFiles: NSObject, WKURLSchemeHandler, @unchecked Sendable
     static let scheme = "tnfile"
     /// Bytes per answer: a few seconds of a high bit-rate video, small enough to never press on memory.
     nonisolated private static let cap = 4 * 1024 * 1024
+    /// CORS headers on every answer (the page reads the frames of these videos for the sharpener).
+    nonisolated static let corsHeaders = [
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Expose-Headers": "Content-Range, Content-Length, Accept-Ranges",
+    ]
 
     private let queue = DispatchQueue(label: "tachi.gallery.localfiles", qos: .userInitiated)
     /// Page tasks WebKit has stopped; they must not be answered again. Only touched on the main thread.
@@ -24,6 +32,18 @@ final class GalleryLocalFiles: NSObject, WKURLSchemeHandler, @unchecked Sendable
     func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
         guard let file = Self.file(for: urlSchemeTask.request) else {
             urlSchemeTask.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+        if urlSchemeTask.request.httpMethod == "OPTIONS" {
+            // A CORS preflight (a plain Range request needs none, but answer one if WebKit asks).
+            let headers = Self.corsHeaders.merging(["Access-Control-Allow-Methods": "GET, HEAD", "Access-Control-Allow-Headers": "Range"]) { a, _ in a }
+            if let url = urlSchemeTask.request.url,
+               let response = HTTPURLResponse(url: url, statusCode: 204, httpVersion: "HTTP/1.1", headerFields: headers) {
+                urlSchemeTask.didReceive(response)
+                urlSchemeTask.didFinish()
+            } else {
+                urlSchemeTask.didFailWithError(URLError(.cannotParseResponse))
+            }
             return
         }
         let range = urlSchemeTask.request.value(forHTTPHeaderField: "Range")
@@ -77,7 +97,7 @@ final class GalleryLocalFiles: NSObject, WKURLSchemeHandler, @unchecked Sendable
     nonisolated private static func read(_ file: URL, range: String?) -> Result<Part, Error> {
         do {
             let size = Int(try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-            var headers = ["Content-Type": mime(file), "Accept-Ranges": "bytes", "Cache-Control": "no-cache"]
+            var headers = ["Content-Type": mime(file), "Accept-Ranges": "bytes", "Cache-Control": "no-cache"].merging(corsHeaders) { a, _ in a }
             let handle = try FileHandle(forReadingFrom: file)
             defer { try? handle.close() }
             guard size > 0 else {

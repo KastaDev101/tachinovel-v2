@@ -5,7 +5,7 @@
  *              sources; Add Gallery Source), search and back to top in its bar;
  *   Saved      openSaved, Downloads openDownloads, Recent openHistory: the same screens, as tabs (embedGalleryView);
  *   Watch      the swipe feed of every video (opens when the tab is tapped), with Cosplay / Genres / Search tiles.
- * The gallery settings (Hide AI, Sharpen, reels, Enhance, Hidden, Video Problems) live in Settings › ERO
+ * The gallery settings (Hide AI, Sharpen, Smooth Motion, reels, Hidden, Video Problems) live in Settings › ERO
  * (buildEroSettings). While the section shows, the app switcher's snapshot is covered (privacy cover), as it is
  * while any gallery screen is open.
  *
@@ -15,8 +15,9 @@ import { symbols } from '@v1/ui/state/store.ts';
 import { callCore } from '../capacitor-client.ts';
 import { icon } from '../native/panel.ts';
 import { TachiNative } from '../native/prelude.ts';
+import { setSmoothMotion, smoothMotion } from '../native/smooth-motion.ts';
+import { VIDEO_FIT_CHANGED } from '../native/video-fit.ts';
 import { wireBackToTop } from './back-to-top.ts';
-import { enhanceCaps } from './enhance-queue.ts';
 import {
   embedGalleryView,
   gallerySources,
@@ -58,7 +59,6 @@ export function ensureEroSymbols(): void {
 }
 
 const FEED_END_LABELS = { loop: 'Loop', next: 'Next Video', shuffle: 'Shuffle' } as const;
-const ENHANCE_LABELS = { '4k': '4K', '1440p': '1440p', off: 'Off' } as const;
 
 function navbar(title: string, right: string): string {
   return `<header class="navbar is-large"><div class="navbar-bg"></div><div class="navbar-row"><div class="navbar-side navbar-left"></div><div class="navbar-title ellipsis" role="heading" aria-level="2">${title}</div><div class="navbar-side navbar-right">${right}</div></div></header>`;
@@ -80,7 +80,7 @@ export function buildEroHome(openSettings: () => void): HTMLElement {
   el.innerHTML = `${navbar(
     'ERO',
     `<button type="button" class="bar-btn tap tap-dim tn-ero-top" data-ero-top aria-label="Back to top">${icon('arrow.up.circle', 22)}</button><button type="button" class="bar-btn tap tap-dim" data-ero-search aria-label="Search all galleries">${icon('magnifyingglass', 22)}</button>`,
-  )}<div class="scroll screen-scroll"><div class="scroll-content"><div class="src-list" data-ero-list></div><div class="src-list tn-ero-more"><div class="src-row"><button type="button" class="src-main tap tap-row" data-ero-settings data-testid="ero-settings-link"><span class="tn-m-srcicon" aria-hidden="true">${icon('gearshape', 20)}</span><span class="src-text"><span class="src-name ellipsis">Gallery Settings</span><span class="src-sub ellipsis">AI posts, reels, Enhance, Hidden</span></span></button></div></div></div></div>`;
+  )}<div class="scroll screen-scroll"><div class="scroll-content"><div class="src-list" data-ero-list></div><div class="src-list tn-ero-more"><div class="src-row"><button type="button" class="src-main tap tap-row" data-ero-settings data-testid="ero-settings-link"><span class="tn-m-srcicon" aria-hidden="true">${icon('gearshape', 20)}</span><span class="src-text"><span class="src-name ellipsis">Gallery Settings</span><span class="src-sub ellipsis">AI posts, reels, Smooth Motion, Hidden</span></span></button></div></div></div></div>`;
   const scroller = wireNavbar(el);
   el.querySelector('[data-ero-search]')?.addEventListener('click', () => openGallerySearch());
   el.querySelector('[data-ero-settings]')?.addEventListener('click', openSettings);
@@ -162,7 +162,7 @@ export function buildEroSettings(): HTMLElement {
   const el = document.createElement('div');
   el.className = 'grouped';
   el.dataset.testid = 'ero-settings';
-  el.innerHTML = `<section class="group"><h3 class="group-header">Galleries</h3><div class="group-body"><label class="row row-switch" data-testid="ero-hide-ai"><span class="row-main"><span class="row-title">Hide AI-Made Posts</span><span class="row-subtitle">Posts tagged or titled as AI-generated</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-hide-ai aria-label="Hide AI-made posts"></label><div class="row row-select tap tap-row" data-testid="ero-search-order"><span class="row-main"><span class="row-title">Show First</span></span><span class="row-value" data-search-order-label>Most Popular</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-search-order aria-label="Order of lists and search results"><option value="popular">Most Popular</option><option value="match">Site Order</option></select></div><button type="button" class="row tap tap-row" data-ero-hidden data-testid="ero-hidden"><span class="row-main"><span class="row-title">Hidden</span></span><span class="row-value" data-hidden-count></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section><section class="group"><h3 class="group-header">Videos</h3><div class="group-body"><label class="row row-switch" data-testid="ero-upscale" data-upscale-row hidden><span class="row-main"><span class="row-title">Sharpen Low-Res Videos</span><span class="row-subtitle">Upscales 720p and lower in reels and full screen</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-upscale aria-label="Sharpen low-res videos"></label><div class="row row-select tap tap-row" data-testid="ero-feed-end"><span class="row-main"><span class="row-title">When a Reel Ends</span></span><span class="row-value" data-feed-end-label>Next Video</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-feed-end aria-label="When a reel ends"><option value="loop">Loop</option><option value="next">Next Video</option><option value="shuffle">Shuffle</option></select></div><div class="row row-select tap tap-row" data-testid="ero-reels-fit"><span class="row-main"><span class="row-title">Reels</span><span class="row-subtitle">Pinch a reel to switch for now</span></span><span class="row-value" data-reels-fit-label>Fit Whole Video</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-reels-fit aria-label="Reels: fit whole video or fill screen"><option value="fit">Fit Whole Video</option><option value="fill">Fill Screen</option></select></div><button type="button" class="row tap tap-row" data-ero-vdiag data-testid="ero-vdiag"><span class="row-main"><span class="row-title">Video Problems</span></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section><section class="group"><h3 class="group-header">Enhance</h3><div class="group-body"><div class="row row-select tap tap-row" data-testid="ero-enhance"><span class="row-main"><span class="row-title">Enhance Downloads To</span><span class="row-subtitle">Downloaded videos are upscaled on this phone</span></span><span class="row-value" data-enhance-label>1440p</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-enhance aria-label="Enhance downloaded videos to"><option value="1440p">1440p</option><option value="4k">4K (for TV, slower)</option><option value="off">Off (keep original)</option></select></div><div class="row row-select tap tap-row" data-testid="ero-smooth" data-smooth-row hidden><span class="row-main"><span class="row-title">Smoothness</span><span class="row-subtitle">Enhanced videos play this smooth</span></span><span class="row-value" data-smooth-label>60 fps</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-smooth aria-label="Smoothness of enhanced videos"><option value="60">60 fps</option><option value="120">120 fps (slower, hotter)</option></select></div></div></section>`;
+  el.innerHTML = `<section class="group"><h3 class="group-header">Galleries</h3><div class="group-body"><label class="row row-switch" data-testid="ero-hide-ai"><span class="row-main"><span class="row-title">Hide AI-Made Posts</span><span class="row-subtitle">Posts tagged or titled as AI-generated</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-hide-ai aria-label="Hide AI-made posts"></label><div class="row row-select tap tap-row" data-testid="ero-search-order"><span class="row-main"><span class="row-title">Show First</span></span><span class="row-value" data-search-order-label>Most Popular</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-search-order aria-label="Order of lists and search results"><option value="popular">Most Popular</option><option value="match">Site Order</option></select></div><button type="button" class="row tap tap-row" data-ero-hidden data-testid="ero-hidden"><span class="row-main"><span class="row-title">Hidden</span></span><span class="row-value" data-hidden-count></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section><section class="group"><h3 class="group-header">Videos</h3><div class="group-body"><label class="row row-switch" data-testid="ero-upscale" data-upscale-row hidden><span class="row-main"><span class="row-title">Sharpen Low-Res Videos</span><span class="row-subtitle">Upscales 720p and lower in reels and full screen</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-upscale aria-label="Sharpen low-res videos"></label><label class="row row-switch" data-testid="ero-smooth-motion" data-smooth-row hidden><span class="row-main"><span class="row-title">Smooth Motion (60 fps)</span><span class="row-subtitle">30 fps and slower videos play at 60 in full screen</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-smooth-motion aria-label="Smooth motion, 60 fps"></label><div class="row row-select tap tap-row" data-testid="ero-feed-end"><span class="row-main"><span class="row-title">When a Reel Ends</span></span><span class="row-value" data-feed-end-label>Next Video</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-feed-end aria-label="When a reel ends"><option value="loop">Loop</option><option value="next">Next Video</option><option value="shuffle">Shuffle</option></select></div><div class="row row-select tap tap-row" data-testid="ero-reels-fit"><span class="row-main"><span class="row-title">Full-Screen Videos</span><span class="row-subtitle">Every player; pinch a video to switch</span></span><span class="row-value" data-reels-fit-label>Fill Screen</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-reels-fit aria-label="Full-screen videos: fill screen or fit whole video"><option value="fill">Fill Screen</option><option value="fit">Fit Whole Video</option></select></div><button type="button" class="row tap tap-row" data-ero-vdiag data-testid="ero-vdiag"><span class="row-main"><span class="row-title">Video Problems</span></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section>`;
   const q = <T extends Element>(sel: string): T => el.querySelector(sel) as T;
   const hideAi = q<HTMLInputElement>('[data-hide-ai]');
   const upscale = q<HTMLInputElement>('[data-upscale]');
@@ -179,31 +179,24 @@ export function buildEroSettings(): HTMLElement {
     setListOrder(searchOrder.value === 'match' ? 'match' : 'popular');
     void callCore('media.setPrefs', { searchOrder: searchOrder.value }).catch(() => undefined);
   });
-  const enhance = q<HTMLSelectElement>('[data-enhance]');
-  const enhanceLabel = q<HTMLElement>('[data-enhance-label]');
-  const smooth = q<HTMLSelectElement>('[data-smooth]');
-  const smoothLabel = q<HTMLElement>('[data-smooth-label]');
-  enhance.addEventListener('change', () => {
-    enhanceLabel.textContent = ENHANCE_LABELS[enhance.value as keyof typeof ENHANCE_LABELS] ?? '1440p';
-    void callCore('media.setPrefs', { enhanceTarget: enhance.value }).catch(() => undefined);
+  // Smooth Motion (60 fps): live frame smoothing in the native players, stored natively (shared with the anime
+  // player's Picture menu); only shown where the phone can do it (iOS 26+).
+  const smooth = q<HTMLInputElement>('[data-smooth-motion]');
+  smooth.checked = true;
+  void smoothMotion(true).then((s) => {
+    smooth.checked = s.on;
+    const row = el.querySelector<HTMLElement>('[data-smooth-row]');
+    if (row) row.hidden = !s.supported;
   });
   smooth.addEventListener('change', () => {
-    smoothLabel.textContent = `${smooth.value} fps`;
-    void callCore('media.setPrefs', { enhanceFps: Number(smooth.value) === 120 ? 120 : 60 }).catch(() => undefined);
-  });
-  // 120 fps only where the screen shows 120 (ProMotion); elsewhere enhanced videos are 60.
-  void enhanceCaps().then((c) => {
-    const row = el.querySelector<HTMLElement>('[data-smooth-row]');
-    if (row) row.hidden = c.maxFps < 120;
+    const want = smooth.checked;
+    void setSmoothMotion(want)
+      .then((s) => (smooth.checked = s.on))
+      .catch(() => (smooth.checked = !want));
   });
   const loadPrefs = (): void => {
-    void callCore<{ hideAi: boolean; upscale: boolean; feedEnd: 'loop' | 'next' | 'shuffle'; searchOrder: 'popular' | 'match'; hidden: unknown[]; enhanceTarget?: '4k' | '1440p' | 'off'; enhanceFps?: 60 | 120 }>('media.prefs')
+    void callCore<{ hideAi: boolean; upscale: boolean; feedEnd: 'loop' | 'next' | 'shuffle'; searchOrder: 'popular' | 'match'; hidden: unknown[] }>('media.prefs')
       .then((p) => {
-        const target = p.enhanceTarget ?? '1440p';
-        enhance.value = target;
-        enhanceLabel.textContent = ENHANCE_LABELS[target];
-        smooth.value = String(p.enhanceFps ?? 60);
-        smoothLabel.textContent = `${p.enhanceFps ?? 60} fps`;
         searchOrder.value = p.searchOrder;
         searchOrderLabel.textContent = orderName(p.searchOrder);
         hideAi.checked = p.hideAi;
@@ -217,7 +210,8 @@ export function buildEroSettings(): HTMLElement {
   loadPrefs();
   // Prefs only (the hidden list): progress ticks and follows never re-read the settings.
   window.addEventListener(MEDIA_PREFS_CHANGED, loadPrefs);
-  // Reels: fit the whole video (default; fills only when that crops 8 % or less) or fill the screen. Kept on the phone.
+  // Full-screen videos (every player, app-wide; native/video-fit.ts): fill the screen (default) or fit the whole video
+  // (fills only when that crops 8 % or less). A pinch in any player changes it too. Kept on the phone.
   const reelsFit = q<HTMLSelectElement>('[data-reels-fit]');
   const reelsFitLabel = q<HTMLElement>('[data-reels-fit-label]');
   const showFit = (): void => {
@@ -229,6 +223,13 @@ export function buildEroSettings(): HTMLElement {
     setReelsFit(reelsFit.value === 'fill' ? 'fill' : 'fit');
     showFit();
   });
+  // A pinch in a player changes it while this screen is in the stack.
+  const syncFit = (): void => {
+    if (!el.isConnected) return void window.removeEventListener(VIDEO_FIT_CHANGED, syncFit);
+    reelsFit.value = reelsFitSetting();
+    showFit();
+  };
+  window.addEventListener(VIDEO_FIT_CHANGED, syncFit);
   feedEnd.addEventListener('change', () => {
     feedEndLabel.textContent = FEED_END_LABELS[feedEnd.value as keyof typeof FEED_END_LABELS] ?? 'Next Video';
     void callCore('media.setPrefs', { feedEnd: feedEnd.value }).catch(() => undefined);

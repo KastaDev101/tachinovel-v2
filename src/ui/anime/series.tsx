@@ -6,19 +6,20 @@
  */
 import type { VNode } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { Segmented } from '@v1/ui/components/controls.tsx';
+import { Button, Segmented } from '@v1/ui/components/controls.tsx';
 import { ErrorState, SkeletonLine, SkeletonRows } from '@v1/ui/components/feedback.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
 import { attachLongPress } from '@v1/ui/lib/gestures.ts';
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
-import { ANIME_LISTS, type AnimeDetailsResult, type AnimeEntry, type AnimeEpisodeWithState, type AnimeSeriesPrefs } from '../../core/anime/contract.ts';
+import { ANIME_LISTS, type AnimeDetailsResult, type AnimeEntry, type AnimeEpisodeWithState, type AnimeQuality, type AnimeSeriesPrefs, type AnimeSettings } from '../../core/anime/contract.ts';
 import { resumeEpisode } from '../../core/anime/playback.ts';
 import { pushV2 } from '../shell/routes.tsx';
-import { AnimeTile, entryLine, FORMAT_LABEL, minutes, nameOf, Poster, ProgressBar, relSeconds, STATUS_LABEL, useAsync } from './common.tsx';
-import { animeCall, animeChanged, animeLibraryKeys, animeSources, animeVersion } from './data.ts';
+import { AnimeTile, entryLine, FORMAT_LABEL, isRemovedTitle, minutes, nameOf, Poster, ProgressBar, relSeconds, STATUS_LABEL, useAsync } from './common.tsx';
+import { animeCall, animeChanged, animeLibraryKeys, animeSources, animeVersion, markAnimeRemoved } from './data.ts';
 import { LIST_LABEL } from './library.tsx';
+import { ANIME_QUALITIES, animeDownloadProgress, downloadEpisodes, downloadsOf, qualityLabel, removeDownloads } from './downloads.ts';
 import { playEpisode } from './player.ts';
 
 export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; preview?: AnimeEntry }): VNode {
@@ -42,6 +43,13 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
   const source = animeSources.value?.find((s) => s.id === props.sourceId);
   const hasDub = (d.counts?.dub ?? 0) > 0;
   const audio = prefs.data?.audio;
+  const saved = downloadsOf(props.sourceId, key);
+  const live = animeDownloadProgress.value;
+  // Taken down by the site: one Removed state (find it elsewhere / remove it), no library or download actions.
+  const removed = isRemovedTitle(details.error) || isRemovedTitle(episodes.error);
+  useEffect(() => {
+    if (removed) markAnimeRemoved(id);
+  }, [removed, id]);
 
   // Back from the player (this screen stays mounted under it): progress moved on.
   const version = animeVersion.value;
@@ -103,6 +111,16 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
     }
   }
 
+  async function removeFromLibrary(): Promise<void> {
+    try {
+      await animeCall('anime.library.remove', { sourceId: props.sourceId, key });
+      showToast('Removed from library', { undo: () => void animeCall('anime.library.add', { sourceId: props.sourceId, entry: entry() }).then(animeChanged) });
+      animeChanged();
+    } catch {
+      errorToast('Couldn’t change the library');
+    }
+  }
+
   async function setAudio(a: 'sub' | 'dub'): Promise<void> {
     try {
       await animeCall('anime.prefs.set', { sourceId: props.sourceId, key, prefs: { audio: a } });
@@ -112,9 +130,70 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
     }
   }
 
+  /** Queues episodes in this show's audio, at `quality` (default: Settings › Anime › Downloads › Quality). */
+  async function download(list: readonly AnimeEpisodeWithState[], quality?: AnimeQuality): Promise<void> {
+    if (!list.length) return;
+    try {
+      const added = await downloadEpisodes({
+        sourceId: props.sourceId,
+        key,
+        name,
+        cover: d.cover,
+        mal: d.ids.mal,
+        audio,
+        quality,
+        episodes: list.map((e) => ({ number: e.number, title: e.title, image: e.image, duration: e.duration })),
+      });
+      showToast(added ? (added === 1 ? 'Downloading 1 episode' : `Downloading ${added} episodes`) : 'Already downloaded or in the queue');
+    } catch {
+      errorToast('Couldn’t start the download');
+    }
+  }
+
+  async function downloadTap(e: AnimeEpisodeWithState): Promise<void> {
+    const dl = saved.get(e.number);
+    if (!dl) return download([e]);
+    const label = dl.status === 'done' ? 'Delete Download' : 'Cancel Download';
+    const i = await actionSheet({ title: `E${e.number}${dl.status === 'done' ? ' · Saved on this iPhone' : ''}`, actions: [{ title: label, destructive: true }] });
+    if (i === 0) await removeDownloads([dl]).catch(() => errorToast('Couldn’t remove the download'));
+  }
+
+  async function downloadMenu(): Promise<void> {
+    const unwatched = list.filter((e) => !e.watched && !saved.has(e.number));
+    const fromNext = resume ? list.filter((e) => e.number >= resume.number && !saved.has(e.number)).slice(0, 5) : [];
+    const options = [
+      ...(fromNext.length ? [{ title: `Next ${fromNext.length} from E${resume?.number ?? ''}`, run: fromNext }] : []),
+      ...(unwatched.length ? [{ title: `All Unwatched (${unwatched.length})`, run: unwatched }] : []),
+      { title: `All Episodes (${list.length})`, run: list.filter((e) => !saved.has(e.number)) },
+    ];
+    // The quality starts at Settings › Anime › Downloads › Quality; the last row changes it for this download.
+    let quality: AnimeQuality = (await animeCall<AnimeSettings>('anime.settings.get').catch(() => null))?.downloadQuality ?? 'auto';
+    for (;;) {
+      const message = `${hasDub ? `${audio === 'dub' ? 'Dub' : 'Sub'} (this show’s audio) · ` : ''}${qualityLabel(quality)}`;
+      const i = await actionSheet({ title: 'Download Episodes', message, actions: [...options.map((o) => ({ title: o.title })), { title: `Quality: ${qualityLabel(quality)}…` }] });
+      if (i === options.length) {
+        const q = await actionSheet({ title: 'Download Quality', actions: ANIME_QUALITIES.map((x) => ({ title: `${x.label}${x.value === quality ? ' ✓' : ''}` })) });
+        quality = ANIME_QUALITIES[q]?.value ?? quality;
+        continue;
+      }
+      const pick = options[i];
+      if (pick) await download(pick.run, quality);
+      return;
+    }
+  }
+
   async function episodeMenu(e: AnimeEpisodeWithState): Promise<void> {
-    const i = await actionSheet({ title: e.title ?? `Episode ${e.number}`, actions: [{ title: e.watched ? 'Mark as Unwatched' : 'Mark as Watched' }, { title: 'Mark Previous as Watched' }] });
+    const dl = saved.get(e.number);
+    const i = await actionSheet({
+      title: e.title ?? `Episode ${e.number}`,
+      actions: [{ title: e.watched ? 'Mark as Unwatched' : 'Mark as Watched' }, { title: 'Mark Previous as Watched' }, dl ? { title: dl.status === 'done' ? 'Delete Download' : 'Cancel Download', destructive: true } : { title: 'Download Episode' }],
+    });
     if (i < 0) return;
+    if (i === 2) {
+      if (dl) await removeDownloads([dl]).catch(() => errorToast('Couldn’t remove the download'));
+      else await download([e]);
+      return;
+    }
     const targets = i === 0 ? [e.number] : list.filter((x) => x.number < e.number).map((x) => x.number);
     try {
       await animeCall('anime.progress.mark', { sourceId: props.sourceId, key, episodes: targets, watched: i === 0 ? !e.watched : true });
@@ -133,7 +212,25 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
   const watchedCount = list.filter((e) => e.watched).length;
 
   let body: VNode;
-  if (!episodes.data && episodes.status === 'error' && episodes.error) body = <ErrorState error={episodes.error} {...(episodes.error.retryable ? { onRetry: () => void episodes.reload() } : {})} compact />;
+  if (removed)
+    body = (
+      <div class="state" data-testid="anime-removed">
+        <span class="state-icon">
+          <Icon name="exclamationmark.triangle" size={44} />
+        </span>
+        <h2 class="state-title">Removed by the Site</h2>
+        <p class="state-message">{inLib ? 'It stays in your library with your progress, but can’t be played from here.' : 'It can’t be played from here.'}</p>
+        <Button variant="tinted" class="state-action" onClick={() => pushV2({ name: 'anime', to: { screen: 'search', query: name } })}>
+          Find in Other Sources
+        </Button>
+        {inLib && (
+          <Button variant="plain" class="state-action" onClick={() => void removeFromLibrary()}>
+            Remove from Library
+          </Button>
+        )}
+      </div>
+    );
+  else if (!episodes.data && episodes.status === 'error' && episodes.error) body = <ErrorState error={episodes.error} {...(episodes.error.retryable ? { onRetry: () => void episodes.reload() } : {})} compact />;
   else if (!episodes.data) body = <SkeletonRows count={6} height={84} thumb />;
   else if (list.length === 0) body = <p class="list-footnote">No episodes yet.</p>;
   else
@@ -141,25 +238,49 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
       <div class="an-eps" ref={listWrap} data-testid="anime-episode-list">
         {shown.map((e) => {
           const current = resume?.number === e.number && !!e.position;
+          const dl = saved.get(e.number);
+          const pct = dl?.status === 'running' ? Math.round((live[dl.id] ?? dl.progress) * 100) : null;
           return (
-            <button type="button" key={e.number} class={`an-ep tap tap-row${e.watched ? ' is-watched' : ''}${current ? ' is-current' : ''}`} data-ep={String(e.number)} onClick={() => play(e)} data-testid="anime-episode-row">
-              <Poster src={e.image ?? d.banner ?? d.cover} class="is-still">
-                <span class="an-ep-play">
-                  <Icon name="play.fill" size={13} />
+            <div class="an-ep-wrap" key={e.number}>
+              <button type="button" class={`an-ep tap tap-row${e.watched ? ' is-watched' : ''}${current ? ' is-current' : ''}`} data-ep={String(e.number)} onClick={() => play(e)} data-testid="anime-episode-row">
+                <Poster src={e.image ?? d.banner ?? d.cover} class="is-still">
+                  <span class="an-ep-play">
+                    <Icon name="play.fill" size={13} />
+                  </span>
+                  {e.duration ? <span class="an-ep-len tabular">{minutes(e.duration)}</span> : null}
+                  <ProgressBar value={e.watched ? 1 : e.progress} class="is-cover" />
+                </Poster>
+                <span class="an-ep-main">
+                  <span class="an-ep-num tabular">
+                    E{e.number}
+                    {e.filler && <span class="an-filler">Filler</span>}
+                    {e.watched && <Icon name="checkmark.circle.fill" size={13} class="an-ep-done" />}
+                    {dl?.status === 'done' && (
+                      <span class="an-ep-saved" data-testid="anime-episode-saved">
+                        <Icon name="arrow.down.circle.fill" size={13} />
+                        Saved
+                      </span>
+                    )}
+                  </span>
+                  <span class="an-ep-title">{e.title ?? `Episode ${e.number}`}</span>
+                  {e.airDate && <span class="an-ep-sub">{e.airDate}</span>}
                 </span>
-                {e.duration ? <span class="an-ep-len tabular">{minutes(e.duration)}</span> : null}
-                <ProgressBar value={e.watched ? 1 : e.progress} class="is-cover" />
-              </Poster>
-              <span class="an-ep-main">
-                <span class="an-ep-num tabular">
-                  E{e.number}
-                  {e.filler && <span class="an-filler">Filler</span>}
-                  {e.watched && <Icon name="checkmark.circle.fill" size={13} class="an-ep-done" />}
-                </span>
-                <span class="an-ep-title">{e.title ?? `Episode ${e.number}`}</span>
-                {e.airDate && <span class="an-ep-sub">{e.airDate}</span>}
-              </span>
-            </button>
+              </button>
+              <button
+                type="button"
+                class={`an-ep-dl tap tap-dim${dl ? ` is-${dl.status}` : ''}`}
+                onClick={() => void downloadTap(e)}
+                aria-label={dl ? (dl.status === 'done' ? 'Downloaded' : 'Downloading') : 'Download episode'}
+                data-testid="anime-episode-download"
+                data-status={dl?.status ?? 'none'}
+              >
+                {pct !== null && pct > 0 ? (
+                  <span class="an-ep-dl-pct tabular">{pct}%</span>
+                ) : (
+                  <Icon name={!dl ? 'arrow.down.circle' : dl.status === 'done' ? 'checkmark.circle.fill' : dl.status === 'failed' ? 'exclamationmark.triangle' : dl.status === 'paused' ? 'pause.fill' : 'clock.fill'} size={20} />
+                )}
+              </button>
+            </div>
           );
         })}
       </div>
@@ -186,8 +307,8 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
           </p>
         </div>
       </div>
-      {details.status === 'error' && details.error && !details.data && <ErrorState error={details.error} {...(details.error.retryable ? { onRetry: () => void details.reload() } : {})} compact />}
-      {resume && (
+      {!removed && details.status === 'error' && details.error && !details.data && <ErrorState error={details.error} {...(details.error.retryable ? { onRetry: () => void details.reload() } : {})} compact />}
+      {resume && !removed && (
         <div class="an-cta">
           <button type="button" class="an-play tap tap-fill" onClick={() => play(resume)} data-testid="anime-play">
             <Icon name="play.fill" size={16} />
@@ -196,6 +317,7 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
           <ProgressBar value={resume.progress} class="is-cta" />
         </div>
       )}
+      {!removed && (
       <div class="an-actions">
         <button type="button" class={`an-action tap tap-dim${inLib ? ' is-on' : ''}`} onClick={() => void libraryTap()} disabled={!name} data-testid="anime-library-toggle" aria-pressed={inLib}>
           <Icon name={inLib ? 'bookmark.fill' : 'heart'} size={22} />
@@ -207,6 +329,7 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
           </div>
         )}
       </div>
+      )}
       {summary.length > 0 && (
         <button type="button" class={`novel-summary${expanded ? ' is-expanded' : ''}`} onClick={() => setExpanded(!expanded)} aria-expanded={expanded} data-testid="anime-summary">
           <span class="summary-text selectable">
@@ -260,10 +383,18 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
             {episodes.data ? `${list.length} ${list.length === 1 ? 'Episode' : 'Episodes'}` : 'Episodes'}
           </h2>
         )}
-        <button type="button" class="an-sort tap tap-dim" onClick={() => setDesc(!desc)} data-testid="anime-episode-sort" aria-label={desc ? 'Oldest first' : 'Newest first'}>
-          <Icon name="arrow.up.arrow.down" size={15} />
-          {desc ? 'Newest' : 'Oldest'}
-        </button>
+        <span class="an-eps-tools">
+          {list.length > 0 && !removed && (
+            <button type="button" class="an-sort tap tap-dim" onClick={() => void downloadMenu()} data-testid="anime-episode-download-menu" aria-label="Download episodes">
+              <Icon name="arrow.down.circle" size={22} />
+            </button>
+          )}
+          {/* Shows the order the list is in (tap flips it); VoiceOver hears the same. */}
+          <button type="button" class="an-sort tap tap-dim" onClick={() => setDesc(!desc)} data-testid="anime-episode-sort" aria-label={`Order: ${desc ? 'newest' : 'oldest'} first`}>
+            <Icon name="arrow.up.arrow.down" size={15} />
+            {desc ? 'Newest First' : 'Oldest First'}
+          </button>
+        </span>
       </div>
       {body}
       {d.recommendations && d.recommendations.length > 0 && (

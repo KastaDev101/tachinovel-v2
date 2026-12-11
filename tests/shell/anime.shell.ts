@@ -1,8 +1,10 @@
 /**
- * The Anime section in the built UI (PC shell, personal flavor, Demo Sources on: made-up shows, a pretend player
- * clock and generated frames; no site is contacted). Browse → a source (filters, endless list) → a series (season
- * picker, Sub/Dub, episodes) → the player (skip intro, subtitles, sub/dub switch, quality, speed, next-episode
- * countdown) → back to Library/History/Updates with the progress saved. The screens load as their own script
+ * The Anime section in the built UI (PC shell, personal flavor, Demo Sources on: two made-up sites, a pretend
+ * player clock and generated frames; no site is contacted). The bar (Library · Browse · Downloads · History · More,
+ * no sources tab) → Browse, a discovery home merging both sites (hero, rows, genres) → a genre grid → search (one
+ * de-duplicated grid) → a series (season picker, Sub/Dub, episodes) → the player (skip intro, subtitles, sub/dub
+ * switch, quality, speed, next-episode countdown) → Library (New Episodes, Continue Watching) and History with the
+ * progress saved → Settings › Anime lists the sources (on/off), and a source's own catalogue keeps its filters. The screens load as their own script
  * (www/ui-anime.js) the first time Anime shows. The native player (ios/App/App/Native/Anime) only runs on the phone.
  * Screenshots: .cache/shell-shots/sections/anime-<name>-<light|dark>.png
  */
@@ -81,54 +83,76 @@ describe('Anime (PC shell, demo sources)', () => {
     await shell?.close();
   });
 
-  it('loads the Anime script; an empty library points to Browse', async () => {
+  it('loads the Anime script; the bar has no sources tab; an empty library points to Browse', async () => {
     await expect.poll(() => shell.page.evaluate(() => [...document.scripts].some((s) => s.src.endsWith('/ui-anime.js'))), { timeout: 10_000 }).toBe(true);
     const lib = pane('library');
     await lib.getByTestId('screen-anime-library').waitFor({ timeout: 10_000 });
     await lib.getByTestId('anime-library-empty').waitFor({ timeout: 10_000 });
     await lib.getByTestId('anime-demo-note').waitFor({ timeout: 5000 });
-    expect(await shell.page.locator('[data-testid^="anime-tab-"] .tabbar-label').allTextContents()).toEqual(['Library', 'Updates', 'Browse', 'History', 'More']);
+    const labels = await shell.page.locator('[data-testid^="anime-tab-"] .tabbar-label').allTextContents();
+    expect(labels).toEqual(['Library', 'Browse', 'Downloads', 'History', 'More']);
+    expect(labels.some((l) => /source|extension|updates/i.test(l))).toBe(false);
   });
 
-  it('Browse lists the demo source; its page has shelves, a grid that keeps loading, and filters', async () => {
+  it('Browse is a discovery home: hero, rows merged from both demo sites, genres; no source list or add-source', async () => {
     await shell.page.getByTestId('anime-tab-browse').click();
     const b = pane('browse');
     await b.getByTestId('screen-anime-browse').waitFor({ timeout: 5000 });
-    await b.getByTestId('anime-source-demo-anime').waitFor({ timeout: 5000 });
+    await b.getByTestId('anime-discover').waitFor({ timeout: 8000 });
+    await b.getByTestId('anime-hero').waitFor({ timeout: 8000 });
+    expect(await b.locator('[data-testid="discover-hero-slide"]').count()).toBeGreaterThan(0);
+    const trending = b.getByTestId('anime-row-trending');
+    await expect.poll(() => trending.locator('[data-testid="anime-tile"]').count(), { timeout: 8000 }).toBeGreaterThan(5);
+    // Tiles come from both sites (data-id = "<sourceId>\u0001<key>"), and no title shows twice.
+    const ids = await trending.locator('[data-testid="anime-tile"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-id') ?? ''));
+    expect(new Set(ids.map((id) => id.split('\u0001')[0])).size).toBe(2);
+    const names = await trending.locator('.an-tile-title').allTextContents();
+    expect(new Set(names).size).toBe(names.length);
+    await b.getByTestId('anime-row-recommended').waitFor({ timeout: 8000 });
+    const picks = await b.getByTestId('anime-row-recommended').locator('.an-tile-title').allTextContents();
+    expect(picks.length).toBeGreaterThan(0);
+    expect(picks.some((t) => /villainess/i.test(t))).toBe(false);
+    await b.getByTestId('anime-row-latest').waitFor({ timeout: 5000 });
+    await b.getByTestId('anime-row-top').waitFor({ timeout: 5000 });
+    await b.getByTestId('anime-genres').waitFor({ timeout: 5000 });
+    // Liked genres lead the chips.
+    expect((await b.locator('[data-testid="discover-genre-chip"]').allTextContents()).slice(0, 2)).toEqual(['Action', 'Fantasy']);
+    expect(await b.locator('[data-testid^="anime-source-"], [data-testid="anime-add-source"]').count()).toBe(0);
+    await shell.page.waitForTimeout(500);
     await snap('browse');
-    await b.getByTestId('anime-source-demo-anime').click();
-    const s = top().getByTestId('screen-anime-source');
-    await s.waitFor({ timeout: 5000 });
-    await expect.poll(() => s.locator('[data-testid="anime-shelf"]').count(), { timeout: 5000 }).toBeGreaterThan(0);
-    const grid = s.getByTestId('anime-source-grid');
-    await expect.poll(() => grid.locator('[data-testid="anime-tile"]').count(), { timeout: 5000 }).toBeGreaterThanOrEqual(10);
-    await shell.page.waitForTimeout(400);
-    await snap('source');
-    // Endless list: scrolling to the end loads the next page.
-    await s.getByTestId('anime-more-sentinel').scrollIntoViewIfNeeded();
-    await expect.poll(() => grid.locator('[data-testid="anime-tile"]').count(), { timeout: 8000 }).toBeGreaterThan(10);
+  });
 
-    // Filters: Horror only → every tile is a horror show (the demo list has fewer than a page of them).
-    await s.getByTestId('anime-filters-button').click();
-    const sheet = shell.page.getByTestId('anime-filter-sheet');
-    await sheet.waitFor({ timeout: 5000 });
+  it('a genre chip opens a grid merged from both sites', async () => {
+    const b = pane('browse');
+    await b.locator('[data-testid="discover-genre-chip"][data-genre="Horror"]').click();
+    const g = top().getByTestId('screen-anime-genre');
+    await g.waitFor({ timeout: 5000 });
+    const grid = g.getByTestId('anime-genre-grid');
+    await expect.poll(() => grid.locator('[data-testid="anime-tile"]').count(), { timeout: 5000 }).toBeGreaterThan(1);
+    const titles = await grid.locator('.an-tile-title').allTextContents();
+    expect(titles).toContain('Gutter Saint'); // only the second site lists it
+    expect(titles).toContain('The Ninth Gate Clinic'); // the first site's
+    expect(new Set(titles).size).toBe(titles.length);
+    await snap('genre');
+    await back();
+  });
+
+  it('search merges both sites into one grid without duplicates', async () => {
+    const b = pane('browse');
+    await b.getByTestId('anime-search-input').fill('Starfall');
+    await b.getByTestId('anime-search-input').press('Enter');
+    const s = top().getByTestId('screen-anime-search');
+    await s.waitFor({ timeout: 5000 });
+    const grid = s.getByTestId('anime-search-grid');
+    await expect.poll(() => grid.locator('[data-testid="anime-tile"]').count(), { timeout: 5000 }).toBeGreaterThan(0);
     await shell.page.waitForTimeout(400);
-    await snap('filters');
-    await sheet.getByTestId('anime-f-genres-Horror').click();
-    await sheet.getByTestId('anime-filter-apply').click();
-    await expect.poll(() => sheet.isVisible(), { timeout: 5000 }).toBe(false);
-    await expect.poll(() => grid.locator('[data-testid="anime-tile"]').count(), { timeout: 5000 }).toBeLessThan(10);
-    expect(await grid.locator('[data-testid="anime-tile"]').count()).toBeGreaterThan(0);
-    await s.getByTestId('anime-filters-button').click();
-    await shell.page.getByTestId('anime-filter-reset').click();
-    await shell.page.getByTestId('anime-filter-apply').click();
-    await expect.poll(() => grid.locator('[data-testid="anime-tile"]').count(), { timeout: 5000 }).toBeGreaterThanOrEqual(10);
+    // Both sites list "Starfall Academy" (same AniList id): one tile.
+    expect(await grid.locator('.an-tile-title', { hasText: /^Starfall Academy$/ }).count()).toBe(1);
+    await snap('search');
   });
 
   it('opens a series: hero, season picker, Sub/Dub, episodes with stills; no share button; adds to the library', async () => {
-    const s = top().getByTestId('screen-anime-source');
-    await s.getByTestId('anime-source-search').fill('Starfall');
-    await s.getByTestId('anime-source-search').press('Enter');
+    const s = top().getByTestId('screen-anime-search');
     const tile = s.locator('[data-testid="anime-tile"]', { has: shell.page.locator('.an-tile-title', { hasText: /^Starfall Academy$/ }) });
     await tile.first().waitFor({ timeout: 5000 });
     await tile.first().click();
@@ -235,17 +259,19 @@ describe('Anime (PC shell, demo sources)', () => {
     await back();
   });
 
-  it('the series shows episode 1 watched and Continue E2; Library, History and Updates have it', async () => {
+  it('the series shows episode 1 watched and Continue E2; Library (New Episodes, Continue Watching) and History have it', async () => {
     const page = top().getByTestId('screen-anime-series');
     await expect.poll(() => page.locator('[data-testid="anime-episode-row"][data-ep="1"] .an-ep-done').count(), { timeout: 5000 }).toBe(1);
     await expect.poll(() => page.getByTestId('anime-play').textContent(), { timeout: 5000 }).toContain('E2');
-    await back(); // series → source
-    await back(); // source → Browse
+    await back(); // series → search
+    await back(); // search → Browse
+    await expect.poll(() => pane('browse').getByTestId('anime-row-continue').isVisible(), { timeout: 5000 }).toBe(true);
 
     await shell.page.getByTestId('anime-tab-library').click();
     const lib = pane('library');
     await expect.poll(() => lib.locator('[data-testid="anime-tile"]').count(), { timeout: 5000 }).toBe(1);
     await lib.getByTestId('anime-continue').waitFor({ timeout: 5000 });
+    await expect.poll(() => lib.locator('[data-testid="anime-new-episode"]').count(), { timeout: 5000 }).toBeGreaterThan(0);
     await shell.page.waitForTimeout(400);
     await snap('library');
 
@@ -254,20 +280,91 @@ describe('Anime (PC shell, demo sources)', () => {
     await expect.poll(() => h.locator('[data-testid="anime-history-row"]').count(), { timeout: 5000 }).toBe(2);
     await snap('history');
 
-    await shell.page.getByTestId('anime-tab-updates').click();
-    const u = pane('updates');
+    await shell.page.getByTestId('anime-tab-library').click();
+    await pane('library').getByTestId('anime-new-episodes-more').click();
+    const u = top().getByTestId('screen-anime-updates');
     await expect.poll(() => u.locator('[data-testid="anime-update-row"]').count(), { timeout: 5000 }).toBeGreaterThan(0);
     await snap('updates');
+    await back();
+
+    await shell.page.getByTestId('anime-tab-downloads').click();
+    await pane('downloads').getByTestId('anime-downloads-empty').waitFor({ timeout: 5000 });
   });
 
-  it('Settings › Anime: player, audio, subtitle style with a sample, quality, demo switch', async () => {
+  it('Downloads: an episode saved from the series gets a Saved badge, is listed in the Downloads tab, and deletes', async () => {
+    await shell.page.getByTestId('anime-tab-library').click();
+    await pane('library').locator('[data-testid="anime-tile"]').first().click();
+    const page = top().getByTestId('screen-anime-series');
+    await page.waitFor({ timeout: 5000 });
+    const wrap = page.locator('.an-ep-wrap', { has: shell.page.locator('[data-testid="anime-episode-row"][data-ep="3"]') });
+    await wrap.getByTestId('anime-episode-download').click();
+    // Demo mode: the pretend transfer takes about two seconds, then the row says Saved.
+    await wrap.getByTestId('anime-episode-saved').waitFor({ timeout: 10_000 });
+    expect(await wrap.getByTestId('anime-episode-download').getAttribute('data-status')).toBe('done');
+    await back();
+
+    await shell.page.getByTestId('anime-tab-downloads').click();
+    const dl = pane('downloads');
+    await expect.poll(() => dl.locator('[data-testid="anime-download-row"]').count(), { timeout: 5000 }).toBe(1);
+    await expect.poll(() => dl.getByTestId('anime-downloads-summary').textContent(), { timeout: 5000 }).toMatch(/on this iPhone/);
+    await snap('downloads');
+    await dl.getByTestId('anime-download-delete').click();
+    await dl.getByTestId('anime-downloads-empty').waitFor({ timeout: 5000 });
+  });
+
+  it('Settings › Anime: player, subtitles with a sample, quality, the sources (on/off, add), demo switch', async () => {
     await shell.page.getByTestId('anime-tab-more').click();
     await pane('more').getByTestId('anime-more-settings').click();
     const s = top().getByTestId('screen-settings-anime');
     await s.waitFor({ timeout: 5000 });
     await s.getByTestId('anime-sub-sample').waitFor({ timeout: 5000 });
     await s.getByTestId('anime-set-demo').waitFor({ timeout: 5000 });
+    const list = s.getByTestId('anime-source-list');
+    await list.getByTestId('anime-source-demo-anime').waitFor({ timeout: 5000 });
+    await list.getByTestId('anime-source-demo-anime-2').waitFor({ timeout: 5000 });
+    await s.getByTestId('anime-add-source').waitFor({ timeout: 5000 });
+    await s.getByTestId('anime-source-demo-anime').scrollIntoViewIfNeeded();
     await snap('settings');
+
+    // Off: Browse leaves that site out (every trending tile from the first site), then back on.
+    await list.locator('[data-testid="anime-source-demo-anime-2"] input[type="checkbox"]').click();
+    await expect.poll(() => list.getByTestId('anime-source-demo-anime-2').getAttribute('class'), { timeout: 3000 }).toContain('is-off');
+    await back();
+    await shell.page.getByTestId('anime-tab-browse').click();
+    const trending = pane('browse').getByTestId('anime-row-trending');
+    await expect
+      .poll(async () => new Set((await trending.locator('[data-testid="anime-tile"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-id') ?? ''))).map((id) => id.split('\u0001')[0])), { timeout: 8000 })
+      .toEqual(new Set(['demo-anime']));
+    await shell.page.getByTestId('anime-tab-more').click();
+    await pane('more').getByTestId('anime-more-settings').click();
+    const s2 = top().getByTestId('screen-settings-anime');
+    await s2.locator('[data-testid="anime-source-demo-anime-2"] input[type="checkbox"]').click();
+    await expect.poll(() => s2.getByTestId('anime-source-demo-anime-2').getAttribute('class'), { timeout: 3000 }).not.toContain('is-off');
+  });
+
+  it('a source’s own catalogue (from Settings): shelves, a grid that keeps loading, and filters', async () => {
+    const set = top().getByTestId('screen-settings-anime');
+    await set.getByTestId('anime-source-open-demo-anime').click();
+    const s = top().getByTestId('screen-anime-source');
+    await s.waitFor({ timeout: 5000 });
+    await expect.poll(() => s.locator('[data-testid="anime-shelf"]').count(), { timeout: 5000 }).toBeGreaterThan(0);
+    const grid = s.getByTestId('anime-source-grid');
+    await expect.poll(() => grid.locator('[data-testid="anime-tile"]').count(), { timeout: 5000 }).toBeGreaterThanOrEqual(10);
+    await shell.page.waitForTimeout(400);
+    await snap('source');
+    await s.getByTestId('anime-more-sentinel').scrollIntoViewIfNeeded();
+    await expect.poll(() => grid.locator('[data-testid="anime-tile"]').count(), { timeout: 8000 }).toBeGreaterThan(10);
+    await s.getByTestId('anime-filters-button').click();
+    const sheet = shell.page.getByTestId('anime-filter-sheet');
+    await sheet.waitFor({ timeout: 5000 });
+    await shell.page.waitForTimeout(400);
+    await snap('filters');
+    await sheet.getByTestId('anime-f-genres-Horror').click();
+    await sheet.getByTestId('anime-filter-apply').click();
+    await expect.poll(() => sheet.isVisible(), { timeout: 5000 }).toBe(false);
+    await expect.poll(() => grid.locator('[data-testid="anime-tile"]').count(), { timeout: 5000 }).toBeLessThan(10);
+    expect(await grid.locator('[data-testid="anime-tile"]').count()).toBeGreaterThan(0);
+    await back();
     await back();
   });
 });

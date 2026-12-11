@@ -9,6 +9,7 @@
  *   www/core/lib/manga-host.js         lazy: Manhwa source engines, Aidoku WASM + JS adapters (personal flavor ONLY)
  *   www/core/lib/anime-host.js         lazy: the Anime engine (service, adapter host, subtitles) (personal flavor ONLY)
  *   www/ui-manga.js, www/ui-anime.js   lazy UI: the Manhwa and Anime screens (personal flavor ONLY, tools/ui-chunk.ts)
+ *   www/ui-{manga,anime}-{more,demo}.js  lazy UI below those: rarely used screens, Demo Sources (tools/ui-chunk.ts)
  *   www/core/app/plugins/*.js          built-in plugins (personal flavor ONLY) + app/manifest.json
  *   www/build-info.json
  *
@@ -22,9 +23,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import path from 'node:path';
 import { packagesFromInputs, readNotices, reflow } from './third-party.ts';
 import { appShellPlugin, corePatches, licensesPatch, PC_NARRATOR_PATCHES, phoneClientPlugin, root, v1AliasPlugin, v1PatchPlugin, v1Root, v1Src } from './v1.ts';
-import { ANIME_CHUNK, ANIME_SCRIPT, MANGA_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, type UiChunk } from './ui-chunk.ts';
+import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_MORE_CHUNK, ANIME_SCRIPT, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MORE_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, type UiChunk } from './ui-chunk.ts';
 import { audioPatches } from './v1-audio.ts';
 import { otaPatches } from './v1-ota.ts';
+import { backupPatches } from './v1-backup.ts';
 import { qaPatches } from './v1-qa.ts';
 import { wordingPatches } from './v1-wording.ts';
 
@@ -67,9 +69,23 @@ const BUDGETS_KB: Record<string, number> = {
   // 850 → 880 (2026-12-09): Galleries filters sheet, universal search, genre merge/split, Sign In (~11 KB).
   'index.html': 1100, // 2026-12-10 (b): + auto-continue lists, back to top, fit/fill, video rescue, download queue (1017 KB); 2026-12-10: + Enhance downloads, account bookmarks/sync, tile downloads, rotation hold (963 KB); 2026-12-09: + ERO tab, genre categories, own video controls, no-share guard; + history, downloads, hide, reels (910 KB)
   // The Manhwa screens, loaded on first use (tools/ui-chunk.ts), 2026-12-10.
+  // Kept at 160 after the split below (2026-12-10: 159.7 → 113.3 KB): the headroom is for new Manhwa screens.
   [MANGA_SCRIPT]: 160,
+  // Below ui-manga.js (2026-12-10 split, tools/ui-chunk.ts), each loaded on first use:
+  // Manhwa › More › Downloads, Manhwa Settings (+ Sources, download settings), Categories, For You (20.9 KB).
+  [MANGA_MORE_CHUNK.script]: 30,
+  // Demo Sources: the made-up sources and the download engine the demo runs (src/core/manga/downloads.ts; 31.5 KB).
+  [MANGA_DEMO_CHUNK.script]: 40,
   // The Anime screens and the web fallback player, loaded on first use (tools/ui-chunk.ts), 2026-12-10.
-  [ANIME_SCRIPT]: 160,
+  // 160 → 180 (2026-12-10, anime downloads): the Downloads tab, the episode download buttons and the queue
+  // (src/ui/anime/downloads*.ts + src/core/anime/downloads.ts, which the demo runs; ~22 KB); 171.9 KB.
+  // Kept at 180 after the split below (2026-12-10: 178.1 → 122.5 KB): the headroom is for new Anime screens.
+  [ANIME_SCRIPT]: 180,
+  // Below ui-anime.js (2026-12-10 split), each loaded on first use: Anime › Downloads and Settings › Anime (16.5 KB).
+  [ANIME_MORE_CHUNK.script]: 25,
+  // The Anime demo: the real engine (src/core/anime/service.ts + downloads.ts, the request pacer) on a browser
+  // store and the made-up site (46.8 KB).
+  [ANIME_DEMO_CHUNK.script]: 60,
   'core/core.js': 900,
   'core/lib/declarative-host.js': 700,
   'core/lib/plugin-host.js': 1200,
@@ -131,9 +147,14 @@ function track(result: esbuild.BuildResult, into?: Set<string>): void {
   for (const p of packagesFromInputs(Object.keys(result.metafile.inputs))) into.add(p);
 }
 
-/** A lazy UI script (tools/ui-chunk.ts: the Manhwa or Anime screens): its code and the main-bundle modules it uses. */
-async function buildUiChunk(chunk: UiChunk, info: BuildInfo, opts: BuildOptions, packages?: Set<string>): Promise<{ js: string; shared: string[] }> {
+/**
+ * A lazy UI script (tools/ui-chunk.ts: the Manhwa or Anime screens, or a sub-chunk below them): its code, the
+ * main-bundle modules it uses, and (sub-chunk) the modules it uses from its section's script. `provide`: a section
+ * script's modules its sub-chunks use (registered in its chunk-registry.ts).
+ */
+async function buildUiChunk(chunk: UiChunk, info: BuildInfo, opts: BuildOptions, packages?: Set<string>, provide: readonly string[] = []): Promise<{ js: string; shared: string[]; fromParent: string[] }> {
   const shared = new Set<string>();
+  const fromParent = new Set<string>();
   const result = await esbuild.build({
     metafile: true,
     entryPoints: [chunk.entry],
@@ -147,14 +168,19 @@ async function buildUiChunk(chunk: UiChunk, info: BuildInfo, opts: BuildOptions,
     legalComments: 'eof',
     define: defines(info, opts.dev),
     loader: { '.svg': 'text', '.png': 'dataurl', '.woff2': 'dataurl' },
-    plugins: [shareOutPlugin(shared, UI_TARGET, chunk), v1AliasPlugin(), phoneClientPlugin()],
+    plugins: [
+      ...(chunk.registry ? [shareInPlugin(provide, chunk.registry, true)] : []),
+      shareOutPlugin(shared, UI_TARGET, chunk, chunk.parent ? fromParent : undefined),
+      v1AliasPlugin(),
+      phoneClientPlugin(),
+    ],
     jsx: 'automatic',
     jsxImportSource: 'preact',
     logLevel: 'silent',
   });
   track(result, packages);
   const js = result.outputFiles.find((f) => f.path.endsWith('.js'))?.text ?? '';
-  return { js, shared: [...shared].sort() };
+  return { js, shared: [...shared].sort(), fromParent: [...fromParent].sort() };
 }
 
 /** UI: v1's index.html template + v2 entry, everything inlined, CSP with the script's hash. */
@@ -162,12 +188,19 @@ export async function buildUi(info: BuildInfo, opts: BuildOptions, packages?: Se
   return (await buildUiFiles(info, opts, packages)).html;
 }
 
-/** index.html plus (personal flavor) the Manhwa and Anime screens' scripts, which index.html loads on first use. */
-export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages?: Set<string>): Promise<{ html: string; manga?: string; anime?: string }> {
-  const chunk = opts.flavor === 'personal' ? await buildUiChunk(MANGA_CHUNK, info, opts, packages) : undefined;
-  const animeChunk = opts.flavor === 'personal' ? await buildUiChunk(ANIME_CHUNK, info, opts, packages) : undefined;
-  // One registry serves both scripts: the main-bundle modules either of them uses.
-  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? [])])].sort();
+/**
+ * index.html plus (personal flavor) the lazy UI scripts (`scripts`: www-relative name → code): the Manhwa and Anime
+ * screens, which index.html loads on first use, and their sub-chunks, which those load on first use.
+ */
+export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages?: Set<string>): Promise<{ html: string; scripts: Record<string, string> }> {
+  const personal = opts.flavor === 'personal';
+  // Sub-chunks first: their sections' scripts register what they take from them.
+  const subs = personal ? await Promise.all(SUB_CHUNKS.map(async (c) => ({ c, built: await buildUiChunk(c, info, opts, packages) }))) : [];
+  const provide = (parent: UiChunk): string[] => [...new Set(subs.filter((s) => s.c.parent === parent).flatMap((s) => s.built.fromParent))].sort();
+  const chunk = personal ? await buildUiChunk(MANGA_CHUNK, info, opts, packages, provide(MANGA_CHUNK)) : undefined;
+  const animeChunk = personal ? await buildUiChunk(ANIME_CHUNK, info, opts, packages, provide(ANIME_CHUNK)) : undefined;
+  // One registry serves every script: the main-bundle modules any of them uses.
+  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? []), ...subs.flatMap((s) => s.built.shared)])].sort();
   const template = readFileSync(path.join(v1Src(), 'ui', 'index.html'), 'utf8');
   const licenses = readNotices().map(({ name, license, text }) => ({ name, license, text: reflow(text) }));
   const result = await esbuild.build({
@@ -188,7 +221,7 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
       phoneClientPlugin(),
       appShellPlugin(),
       shareInPlugin(sharedAll),
-      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...audioPatches(), ...(opts.flavor === 'personal' ? otaPatches() : [])]),
+      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...audioPatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
     ],
     jsx: 'automatic',
     jsxImportSource: 'preact',
@@ -203,11 +236,13 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   // WKScriptMessageHandler, so the page needs no connect-src at all: the UI never fetches.
   const csp = [
     "default-src 'none'",
-    // 'strict-dynamic': the hashed script may add the Manhwa script (ui-manga.js) with createElement; markup can't.
+    // 'strict-dynamic': the hashed script may add the Manhwa script (ui-manga.js) with createElement, and that script
+    // its sub-chunks (ui-manga-more.js…) the same way (trust passes to scripts a trusted script adds); markup can't.
     chunk ? `script-src 'sha256-${scriptHash}' 'strict-dynamic'` : `script-src 'sha256-${scriptHash}'`,
     "style-src 'unsafe-inline'",
-    // capacitor://localhost serves local covers (covers/<file>, routed by TachiRouter.swift).
-    "img-src 'self' data: blob: https: http: capacitor:",
+    // capacitor://localhost serves local covers (covers/<file>, routed by TachiRouter.swift). Personal flavor: anime
+    // covers whose host wants headers load through the tnvid: relay (GalleryVideoProxy.swift).
+    opts.flavor === 'personal' ? "img-src 'self' data: blob: https: http: capacitor: tnvid:" : "img-src 'self' data: blob: https: http: capacitor:",
     'font-src data:',
     "connect-src 'none'",
     // Browse › Galleries plays https video (HLS/MP4) in <video> (personal flavor only), downloads via tnfile:
@@ -221,7 +256,11 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   let html = replaceMarker(template, '<!--inject:csp-->', `<meta http-equiv="Content-Security-Policy" content="${csp}">`);
   html = replaceMarker(html, '<!--inject:css-->', `<style>${css}</style>`);
   html = replaceMarker(html, '<!--inject:js-->', `<script>${safeJs}</script>`);
-  return { html, ...(chunk ? { manga: chunk.js } : {}), ...(animeChunk ? { anime: animeChunk.js } : {}) };
+  const scripts: Record<string, string> = {};
+  if (chunk) scripts[MANGA_SCRIPT] = chunk.js;
+  if (animeChunk) scripts[ANIME_SCRIPT] = animeChunk.js;
+  for (const s of subs) scripts[s.c.script] = s.built.js;
+  return { html, scripts };
 }
 
 /** Core entry: one IIFE for JSContext.evaluateScript. No module syntax may survive. */
@@ -235,7 +274,11 @@ export async function buildCore(info: BuildInfo, opts: BuildOptions, packages?: 
     platform: 'neutral',
     mainFields: ['module', 'main'],
     target: CORE_TARGET,
+    // Whitespace + syntax minify only: identifiers stay readable (with keepNames) so core error stacks still name
+    // the function. Cut core.js ~25-35 % and its JSContext parse time; it was at the 900 KB budget (2026-12-10).
     minify: false,
+    minifyWhitespace: !opts.dev,
+    minifySyntax: !opts.dev,
     keepNames: true,
     legalComments: 'eof',
     define: defines(info, opts.dev),
@@ -321,8 +364,7 @@ export async function buildAll(opts: BuildOptions): Promise<{ info: BuildInfo; s
 
   const ui = await buildUiFiles(info, opts, packages);
   write('index.html', ui.html);
-  if (ui.manga !== undefined) write(MANGA_SCRIPT, ui.manga);
-  if (ui.anime !== undefined) write(ANIME_SCRIPT, ui.anime);
+  for (const [file, js] of Object.entries(ui.scripts)) write(file, js);
   write('core/core.js', await buildCore(info, opts, packages));
   write('core/lib/declarative-host.js', await buildLazy(path.join(root, 'src', 'core', 'lazy', 'declarative-host.ts'), info, opts, packages));
 

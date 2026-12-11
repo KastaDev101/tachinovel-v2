@@ -324,7 +324,8 @@ describe('gallery state files', () => {
     expect(await svc.downloads()).toEqual(old.downloads);
     expect(await svc.history()).toEqual(old.history);
     expect((await svc.follows()).map((f) => f.group.id)).toEqual(['g1']);
-    expect(await svc.enhanceQueue()).toEqual(old.enhanceQueue);
+    // The removed Enhance feature's queue is not carried into the split head (clearEnhanceState reports it).
+    expect(JSON.parse(local.files.get('media/state.json') ?? '{}')).not.toHaveProperty('enhanceQueue');
     expect(local.files.get('media/state.v1.bak.json')).toBe(oldText);
     const head = JSON.parse(local.files.get('media/state.json') ?? '{}') as Record<string, unknown>;
     expect(head.schemaVersion).toBe(2);
@@ -335,9 +336,37 @@ describe('gallery state files', () => {
     expect(await again.svc.saved()).toEqual(old.saved);
     expect(await again.svc.history()).toEqual(old.history);
     expect(await again.svc.downloads()).toEqual(old.downloads);
-    expect(await again.svc.enhanceQueue()).toEqual(old.enhanceQueue);
     // Account sync marks survived: no first-run paging needed (checked by the sync tests in media.test.ts).
     expect((JSON.parse(local.files.get('media/account-synced.json') ?? '{}') as { items: Record<string, string[]> }).items.old).toHaveLength(2000);
+  });
+
+  it('clears what the removed offline Enhance left (queue, file marks, settings) once; downloads and files stay', async () => {
+    const local = store();
+    const old = legacyState(3, 2);
+    const downloads = old.downloads as { id: string; files: Record<string, unknown>[] }[];
+    const marked = { name: 'v01.mp4', kind: 'video', bytes: 999, width: 3840, height: 2160, fps: 60, enhanced: '4k', fpsKept: true };
+    downloads[0] = { ...(downloads[0] as { id: string; files: Record<string, unknown>[] }), files: [marked, { name: 'p01.jpg', kind: 'photo', bytes: 10 }] };
+    local.files.set('media/state.json', JSON.stringify(old));
+    local.files.set('media/prefs.json', JSON.stringify({ hideAi: false, upscale: true, enhanceTarget: '4k', enhanceFps: 120 }));
+    const { svc } = setup({ local });
+    expect(await svc.clearEnhanceState()).toEqual({ jobs: 1, marks: 1, prefs: true });
+    // Every download and every file is still there, with its size and measured quality; only the marks went.
+    const after = await svc.downloads();
+    expect(after.map((d) => d.id)).toEqual(downloads.map((d) => d.id));
+    expect(after[0]?.files).toEqual([
+      { name: 'v01.mp4', kind: 'video', bytes: 999, width: 3840, height: 2160, fps: 60 },
+      { name: 'p01.jpg', kind: 'photo', bytes: 10 },
+    ]);
+    expect(local.files.get('media/downloads.json')).not.toMatch(/enhanced|fpsKept/);
+    expect(JSON.parse(local.files.get('media/state.json') ?? '{}')).not.toHaveProperty('enhanceQueue');
+    // Other settings are kept; the Enhance ones are gone from the file.
+    const prefs = JSON.parse(local.files.get('media/prefs.json') ?? '{}') as Record<string, unknown>;
+    expect(prefs).toMatchObject({ hideAi: false, upscale: true });
+    expect(prefs).not.toHaveProperty('enhanceTarget');
+    expect(prefs).not.toHaveProperty('enhanceFps');
+    // Nothing left: a second run finds nothing (and a relaunch reads the same downloads).
+    expect(await svc.clearEnhanceState()).toEqual({ jobs: 0, marks: 0, prefs: false });
+    expect(await setup({ local }).svc.downloads()).toEqual(after);
   });
 
   it('a split stopped half-way (disk error on state.json) splits again from the old file, and later saves are kept', async () => {

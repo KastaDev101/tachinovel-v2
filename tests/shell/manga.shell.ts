@@ -1,6 +1,7 @@
 /**
  * The Manhwa section in the built UI (PC shell, personal flavor, Demo Sources on: made-up sources and generated
- * pages, no site is contacted). Library → series → reader (webtoon, then paged RTL/LTR and double page), Browse and a
+ * pages, no site is contacted). Library → series → reader (webtoon, then paged RTL/LTR and double page), Browse (a
+ * discovery home merging the sources; the sources themselves are in Settings › Manhwa) and a
  * source page with filters, global search, Updates and History, Settings › Manhwa. The screens load as their own
  * script (www/ui-manga.js) the first time Manhwa shows.
  * Screenshots: .cache/shell-shots/sections/manga-<name>-<light|dark>.png
@@ -143,36 +144,40 @@ describe('Manhwa (PC shell, demo sources)', () => {
     await snap('updates');
   });
 
-  it('Browse lists the sources (language, 18+ mark, pin) and a source page shows Popular/Latest, search and filters', async () => {
+  it('Browse is a discovery home: hero, rows merged from the demo sources, genres; no source list', async () => {
     await shell.page.getByTestId('manga-tab-browse').click();
     const b = pane('browse');
-    await b.getByTestId('manga-source-demo-webtoon').waitFor({ timeout: 5000 });
-    expect(await b.locator('[data-testid^="manga-source-demo-"]').count()).toBe(3);
-    await b.getByTestId('manga-pin-demo-manga').waitFor({ timeout: 3000 });
+    await b.getByTestId('manga-discover').waitFor({ timeout: 8000 });
+    await b.getByTestId('manga-hero').waitFor({ timeout: 8000 });
+    const popular = b.getByTestId('manga-row-popular');
+    await expect.poll(() => popular.locator('[data-testid="manga-tile"]').count(), { timeout: 8000 }).toBeGreaterThan(5);
+    const ids = await popular.locator('[data-testid="manga-tile"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-id') ?? ''));
+    expect(new Set(ids.map((id) => id.split(':')[0])).size).toBeGreaterThan(1);
+    const names = await popular.locator('.gs-name').allTextContents();
+    expect(new Set(names.map((n) => n.toLowerCase())).size).toBe(names.length);
+    await b.getByTestId('manga-row-recommended').waitFor({ timeout: 8000 });
+    await b.getByTestId('manga-row-latest').waitFor({ timeout: 5000 });
+    await b.getByTestId('manga-genres').waitFor({ timeout: 5000 });
+    expect(await b.locator('[data-testid^="manga-source-"], [data-testid="manga-add-source"], [data-testid^="manga-pin-"]').count()).toBe(0);
+    await shell.page.waitForTimeout(500);
     await snap('browse');
-    await b.getByTestId('manga-source-demo-manga').click();
-    const src = top().getByTestId('screen-manga-source');
-    await src.waitFor({ timeout: 5000 });
-    await expect.poll(() => src.locator('[data-testid="manga-source-grid"] .grid-hit').count(), { timeout: 5000 }).toBeGreaterThan(5);
-    await shell.page.waitForTimeout(400);
-    await snap('source');
-    await src.locator('[aria-label*="ilter" i]').first().click();
-    const fs = shell.page.getByTestId('manga-filter-sheet');
-    await fs.waitFor({ timeout: 5000 });
-    await shell.page.waitForTimeout(400);
-    await snap('source-filters');
-    await shell.page.keyboard.press('Escape');
+
+    await b.locator('[data-testid="discover-genre-chip"][data-genre="Regression"]').click();
+    const g = top().getByTestId('screen-manga-genre');
+    await g.waitFor({ timeout: 5000 });
+    await expect.poll(() => g.locator('[data-testid="manga-genre-grid"] .grid-hit').count(), { timeout: 5000 }).toBeGreaterThan(0);
+    await snap('genre');
     await back();
   });
 
-  it('global search shows results per source as they come in', async () => {
+  it('global search shows one merged grid (library matches first)', async () => {
     const b = pane('browse');
     const field = b.getByTestId('manga-global-search-field');
     await field.fill('the');
     await field.press('Enter');
     const gs = top().getByTestId('screen-manga-search');
     await gs.waitFor({ timeout: 5000 });
-    await expect.poll(() => gs.locator('[data-testid^="manga-gs-demo-"]').count(), { timeout: 8000 }).toBeGreaterThan(0);
+    await expect.poll(() => gs.locator('[data-testid="manga-search-grid"] .grid-hit').count(), { timeout: 8000 }).toBeGreaterThan(0);
     await shell.page.waitForTimeout(600);
     await snap('global-search');
     await back();
@@ -191,8 +196,23 @@ describe('Manhwa (PC shell, demo sources)', () => {
     const set = top().getByTestId('screen-settings-manga');
     await set.waitFor({ timeout: 5000 });
     await set.getByTestId('mangaset-demo').waitFor({ timeout: 5000 });
+    // The sources live here now: each demo source with an on/off switch, and Add Source.
+    await set.getByTestId('manga-ext-demo-webtoon').waitFor({ timeout: 5000 });
+    expect(await set.locator('[data-testid^="manga-ext-demo-"]:not([data-testid*="-open-"]):not([data-testid*="-remove-"])').count()).toBe(3);
+    await set.getByTestId('manga-add-source').waitFor({ timeout: 5000 });
     await shell.page.waitForTimeout(400);
     await snap('settings');
+    // A source's own catalogue (Popular/Latest, filters) opens from its row.
+    await set.getByTestId('manga-ext-open-demo-manga').click();
+    const src = top().getByTestId('screen-manga-source');
+    await src.waitFor({ timeout: 5000 });
+    await expect.poll(() => src.locator('[data-testid="manga-source-grid"] .grid-hit').count(), { timeout: 5000 }).toBeGreaterThan(5);
+    await src.locator('[aria-label*="ilter" i]').first().click();
+    await shell.page.getByTestId('manga-filter-sheet').waitFor({ timeout: 5000 });
+    await shell.page.waitForTimeout(400);
+    await snap('source-filters');
+    await shell.page.keyboard.press('Escape');
+    await back();
     await back();
   });
 
@@ -222,6 +242,56 @@ describe('Manhwa (PC shell, demo sources)', () => {
     expect(n).toBeGreaterThan(0);
     await rows.first().getByTestId('manga-history-remove').click();
     await expect.poll(() => rows.count(), { timeout: 5000 }).toBe(n - 1);
+  });
+
+  it('downloads a chapter: queue, the mark on its row, the cover count, More › Downloads, and reading it offline', async () => {
+    await shell.page.getByTestId('manga-tab-library').click();
+    await pane('library').getByTestId('manga-category-reading').click();
+    await pane('library').locator('[data-testid="manga-library-grid"] .grid-hit[data-key="demo-webtoon:s1"]').click();
+    const s = top().getByTestId('screen-manga-series');
+    await s.waitFor({ timeout: 5000 });
+    await expect.poll(() => s.locator('[data-testid="manga-chapter-row"]').count(), { timeout: 5000 }).toBeGreaterThan(3);
+    await s.getByTestId('manga-download').click();
+    await shell.page.getByTestId('manga-download-sheet').waitFor({ timeout: 5000 });
+    await shell.page.waitForTimeout(400);
+    await snap('download-sheet');
+    await shell.page.getByTestId('manga-dl-next1').click();
+    // Next Chapter = c1, the oldest: at the far end of the newest-first (virtualized) list, so the Downloaded filter
+    // brings it up. Once saved, it is the only row, with the downloaded mark.
+    await s.getByTestId('manga-chapter-filter').click();
+    await shell.page.getByTestId('manga-cf-downloaded').click();
+    await shell.page.keyboard.press('Escape');
+    await expect.poll(() => s.locator('[data-testid="manga-chapter-downloaded"]').count(), { timeout: 20_000 }).toBe(1);
+    expect(await s.locator('[data-testid="manga-chapter-row"]').count()).toBe(1);
+    const row = s.locator('[data-testid="manga-chapter-row"]', { has: shell.page.getByTestId('manga-chapter-downloaded') });
+    expect(await row.getAttribute('data-key')).toBe('c1');
+    await shell.page.waitForTimeout(400);
+    await snap('series-downloaded');
+    // Read it with the network off: its pages come from the saved files.
+    await shell.page.context().setOffline(true);
+    try {
+      await s.getByTestId('manga-resume').click();
+      const reader = top().locator('.mg-reader');
+      await reader.waitFor({ timeout: 5000 });
+      await expect.poll(() => reader.locator('[data-local="1"][data-chapter="c1"]').count(), { timeout: 10_000 }).toBeGreaterThan(0);
+      expect(await reader.locator('[data-testid="manga-page-failed"]').count()).toBe(0);
+      await back();
+    } finally {
+      await shell.page.context().setOffline(false);
+    }
+    await back();
+    // The library cover counts the saved chapter.
+    await expect.poll(() => pane('library').locator('.grid-hit[data-key="demo-webtoon:s1"] .badge-downloaded').textContent(), { timeout: 5000 }).toBe('1');
+    // More › Downloads lists it under On This Phone.
+    await shell.page.getByTestId('manga-tab-more').click();
+    await pane('more').getByTestId('manga-more-downloads').click();
+    const d = top().getByTestId('screen-manga-downloads');
+    await d.waitFor({ timeout: 5000 });
+    await expect.poll(() => d.locator('[data-testid="manga-dl-series"]').count(), { timeout: 5000 }).toBe(1);
+    await d.getByTestId('mangaset-dl-wifi').waitFor({ timeout: 5000 });
+    await shell.page.waitForTimeout(400);
+    await snap('downloads');
+    await back();
   });
 
   it('ran without page errors', () => {

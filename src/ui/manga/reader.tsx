@@ -21,8 +21,10 @@ import { callCore } from '../capacitor-client.ts';
 import { mangaCall, mangaChanged } from './data.ts';
 import { mangaPrefs, modeFor, setMangaPrefs, setSeriesMode, type ReaderMode } from './prefs.ts';
 import { PageImg } from './page-img.tsx';
-import { makeSpreads, tapZone } from './reader-logic.ts';
+import { savedChapterPages } from './downloads.ts';
+import { makeSpreads, tapZone, webOnlyChapter } from './reader-logic.ts';
 import type { MangaChapter, MangaDetails, MangaPageImage } from './types.ts';
+import { needsVerify, verifyThen } from './verify.ts';
 
 interface Loaded {
   chapter: MangaChapter;
@@ -59,6 +61,8 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   const [cur, setCur] = useState<{ chapterKey: string; page: number }>({ chapterKey: props.chapterKey, page: 0 });
   const [spread, setSpread] = useState(0);
   const [appending, setAppending] = useState(false);
+  /** Chapters that read only on the site, opened there (in-app sheet) this visit: those get their read mark. */
+  const [webRead, setWebRead] = useState<readonly string[]>([]);
   const prefs = mangaPrefs.value;
   const mode: ReaderMode = modeFor(id, details?.viewer, prefs);
   const paged = mode !== 'webtoon';
@@ -83,7 +87,8 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   async function loadChapter(key: string): Promise<Loaded | null> {
     const ch = chapters?.find((c) => c.key === key) ?? { key, title: '' };
     try {
-      const pages = await mangaCall<MangaPageImage[]>('manga.pages', { sourceId: props.sourceId, key: props.mangaKey, chapterKey: key });
+      // A chapter saved on this phone reads from its files (offline too); otherwise it streams.
+      const pages = (await savedChapterPages(props.sourceId, props.mangaKey, key)) ?? (await mangaCall<MangaPageImage[]>('manga.pages', { sourceId: props.sourceId, key: props.mangaKey, chapterKey: key }));
       return { chapter: ch, pages };
     } catch (err) {
       setError(toUiError(err));
@@ -125,7 +130,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   }
 
   // ---------- progress ----------
-  const pending = useRef<{ chapterKey: string; page: number; pageCount: number; read: boolean } | null>(null);
+  const pending = useRef<{ chapterKey: string; page: number; pageCount?: number; read: boolean } | null>(null);
   const saveTimer = useRef(0);
   function flush(): void {
     window.clearTimeout(saveTimer.current);
@@ -138,21 +143,28 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
       .then(() => mangaChanged())
       .catch(() => undefined);
   }
+  // The newest flush (it reads this render's details/title): the timer, hide and unmount handlers are made once or
+  // earlier, and a captured first-render flush would save History without the series' title and cover.
+  const flushRef = useRef(flush);
+  flushRef.current = flush;
   useEffect(() => {
     if (!curLoaded || !pageCount) return;
-    const read = cur.page >= pageCount - 1;
-    pending.current = { chapterKey: cur.chapterKey, page: cur.page, pageCount, read };
+    // A chapter that reads only on the site (one "Read in App" card): History now, the read mark once it was opened
+    // there (without a page count the core doesn't count the single card as the last page).
+    const webOnly = webOnlyChapter(curLoaded.pages);
+    const read = webOnly ? webRead.includes(cur.chapterKey) : cur.page >= pageCount - 1;
+    pending.current = { chapterKey: cur.chapterKey, page: cur.page, ...(webOnly && !read ? {} : { pageCount }), read };
     window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(flush, read ? 0 : 800);
-  }, [cur.chapterKey, cur.page, pageCount]);
+    saveTimer.current = window.setTimeout(() => flushRef.current(), read ? 0 : 800);
+  }, [cur.chapterKey, cur.page, pageCount, webRead]);
   useEffect(() => {
     const onHide = (): void => {
-      if (document.visibilityState === 'hidden') flush();
+      if (document.visibilityState === 'hidden') flushRef.current();
     };
     document.addEventListener('visibilitychange', onHide);
     return () => {
       document.removeEventListener('visibilitychange', onHide);
-      flush();
+      flushRef.current();
     };
   }, []);
 
@@ -582,10 +594,18 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
     const delta = el.offsetHeight - before;
     if (delta && el.offsetTop + before <= sc.scrollTop) sc.scrollTop += delta;
   }
-  const page = (l: Loaded, p: MangaPageImage, eager: boolean): VNode => <PageImg key={`${l.chapter.key}:${p.index}`} sourceId={props.sourceId} chapterKey={l.chapter.key} page={p} eager={eager} onSized={onSized} />;
+  const markWebRead = (key: string): void => setWebRead((w) => (w.includes(key) ? w : [...w, key]));
+  const page = (l: Loaded, p: MangaPageImage, eager: boolean): VNode => (
+    <PageImg key={`${l.chapter.key}:${p.index}`} sourceId={props.sourceId} chapterKey={l.chapter.key} page={p} eager={eager} onSized={onSized} onWebRead={() => markWebRead(l.chapter.key)} />
+  );
+  const reloadAll = (): void => {
+    setError(null);
+    setChapters(null);
+    void mangaCall<MangaChapter[]>('manga.chapters', known).then(setChapters).catch((err: unknown) => setError(toUiError(err)));
+  };
 
   let body: VNode;
-  if (error && !loaded.length) body = <div class="mg-reader-state"><ErrorState error={error} onRetry={() => { setError(null); setChapters(null); void mangaCall<MangaChapter[]>('manga.chapters', known).then(setChapters).catch((err: unknown) => setError(toUiError(err))); }} /></div>;
+  if (error && !loaded.length) body = <div class="mg-reader-state"><ErrorState error={error} onRetry={reloadAll} onSolve={verifyThen(props.sourceId, reloadAll)} /></div>;
   else if (!loaded.length) body = <div class="mg-reader-state"><Spinner size={28} /></div>;
   else if (!paged)
     body = (
@@ -672,6 +692,9 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   }
 
   const shownPage = cur.page;
+  // Double Page: a spread of two reads "Pages 4–5 of 9".
+  const sp = paged ? spreads[spread] : undefined;
+  const two = sp?.kind === 'pages' && sp.pages.length > 1 ? sp.pages : null;
   return (
     <div class={`reader theme-black mg-reader${bars ? ' bars-visible' : ''}`} ref={root} onClick={onTap} data-testid="screen-manga-reader" data-mode={mode}>
       {body}
@@ -691,7 +714,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
       </header>
       <footer class="rd-bottom" aria-hidden={!bars}>
         <div class="rd-progress-caption tabular" data-testid="manga-reader-page">
-          {pageCount ? `Page ${Math.min(shownPage + 1, pageCount)} of ${pageCount}` : ''}
+          {pageCount ? (two ? `Pages ${Math.min(...two) + 1}–${Math.max(...two) + 1}` : `Page ${Math.min(shownPage + 1, pageCount)}`) + ` of ${pageCount}` : ''}
         </div>
         <div class={`rd-progress-row${paged && rtl ? ' is-rtl' : ''}`}>
           <button type="button" class="rd-icon-btn tap tap-dim" disabled={!prevCh} onClick={() => goTo(prevCh)} aria-label="Previous chapter" data-testid="manga-reader-prev">
@@ -718,6 +741,22 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
       {error && loaded.length > 0 && (
         <div class="mg-toast" role="status" onClick={() => setError(null)}>
           {error.message}
+          {needsVerify(error) && (
+            <button
+              type="button"
+              class="btn btn-tinted btn-small tap tap-dim mg-toast-action"
+              data-testid="manga-reader-verify"
+              onClick={(e) => {
+                e.stopPropagation();
+                void verifyThen(props.sourceId, () => {
+                  setError(null);
+                  void appendNext();
+                })();
+              }}
+            >
+              Open site to verify
+            </button>
+          )}
         </div>
       )}
       <Sheet open={sheet} onClose={() => setSheet(false)} title="Reader" detents={['fit', 'large']} dimBackdrop testId="manga-reader-sheet">

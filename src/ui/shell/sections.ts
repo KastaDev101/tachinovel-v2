@@ -1,8 +1,8 @@
 /**
  * The app's main sections (owner's "option 3", 2026-12-10): Web Novels · Manhwa · Anime · ERO · Settings. Each
  * content section has its own bottom bar (its own tabs); a leading switcher button swaps the bar for the sections.
- * Settings shows the sections as its bar. The store flavor has Web Novels and Settings only. Anime's tabs are
- * placeholders until its data layer lands (src/ui/anime).
+ * Settings shows the sections as its bar. The store flavor has Web Novels and Settings only. Anime's bar is
+ * Library · Browse · Downloads · History · More (src/ui/anime/section.tsx).
  *
  * Web Novels' tabs are v1's own (nav.ts activeTab: library, updates, browse, history, plus "more" for its More tab),
  * so every v1 screen, selectTab() call and tab reselect keeps working. While another section shows, activeTab is

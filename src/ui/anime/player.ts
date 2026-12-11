@@ -10,10 +10,13 @@
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import type { AnimeAudio, AnimeCue, AnimeEpisodeWithState, AnimeSeriesPrefs, AnimeSeriesProgress, AnimeSettings, AnimeSkip, AnimeSources, AnimeSubtitle, AnimeThumb, AnimeVariant } from '../../core/anime/contract.ts';
-import { audioChoices, cleanSkips, firstStream, isWatched, nextEpisode, outroStart, pickSubtitle, pickVariant, playable, qualityCap, resumeAt, variantLabel } from '../../core/anime/playback.ts';
+import { audioChoices, cleanSkips, firstStream, isWatched, nextEpisode, outroStart, pickSubtitle, pickVariant, playable, qualityCapFor, resumeAt, variantLabel } from '../../core/anime/playback.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { animeUiError } from './common.tsx';
 import { animeCall, animeChanged, animeDemo } from './data.ts';
+import { savedCuesFor, savedEpisode } from './downloads.ts';
+import { adoptNativeFit, videoFit } from '../native/video-fit.ts';
+import { TachiNative, type GalleryPowerState } from '../native/prelude.ts';
 
 // ---- the native plugin (AnimePlayerPlugin.swift) ----
 
@@ -46,6 +49,10 @@ export interface NativeOpenOptions {
   countdown: number;
   /** Highest picture height to pick (null = automatic). */
   maxHeight: number | null;
+  /** A saved episode: its quality label; the Quality menu shows only that. */
+  savedQuality?: string;
+  /** The app-wide Fill / Fit choice (native/video-fit.ts): true = fill the screen. */
+  fill: boolean;
 }
 
 interface AnimePlayerPlugin {
@@ -58,11 +65,13 @@ interface AnimePlayerPlugin {
   close(): Promise<void>;
   addListener(event: 'progress', cb: (e: { position: number; duration: number; paused?: boolean }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'next', cb: (e: { auto: boolean }) => void): Promise<PluginListenerHandle>;
-  addListener(event: 'previous', cb: () => void): Promise<PluginListenerHandle>;
+  addListener(event: 'previous', cb: (e: { position?: number; duration?: number }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'variant', cb: (e: { id: string; position: number }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'subtitleTrack', cb: (e: { id: string | null }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'closed', cb: (e: { position: number; duration: number }) => void): Promise<PluginListenerHandle>;
   addListener(event: 'error', cb: (e: { message: string; position?: number }) => void): Promise<PluginListenerHandle>;
+  /** A pinch or the Picture menu changed Fill / Fit in the player. */
+  addListener(event: 'fit', cb: (e: { fill: boolean }) => void): Promise<PluginListenerHandle>;
 }
 
 const AnimePlayer = registerPlugin<AnimePlayerPlugin>('AnimePlayer');
@@ -100,6 +109,8 @@ export interface EpisodeState {
   startAt: number;
   /** Known length (the episode list's), before the stream says. */
   duration: number;
+  /** Played from Anime › Downloads: the quality it was saved in ("Saved · 1080p"), the only one offered. */
+  saved?: string;
 }
 
 export interface PlayRequest {
@@ -126,6 +137,8 @@ export class PlayerSession {
   prefs: AnimeSeriesPrefs = {};
   state: EpisodeState | null = null;
   private lastSave = 0;
+  /** Where the player last said it was in this episode (every progress event, saved or not). */
+  lastPosition: number | null = null;
   private listeners = new Set<() => void>();
   private loadSeq = 0;
 
@@ -170,7 +183,11 @@ export class PlayerSession {
     this.settings = settings;
     this.prefs = prefs;
     const ep = list.find((e) => e.number === episode);
-    const sources = await animeCall<AnimeSources>('anime.streams', { sourceId: this.sourceId, key: this.key, episode, ...(this.mal ? { mal: this.mal } : {}), ...(ep?.duration ? { length: ep.duration } : {}) });
+    // A copy saved in Anime › Downloads plays first (offline, with its own subtitle and skip times).
+    const local = await savedEpisode(this.sourceId, this.key, episode);
+    const sources =
+      local ??
+      (await animeCall<AnimeSources>('anime.streams', { sourceId: this.sourceId, key: this.key, episode, ...(this.mal ? { mal: this.mal } : {}), ...(ep?.duration ? { length: ep.duration } : {}) }));
     // Providers whose playlists must be rewritten on the way need a later app (the relay for them isn't built):
     // used only when nothing else plays.
     const plain = sources.variants.filter((v) => playable(v) && !v.rewrite);
@@ -203,11 +220,13 @@ export class PlayerSession {
       prev: prevEp ? { episode: prevEp.number, title: prevEp.title ?? `Episode ${prevEp.number}` } : null,
       startAt: opts.startAt ?? resumeAt(p?.position, p?.duration || ep?.duration, p?.watched === true),
       duration: p?.duration || ep?.duration || 0,
+      ...(local ? { saved: local.savedQuality } : {}),
     };
     if (track) state.cues = await this.cuesFor(tracks.find((t) => t.id === track)?.sub).catch(() => []);
     if (seq !== this.loadSeq) throw Object.assign(new Error('superseded'), { code: 'CANCELLED' });
     this.state = state;
     this.lastSave = 0;
+    this.lastPosition = null;
     this.emit();
     void this.loadThumbnails(state);
     return state;
@@ -215,6 +234,8 @@ export class PlayerSession {
 
   private async cuesFor(sub: AnimeSubtitle | undefined): Promise<AnimeCue[]> {
     if (!sub) return [];
+    const saved = savedCuesFor(sub.url);
+    if (saved) return saved;
     const r = await animeCall<{ cues: AnimeCue[] }>('anime.subtitle', { sourceId: this.sourceId, url: sub.url, headers: sub.headers ?? {} });
     return r.cues;
   }
@@ -278,6 +299,7 @@ export class PlayerSession {
   async progress(position: number, duration: number, force = false): Promise<void> {
     const s = this.state;
     if (!s || !(duration > 0)) return;
+    if (Number.isFinite(position)) this.lastPosition = position;
     const now = Date.now();
     if (!force && now - this.lastSave < SAVE_EVERY_MS) return;
     this.lastSave = now;
@@ -333,7 +355,9 @@ export class PlayerSession {
       next: s.next,
       autoNext: st.autoNext,
       countdown: st.countdown,
-      maxHeight: qualityCap(st.qualityWifi),
+      maxHeight: qualityCapFor(st, onCellular),
+      ...(s.saved ? { savedQuality: s.saved } : {}),
+      fill: videoFit() === 'fill',
     };
   }
 }
@@ -375,7 +399,43 @@ export async function playEpisode(r: PlayRequest): Promise<void> {
   }
 }
 
+// ---- the network (Settings › Anime › On Wi-Fi / On Cellular) ----
+
+/**
+ * true: online through cellular only; false: Wi-Fi or a wire; null: not known (an older app, or the network not
+ * reported yet: the lower cap then). WKWebView has no navigator.connection, so the app tells (GalleryPower.swift).
+ */
+let onCellular: boolean | null = null;
+let networkWatched = false;
+const networkWaiters = new Set<() => void>();
+
+function takeNetwork(e: Partial<GalleryPowerState> | null | undefined): void {
+  if (e?.networkKnown !== true || typeof e.cellular !== 'boolean') return;
+  onCellular = e.cellular;
+  for (const w of [...networkWaiters]) w();
+}
+
+/** Asks the app where the phone is online (then follows its pushes); waits at most about half a second. */
+export async function readNetwork(waitMs = 400): Promise<boolean | null> {
+  if (!Capacitor.isPluginAvailable('TachiNative')) return onCellular;
+  if (!networkWatched) {
+    networkWatched = true;
+    void TachiNative.addListener('galleryPowerState', takeNetwork).catch(() => undefined);
+  }
+  const timeout = <T>(v: T): Promise<T> => new Promise((r) => setTimeout(() => r(v), waitMs));
+  const state = await Promise.race([TachiNative.powerState().catch(() => null), timeout(null)]);
+  takeNetwork(state);
+  // Its first report is on the way (the monitor answers within moments of starting): wait for that push.
+  if (state && state.networkKnown === false) {
+    let done: (() => void) | undefined;
+    await Promise.race([new Promise<void>((r) => networkWaiters.add((done = r))), timeout(undefined)]);
+    if (done) networkWaiters.delete(done);
+  }
+  return onCellular;
+}
+
 async function openNative(session: PlayerSession): Promise<void> {
+  await readNetwork();
   const opts = session.nativeOptions();
   if (!opts) return;
   await closeNativeListeners();
@@ -385,13 +445,13 @@ async function openNative(session: PlayerSession): Promise<void> {
   h(
     AnimePlayer.addListener('next', () => {
       const n = session.state?.next;
-      if (n) void nativeGo(session, n.episode);
+      if (n) void nativeGo(session, n.episode, 'forward');
     }),
   );
   h(
-    AnimePlayer.addListener('previous', () => {
+    AnimePlayer.addListener('previous', (e) => {
       const p = session.state?.prev;
-      if (p) void nativeGo(session, p.episode);
+      if (p) void nativeGo(session, p.episode, 'back', e);
     }),
   );
   h(
@@ -412,12 +472,22 @@ async function openNative(session: PlayerSession): Promise<void> {
     }),
   );
   h(AnimePlayer.addListener('error', (e) => showToast(e.message || 'The episode stopped playing', { tone: 'error' })));
+  h(AnimePlayer.addListener('fit', (e) => adoptNativeFit(e.fill)));
   await AnimePlayer.open(opts);
 }
 
-async function nativeGo(session: PlayerSession, episode: number): Promise<void> {
+/**
+ * Move the open native player to another episode. Going forward (Next, auto-next) marks the one left as watched;
+ * going back (Previous) saves where it really was, so a half-watched episode isn't marked watched.
+ */
+export async function nativeGo(session: PlayerSession, episode: number, direction: 'forward' | 'back', at?: { position?: number; duration?: number }): Promise<void> {
   const s = session.state;
-  if (s) await session.progress(s.duration, s.duration, true);
+  if (s && direction === 'forward') await session.progress(s.duration, s.duration, true);
+  else if (s) {
+    const position = typeof at?.position === 'number' && Number.isFinite(at.position) ? at.position : session.lastPosition;
+    const duration = typeof at?.duration === 'number' && at.duration > 0 ? at.duration : s.duration;
+    if (position !== null) await session.progress(position, duration, true);
+  }
   try {
     await session.load(episode, { startAt: 0 });
     const o = session.nativeOptions();

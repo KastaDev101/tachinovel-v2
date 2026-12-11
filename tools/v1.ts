@@ -145,6 +145,25 @@ export const PC_NARRATOR_PATCHES: Patch[] = [
   },
 ];
 
+/** UI, both flavors: screens under the top of the stack are inert, so VoiceOver (and Tab) can't reach them. */
+export const NAV_INERT_PATCH: Patch = {
+  file: 'ui/components/navigator.tsx',
+  find: /class=\{`layer layer-\$\{e\.route\.name\}`\}\n(\s*)data-layer=\{e\.route\.name\}/,
+  replace: 'class={`layer layer-${e.route.name}`}\n$1data-layer={e.route.name}\n$1inert={i < entries.length - 1}',
+  why: 'covered screens are inert',
+};
+
+/**
+ * UI, both flavors: a plain back button (`back`, no parent named) names the screen underneath for VoiceOver, like
+ * iOS's back title ("Back to Library"); src/ui/shell/back-label.ts sets `globalThis.__TN_NAME_BACK__`.
+ */
+export const NAV_BACK_NAME_PATCH: Patch = {
+  file: 'ui/components/screen.tsx',
+  find: /aria-label=\{backLabel \? `Back to \$\{backLabel\}` : 'Back'\} data-testid="nav-back"/,
+  replace: "aria-label={backLabel ? `Back to ${backLabel}` : 'Back'} ref={backLabel ? undefined : globalThis.__TN_NAME_BACK__} data-testid=\"nav-back\"",
+  why: 'plain back buttons name the screen underneath',
+};
+
 /** Applies patches to v1 files; throws unless every patch matched exactly once. */
 export function v1PatchPlugin(patches: Patch[]): esbuild.Plugin {
   const src = v1Src();

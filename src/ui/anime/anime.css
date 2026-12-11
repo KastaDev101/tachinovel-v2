@@ -7,7 +7,7 @@
   gap: 6px;
   margin: 4px var(--gutter) 10px;
   font-size: 12.5px;
-  color: var(--label-3);
+  color: var(--label-2);
 }
 
 .an-acc {
@@ -260,6 +260,21 @@
   object-fit: cover;
 }
 
+/* A picture icon: white plate under see-through logos, and a hairline edge so a white icon still reads on white. */
+.an-srcicon.has-img {
+  position: relative;
+  background: #fff;
+}
+
+.an-srcicon.has-img::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px var(--separator, rgba(128, 128, 128, 0.35));
+  pointer-events: none;
+}
+
 .an-chips {
   display: flex;
   flex-wrap: wrap;
@@ -405,7 +420,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 18px var(--gutter) 6px;
+  /* 10 below: the 44-pt tap areas of Download / sort (shell.css) stay off the first episode. */
+  padding: 14px var(--gutter) 10px;
 }
 
 .an-eps-count {
@@ -682,6 +698,17 @@
   background: #000;
 }
 
+/* Fill (the app-wide default; pinch in or Playback › Picture for Fit): the whole screen edge to edge, cropped, under
+   the island and the home bar. Controls and subtitles keep to the safe area (their own padding below). */
+.an-pv.is-fill .an-frame,
+.an-pv.is-fill .an-video {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  aspect-ratio: auto;
+  object-fit: cover;
+}
+
 .an-native-only {
   position: absolute;
   display: flex;
@@ -746,7 +773,8 @@
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: calc(var(--safe-top, 0px) + 64px) 18px calc(var(--safe-bottom, 0px) + 150px);
+  padding: calc(var(--safe-top, 0px) + 64px) calc(var(--safe-right, 0px) + 18px) calc(var(--safe-bottom, 0px) + 150px)
+    calc(var(--safe-left, 0px) + 18px);
   pointer-events: none;
   line-height: 1.3;
   text-align: center;
@@ -872,7 +900,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: calc(var(--safe-top, 0px) + 6px) 10px 6px;
+  padding: calc(var(--safe-top, 0px) + 6px) calc(var(--safe-right, 0px) + 10px) 6px calc(var(--safe-left, 0px) + 10px);
 }
 
 .an-top-titles {
@@ -940,7 +968,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 10px 16px calc(var(--safe-bottom, 0px) + 12px);
+  padding: 10px calc(var(--safe-right, 0px) + 16px) calc(var(--safe-bottom, 0px) + 12px) calc(var(--safe-left, 0px) + 16px);
 }
 
 .an-audio {
@@ -1047,7 +1075,7 @@
 
 .an-skip {
   position: absolute;
-  right: 18px;
+  right: calc(var(--safe-right, 0px) + 18px);
   bottom: calc(var(--safe-bottom, 0px) + 150px);
   display: flex;
   align-items: center;
@@ -1072,7 +1100,7 @@
 
 .an-next {
   position: absolute;
-  right: 16px;
+  right: calc(var(--safe-right, 0px) + 16px);
   bottom: calc(var(--safe-bottom, 0px) + 150px);
   display: flex;
   flex-direction: column;
@@ -1105,4 +1133,99 @@
 
 .an-sheet-pad {
   padding: 10px var(--gutter);
+}
+
+/* ---- downloads: the episode row's button, the Saved mark, the Downloads tab ---- */
+
+.an-eps-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 14px;
+}
+
+.an-ep-wrap {
+  display: flex;
+  align-items: center;
+}
+
+.an-ep-wrap .an-ep {
+  flex: 1;
+  min-width: 0;
+  padding-right: 4px;
+}
+
+.an-ep-dl {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-right: calc(var(--gutter) - 12px);
+  border: 0;
+  background: none;
+  color: var(--label-3);
+}
+
+.an-ep-dl.is-done {
+  color: var(--tint);
+}
+
+.an-ep-dl.is-failed {
+  color: var(--orange);
+}
+
+.an-ep-dl-pct {
+  color: var(--tint);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.an-ep-saved {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--tint);
+  font-weight: 600;
+}
+
+.an-dl-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px var(--gutter) 6px;
+  color: var(--label-2);
+  font-size: 13px;
+}
+
+.an-dl-show {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 0 var(--gutter) 0 0;
+  border: 0;
+  background: none;
+  color: var(--label-3);
+  text-align: left;
+}
+
+.an-dl-show .an-day {
+  flex: 1;
+  min-width: 0;
+}
+
+.an-dl-show-size {
+  flex: none;
+  font-size: 12px;
+}
+
+.an-dl-error {
+  color: var(--orange);
+}
+
+.an-dl.is-paused .an-lrow-title,
+.an-dl.is-failed .an-lrow-title {
+  color: var(--label-2);
 }

@@ -682,11 +682,13 @@ await step('feed', async () => {
     check(`poster and video line up (${label})`, r.ok, r.detail);
   };
   await fitCheck('portrait');
-  // Fit: the whole frame by default (contain), unless filling crops 8 % or less; a pinch toggles Fill; a poster of
-  // another shape never crops the video; a stream whose size comes late (0×0 at loadedmetadata, then `resize`)
-  // still ends up in its own vertical box. Sizes are simulated on the slides' elements (no decoder needed).
+  // Fill is the app-wide default (src/ui/native/video-fit.ts): a video fills the screen unless that crops more than
+  // FILL_MAX_CROP (50 %; then the whole frame shows). Fit (a pinch in): the whole frame, unless filling crops 8 % or
+  // less. A poster of another shape never crops the video; a stream whose size comes late (0×0 at loadedmetadata,
+  // then `resize`) still ends up in its own box (checked in Fit, where the box takes the video's shape). Sizes are
+  // simulated on the slides' elements (no decoder needed).
   type Fit = { ok: boolean; detail: string };
-  const fitSlide = async (k: number, video: [number, number], opts: { poster?: [number, number]; late?: boolean; want?: 'fill' | 'fit' } = {}): Promise<Fit> => {
+  const fitSlide = async (k: number, video: [number, number], opts: { mode: 'fill' | 'fit'; poster?: [number, number]; late?: boolean; want?: 'fill' | 'fit' }): Promise<Fit> => {
     await top().locator('[data-feed]').evaluate((f, kk) => { (f as HTMLElement).scrollTop = kk * (f as HTMLElement).clientHeight; }, k);
     await wait(1300);
     return top().locator('[data-feed]').evaluate(async (f, a) => {
@@ -726,26 +728,16 @@ await step('feed', async () => {
       const ar = a.video[0] / a.video[1];
       const sr = S.width / S.height;
       const crop = 1 - Math.min(ar, sr) / Math.max(ar, sr);
-      const fill = a.want ? a.want === 'fill' : crop <= 0.08;
+      const fill = a.want ? a.want === 'fill' : crop <= (a.mode === 'fill' ? 0.5 : 0.08);
       const W = fill ? S.width : ar < sr ? S.height * ar : S.width;
       const H = fill ? S.height : ar < sr ? S.height : S.width / ar;
       const fit = getComputedStyle(v).objectFit;
       const ok = Math.abs(r.width - W) <= 2 && Math.abs(r.height - H) <= 2 && fit === (fill ? 'cover' : 'contain');
       return { ok, detail: `${mid}${a.video.join('x')} on ${S.width.toFixed(0)}x${S.height.toFixed(0)}: crop ${(crop * 100).toFixed(0)}%, video ${r.width.toFixed(0)}x${r.height.toFixed(0)} ${fit}, want ${W.toFixed(0)}x${H.toFixed(0)} ${fill ? 'cover' : 'contain'}` };
-    }, { k, video, poster: opts.poster, late: opts.late, want: opts.want });
+    }, { k, video, mode: opts.mode, poster: opts.poster, late: opts.late, want: opts.want });
   };
   const nSlides = await top().locator('[data-feed]').evaluate((f) => Math.round((f.querySelector<HTMLElement>('.tn-m-fsize')?.offsetHeight ?? 0) / Math.max(1, (f as HTMLElement).clientHeight)));
   if (nSlides >= 6) {
-    const r916 = await fitSlide(1, [1080, 1920]);
-    check('a 9:16 video shows its whole frame (filling would crop 18 %)', r916.ok, r916.detail);
-    const r23 = await fitSlide(2, [1080, 1620]);
-    check('a 2:3 video shows its whole frame', r23.ok, r23.detail);
-    const r34 = await fitSlide(3, [1080, 1440]);
-    check('a 3:4 video shows its whole frame', r34.ok, r34.detail);
-    const rnear = await fitSlide(4, [900, 1956]);
-    check('a video almost the screen\'s shape fills it (crop under 8 %)', rnear.ok, rnear.detail);
-    const late = await fitSlide(5, [1080, 1920], { poster: [1600, 900], late: true });
-    check('a late-sized stream with a 16:9 poster ends in its own vertical box, whole frame', late.ok, late.detail);
     // Pinch out = Fill, pinch in = Fit (iOS gesture events carry the scale).
     const pinch = async (scale: number): Promise<string> => {
       await top().locator('[data-feed]').evaluate((f, sc) => {
@@ -756,12 +748,31 @@ await step('feed', async () => {
       await wait(400);
       return ((await page.locator('.toast-host').last().textContent().catch(() => '')) ?? '').trim();
     };
-    const t1 = await pinch(1.6);
-    const filled = await fitSlide(1, [1080, 1920], { want: 'fill' });
-    check('a pinch out fills the screen (and says "Fill")', filled.ok && /Fill/.test(t1), `${t1 || 'no toast'}; ${filled.detail}`);
+    // Fill (the default).
+    const f916 = await fitSlide(1, [1080, 1920], { mode: 'fill' });
+    check('Fill (default): a 9:16 video fills the screen (crops 18 %, under the 50 % limit)', f916.ok, f916.detail);
+    const f34 = await fitSlide(3, [1080, 1440], { mode: 'fill' });
+    check('Fill: a 3:4 video fills the screen (crops 39 %)', f34.ok, f34.detail);
+    const fnear = await fitSlide(4, [900, 1956], { mode: 'fill' });
+    check('Fill: a video almost the screen\'s shape fills it', fnear.ok, fnear.detail);
+    const fwide = await fitSlide(2, [1920, 1080], { mode: 'fill' });
+    check('Fill: a 16:9 video on an upright screen shows its whole frame (filling would crop over 50 %)', fwide.ok, fwide.detail);
+    // Fit (a pinch in).
     const t2 = await pinch(0.6);
-    const fitted = await fitSlide(1, [1080, 1920], { want: 'fit' });
-    check('a pinch in shows the whole video again (and says "Fit")', fitted.ok && /Fit/.test(t2), `${t2 || 'no toast'}; ${fitted.detail}`);
+    const r916 = await fitSlide(1, [1080, 1920], { mode: 'fit' });
+    check('a pinch in says "Fit"; a 9:16 video shows its whole frame (filling would crop 18 %)', r916.ok && /Fit/.test(t2), `${t2 || 'no toast'}; ${r916.detail}`);
+    const r23 = await fitSlide(2, [1080, 1620], { mode: 'fit' });
+    check('Fit: a 2:3 video shows its whole frame', r23.ok, r23.detail);
+    const r34 = await fitSlide(3, [1080, 1440], { mode: 'fit' });
+    check('Fit: a 3:4 video shows its whole frame', r34.ok, r34.detail);
+    const rnear = await fitSlide(4, [900, 1956], { mode: 'fit' });
+    check('Fit: a video almost the screen\'s shape fills it (crop under 8 %)', rnear.ok, rnear.detail);
+    const late = await fitSlide(5, [1080, 1920], { mode: 'fit', poster: [1600, 900], late: true });
+    check('Fit: a late-sized stream with a 16:9 poster ends in its own vertical box, whole frame', late.ok, late.detail);
+    // Back to Fill (a pinch out), the default the rest of the sweep runs in.
+    const t1 = await pinch(1.6);
+    const filled = await fitSlide(1, [1080, 1920], { mode: 'fill', want: 'fill' });
+    check('a pinch out fills the screen again (and says "Fill")', filled.ok && /Fill/.test(t1), `${t1 || 'no toast'}; ${filled.detail}`);
     await top().locator('[data-feed]').evaluate((f) => { (f as HTMLElement).scrollTop = 0; });
     await wait(1000);
   } else check('fit checks need 6 reels', false, `${nSlides} loaded`);
@@ -887,23 +898,11 @@ await step('downloads', async () => {
   await wait(1500);
   const n = await top().locator('[data-didx], .tn-m-tile').count();
   check('Downloads lists the download', n === 1, `${n}`);
-  const opts = await top().locator('[data-enh-target] option').evaluateAll((els) => els.map((e) => (e as HTMLOptionElement).value).join(','));
-  check('Downloads has the Enhance To select (1440p first, then 4K / Off)', opts === '1440p,4k,off', opts);
-  check('Downloads has Enhance All', (await top().locator('[data-enh-all]').count()) === 1);
-  // This build has no native enhancer (like the PC): Enhance All must answer with a toast, queue nothing, and leave
-  // no status card or page error behind.
-  const errsBefore = consoleErrors.length;
-  await top().locator('[data-enh-all]').click();
-  await wait(1500);
-  const q = await env.core.call<unknown[]>('media.enhanceQueue');
-  const cardShown = await top().locator('[data-enh-card]:not([hidden])').count();
-  check('Enhance All without a native enhancer is quiet (no queue, no card, no errors)', q.length === 0 && cardShown === 0 && consoleErrors.length === errsBefore, `queue ${q.length} card ${cardShown} errors ${consoleErrors.length - errsBefore}`);
-  await top().locator('[data-enh-target]').selectOption('1440p');
-  await wait(600);
-  const t = (await env.core.call<{ enhanceTarget: string }>('media.prefs')).enhanceTarget;
-  check('Enhance To saves the setting', t === '1440p', t);
-  await top().locator('[data-enh-target]').selectOption('4k');
-  await wait(400);
+  // The offline Enhance feature was removed (2026-12-10): no Enhance To select, no Enhance All, no status card.
+  const enh = await top().locator('[data-enh-target], [data-enh-all], [data-enh-card]').count();
+  check('Downloads has no Enhance controls', enh === 0, `${enh}`);
+  const prefs = await env.core.call<Record<string, unknown>>('media.prefs');
+  check('media prefs carry no Enhance settings', !('enhanceTarget' in prefs) && !('enhanceFps' in prefs), Object.keys(prefs).join(','));
 });
 await noShare('Downloads');
 await back();
@@ -985,14 +984,11 @@ await step('setting-reel-end', async () => {
   check('When a Reel Ends saves', (await env.core.call<{ feedEnd: string }>('media.prefs')).feedEnd === 'loop');
   await page.locator('[data-feed-end]').selectOption('next');
 });
-await step('setting-enhance', async () => {
-  check('Settings has Enhance Downloads To', (await page.locator('[data-enhance] option').count()) === 3);
-  await page.locator('[data-enhance]').selectOption('off');
-  await wait(600);
-  check('Enhance Downloads To saves', (await env.core.call<{ enhanceTarget: string }>('media.prefs')).enhanceTarget === 'off');
-  await page.locator('[data-enhance]').selectOption('4k');
-  await wait(400);
-  check('Smoothness is hidden on a 60 Hz screen', (await page.locator('[data-smooth-row]').isHidden()));
+await step('setting-videos', async () => {
+  check('Settings has no Enhance Downloads To', (await page.locator('[data-enhance]').count()) === 0);
+  check('Settings has the Smooth Motion (60 fps) switch', (await page.locator('[data-smooth-motion]').count()) === 1);
+  // No native player here (like the PC): the phone can't smooth, so the row stays hidden.
+  check('Smooth Motion is hidden where the phone cannot smooth', await page.locator('[data-smooth-row]').isHidden());
 });
 await closeEroSettings();
 

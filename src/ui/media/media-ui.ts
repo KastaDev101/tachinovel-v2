@@ -19,15 +19,19 @@ import { activeCount, fitTo, type FilterSections, formatDuration, lengthLabel, l
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { callCore } from '../capacitor-client.ts';
 import { TachiNative } from '../native/prelude.ts';
+import { adoptNativeFit, fitFromPinch, setVideoFit, shouldFill, VIDEO_FIT_CHANGED, type VideoFit, videoFit } from '../native/video-fit.ts';
 import { confirmStep, esc, icon, panel, type Panel, toast } from '../native/panel.ts';
+import { goneItems, SOURCE_REMOVED } from '../shell/source-removed.ts';
+import { withPackedIcons } from '../shell/packed-icons.ts';
 import { wireBackToTop } from './back-to-top.ts';
 import { clearVideoDiagnostics, type Rescue, rescueVideo, videoDiagnostics, type VideoRoute } from './video-rescue.ts';
 import { peekStart, resumeAt, shortDate } from './media-time.ts';
 import { bestMatches, bestMatchesNorm, didYouMean, norm, rankByMatch } from './search-rank.ts';
 import { type Sharpener, sharpenVideo } from './sharpen.ts';
-import { dropEnhance, enhanceState, type EnhanceFileInfo, startEnhanceQueue } from './enhance-queue.ts';
+import { startDownloadsCleanup } from './download-measure.ts';
 import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownloadFinished, watchDownload } from './download-queue.ts';
-import { decorateTile, drawCard, headHtml, pauseEnhance, resumeEnhance, watchEnhance, wireHead, wireLongPress } from './enhance-ui.ts';
+import { decorateTile, type DownloadFileInfo, drawCard, ensureDownloadsStyle, headHtml, wireHead, wireLongPress } from './downloads-ui.ts';
+import { smoothMotionOn } from '../native/smooth-motion.ts';
 
 export { clock, peekStart, resumeAt, shortDate } from './media-time.ts';
 
@@ -37,6 +41,8 @@ export interface MediaSourceInfo {
   site: string;
   version: string;
   icon?: string;
+  /** A packed picture exists (fetched once from media.icons, shell/packed-icons.ts). */
+  bundledIcon?: true;
   groupLabels: Record<GroupKind, string>;
   /** Group kinds it lists, in tab order. */
   kinds: GroupKind[];
@@ -105,8 +111,8 @@ interface DownloadEntry {
   post: MediaPost;
   at: number;
   id: string;
-  /** width/height/fps: the video as saved (read from the file); enhanced: the size the app enhanced it to. */
-  files: EnhanceFileInfo[];
+  /** width/height/fps: the video as saved (read from the file). */
+  files: DownloadFileInfo[];
 }
 
 /** Screens showing Downloads redraw when one finishes or is removed. */
@@ -131,10 +137,20 @@ function pageUrl(s: MediaStream): string | null {
   return `tnvid://v?u=${encodeURIComponent(s.url)}&h=${encodeURIComponent(btoa(JSON.stringify(h)))}`;
 }
 
-// The in-feed sharpener only runs on frames the page may read without a detour: saved downloads (same origin).
+// The in-feed sharpener only runs on frames the page may read without a detour: saved downloads (tnfile://, CORS).
 // Streaming videos through the native relay to make them readable cost 5-30 s per start and seek on the phone,
-// so a streamed reel always plays straight from its site (full screen and Enhance sharpen those instead).
+// so a streamed reel always plays straight from its site (the native full-screen player sharpens those instead).
 const sharpeners = new WeakMap<HTMLVideoElement, Sharpener>();
+
+/**
+ * A downloaded video (tnfile://, GalleryLocalFiles.swift) is loaded in CORS mode so the sharpener may read its frames:
+ * the page's origin is capacitor://localhost, so tnfile:// is another origin and its frames would taint the canvas.
+ * The handler answers every response (206 ranges too) with Access-Control-Allow-Origin: *. Set before `src`. Only
+ * tnfile: the tnvid:// relay and the sites themselves send no CORS headers, so asking them would fail the load.
+ */
+function corsForLocal(v: HTMLVideoElement, url: string): void {
+  if (url.startsWith('tnfile:')) v.crossOrigin = 'anonymous';
+}
 
 /** The download id of a post (folder name of its files). */
 function downloadIdOf(sourceId: string, postId: string): string {
@@ -362,7 +378,7 @@ const CSS = `
 /* The poster and the video sit in the same box (the video's shape once known, --ar), so nothing jumps at the start. */
 .tn-m-slide>img,.tn-m-slide>video{position:absolute;inset:0;margin:auto;width:100%;height:100%;object-fit:contain;background:#000}
 .tn-m-slide.has-ar>img,.tn-m-slide.has-ar>video{width:min(100cqw,calc(100cqh * var(--ar)));height:min(100cqh,calc(100cqw / var(--ar)));object-fit:contain}
-/* Fill (the Reels setting, a pinch, or a crop of 8 % or less): the whole screen, cropped. */
+/* Fill (the default; a pinch or the ERO setting picks Fit): the whole screen edge to edge, cropped. */
 .tn-m-slide.fill-img>img,.tn-m-slide.fill-vid>video{width:100%;height:100%;object-fit:cover}
 .tn-m-slide>img{transition:opacity .2s}
 .tn-m-slide>img.is-hidden{opacity:0}
@@ -390,7 +406,7 @@ const CSS = `
 .tn-m-scrubt{position:absolute;left:0;right:0;bottom:16px;text-align:center;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;text-shadow:0 1px 6px rgba(0,0,0,.7);opacity:0;pointer-events:none;transition:opacity .15s}
 .tn-m-slide.is-scrubbing .tn-m-sprog{height:6px;opacity:1}
 .tn-m-slide.is-scrubbing .tn-m-scrubt{opacity:1}
-.tn-m-stime{position:absolute;left:12px;bottom:10px;padding:2px 7px;border-radius:8px;background:rgba(0,0,0,.45);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;pointer-events:none;transition:opacity .2s}
+.tn-m-stime{position:absolute;left:max(12px,env(safe-area-inset-left));bottom:10px;padding:2px 7px;border-radius:8px;background:rgba(0,0,0,.45);font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;color:#fff;pointer-events:none;transition:opacity .2s}
 .tn-m-stime:empty,.tn-m-slide.is-scrubbing .tn-m-stime,.tn-m-feedv.is-bare .tn-m-stime{opacity:0}
 .tn-m-slide.is-scrubbing .tn-m-scap{opacity:0}
 /* Frame preview while dragging a timeline (a muted copy of the video, seeked to the drag point). */
@@ -403,15 +419,15 @@ const CSS = `
 .tn-m-fbar,.tn-m-scap,.tn-m-sside,.tn-m-frail{transition:opacity .2s}
 /* Bookmarks in the feed: bottom right, like reels (account bookmark above the app's own). */
 .tn-m-frail{position:absolute;right:calc(8px + env(safe-area-inset-right));bottom:calc(44px + env(safe-area-inset-bottom));z-index:3;display:flex;flex-direction:column;gap:14px}
-.tn-m-frail.tn-m-frail button{width:48px;height:48px;border-radius:24px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.32);filter:drop-shadow(0 1px 3px rgba(0,0,0,.5))}
+.tn-m-frail.tn-m-frail button{width:48px;height:48px;border-radius:24px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.32);box-shadow:inset 0 0 0 .5px rgba(255,255,255,.22);filter:drop-shadow(0 1px 3px rgba(0,0,0,.5))}
 .tn-m-frail.tn-m-frail button[hidden]{display:none}
 .tn-m-frail.tn-m-frail button[aria-pressed="true"]{color:var(--tint)}
 .tn-m-frail.tn-m-frail button:active{transform:scale(.88)}
 .tn-m-feedv:has(.tn-m-slide.is-scrubbing) .tn-m-frail{opacity:0;pointer-events:none}
 .tn-m-feedv.is-bare .tn-m-frail,.tn-m-feedv.is-bare .tn-m-fbar,.tn-m-feedv.is-bare .tn-m-scap,.tn-m-feedv.is-bare .tn-m-sside,.tn-m-feedv.is-bare .tn-m-slide:not(.is-scrubbing) .tn-m-sprog{opacity:0;pointer-events:none}
 .tn-m-feedv.is-bare .tn-m-scap>*{pointer-events:none}
-/* Tall videos fill the screen top to bottom (the sides crop a little, like reels); wide ones keep their bars. */
 .tn-m-bsep{display:inline-block;width:1px;height:10px;margin:0 4px;background:rgba(255,255,255,.5)}
+/* Full screen fills edge to edge (under the island and the home bar) unless Fit is picked; controls stay inside the safe area. */
 .tn-m-player.is-full.fill-vid video,.tn-m-player.is-full.fill-img img{object-fit:cover}
 .tn-m-fbar{position:absolute;left:0;right:0;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:calc(8px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 10px calc(12px + env(safe-area-inset-left));background:linear-gradient(rgba(0,0,0,.55),transparent);color:#fff;pointer-events:none}
 .tn-m-fbar>*{pointer-events:auto}
@@ -431,6 +447,7 @@ const CSS = `
   color:var(--tint);opacity:0;pointer-events:none;transition:opacity .2s;z-index:1}
 .tn-v .hd .tn-m-top.is-on{opacity:1;pointer-events:auto}
 .tn-v .hd .tn-m-top:active{opacity:.5}
+.tn-ero-top{opacity:0;pointer-events:none;transition:opacity .2s}.tn-ero-top.is-on{opacity:1;pointer-events:auto}
 .tn-m-empty{padding:64px 28px 48px;text-align:center;color:var(--label-2);font-size:var(--fs-subhead,15px);line-height:1.35;text-wrap:balance}
 .tn-m-empty .tn-m-eic{display:flex;justify-content:center;margin-bottom:14px;color:var(--label-3)}
 .tn-m-empty b{display:block;color:var(--label);font-size:22px;font-weight:700;margin-bottom:8px}
@@ -441,7 +458,7 @@ const CSS = `
 .tn-m-player{position:relative;margin:4px -16px 0;background:#000;aspect-ratio:16/9;overflow:hidden}
 .tn-m-player.is-full{position:fixed;inset:0;margin:0;aspect-ratio:auto;z-index:130}
 .tn-m-pctl{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:8px;padding:18px 8px calc(6px + var(--pad-b,0px));background:linear-gradient(transparent,rgba(0,0,0,.6));color:#fff;transition:opacity .2s}
-.tn-m-player.is-full .tn-m-pctl{--pad-b:env(safe-area-inset-bottom)}
+.tn-m-player.is-full .tn-m-pctl{--pad-b:env(safe-area-inset-bottom);padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
 .tn-m-player.is-bare .tn-m-pctl{opacity:0;pointer-events:none}
 .tn-m-pctl .tn-m-fprev{bottom:calc(100% + 6px)}
 .tn-m-pctl.tn-m-pctl button{width:36px;height:36px;flex:none;border-radius:18px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.35)}
@@ -486,7 +503,10 @@ const CSS = `
 .tn-m-peek video,.tn-m-peek img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .tn-m-peek .t{max-width:min(86vw,520px);color:#fff;font-size:var(--fs-subhead,15px);font-weight:600;text-align:center;text-shadow:0 1px 6px rgba(0,0,0,.5)}
 .tn-m-peek .hint{color:rgba(255,255,255,.75);font-size:12px}
-.tn-m-srcicon{position:relative;display:inline-flex;width:42px;height:42px;border-radius:10px;overflow:hidden;background:var(--fill-3);align-items:center;justify-content:center;color:var(--tint);flex:none}
+.tn-m-srcicon{position:relative;display:inline-flex;width:42px;height:42px;border-radius:22%;overflow:hidden;background:var(--fill-3);align-items:center;justify-content:center;color:var(--tint);flex:none}
+/* A source picture that loaded: white plate under see-through logos + a hairline edge (app-icon look). */
+.tn-m-srcicon:has(>img.is-in){background:#fff}
+.tn-m-srcicon:has(>img.is-in)::after{content:'';position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 .5px var(--separator,rgba(128,128,128,.35));pointer-events:none}
 .tn-m-srcicon img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s}
 .tn-m-srcicon img.is-in{opacity:1}
 .tn-v .tn-m-hrow{display:flex;align-items:center;gap:12px;width:100%;padding:6px 0;text-align:left}
@@ -1317,8 +1337,9 @@ function syncAccountSaves(force: boolean): void {
 
 export function refreshMediaSources(): Promise<void> {
   loadingSources ??= callCore<MediaSourceInfo[]>('media.sources')
+    .then((list) => withPackedIcons(Array.isArray(list) ? list : [], 'media.icons', callCore))
     .then((list) => {
-      sources = Array.isArray(list) ? list : [];
+      sources = list;
       sourcesFailed = false;
       if (sources.some((x) => x.accountSave)) syncAccountSaves(false);
     })
@@ -3000,7 +3021,6 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     if (dlState === 'done') {
       const pick = await actionSheet({ title: 'Downloaded', message: 'Kept in this app only.', actions: [{ title: 'Remove Download', destructive: true }], cancel: 'Cancel' });
       if (pick !== 0) return;
-      await dropEnhance(dlId).catch(() => undefined);
       await TachiNative.deleteDownload({ id: dlId }).catch(() => undefined);
       await callCore('media.downloadRemove', { id: dlId }).catch(() => undefined);
       dlState = 'none';
@@ -3198,7 +3218,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         },
         native: (st) =>
           upscaleOn()
-            .then((upscale) => TachiNative.playVideo({ url: st.url, headers: st.headers ?? {}, startAt: el.currentTime, upscale, ...(st.retag ? { retag: true } : {}) }))
+            .then((upscale) => playNative({ url: st.url, headers: st.headers ?? {}, startAt: el.currentTime, upscale, ...(st.retag ? { retag: true } : {}) }))
             .then(() => undefined),
       });
       el.src = pageUrl(s) ?? s.url;
@@ -3282,17 +3302,17 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         drawFull();
         return;
       }
-      // Full screen in the native player when it can sharpen the video (720p and below, iOS 26+); it picks up
-      // where the page player was and hands the position back.
-      void upscaleOn().then((on) => {
-        if (!on) {
+      // Full screen in the native player when it can sharpen (720p and below) or smooth (Smooth Motion, 30 fps and
+      // below) the video (iOS 26+); it picks up where the page player was and hands the position back.
+      void Promise.all([upscaleOn(), smoothMotionOn()]).then(([upscale, smooth]) => {
+        if (!upscale && !smooth) {
           box.classList.toggle('is-full');
           drawFull();
           return;
         }
         const wasPlaying = !el.paused;
         el.pause();
-        void TachiNative.playVideo({ url: el.currentSrc, headers: {}, startAt: el.currentTime, upscale: true })
+        void playNative({ url: el.currentSrc, headers: {}, startAt: el.currentTime, upscale })
           .then((r) => {
             if (r.position > 0) el.currentTime = r.position;
             if (wasPlaying) void el.play().catch(() => undefined);
@@ -3370,7 +3390,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       // While it plays, the native player reports its position every few seconds (a kill mid-video keeps it).
       const sub = TachiNative.addListener('galleryVideoProgress', record).catch(() => null);
       void upscaleOn()
-        .then((upscale) => TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: from, upscale, ...(s.retag ? { retag: true } : {}) }))
+        .then((upscale) => playNative({ url: s.url, headers: s.headers ?? {}, startAt: from, upscale, ...(s.retag ? { retag: true } : {}) }))
         .then((r) => {
           from = resumeAt(r.position, r.duration);
           record(r);
@@ -4099,53 +4119,40 @@ function lowerGridImages(): void {
   for (const im of document.querySelectorAll<HTMLImageElement>('.tn-m-grid img, .tn-m-row img')) if (!im.complete) im.setAttribute('fetchpriority', 'low');
 }
 
-/** ERO setting "Reels": 'fit' (whole video, unless filling crops at most FILL_MAX_CROP) or 'fill' (always fill). */
-export const REELS_FIT_KEY = 'tachinovel.v2.reelsFit';
-/** Filling the screen may crop at most this share of either side of a video; past it the whole frame shows. */
-const FILL_MAX_CROP = 0.08;
-type ReelsFit = 'fit' | 'fill';
-/** A pinch's choice, for this session, per orientation (it wins over the setting until the app restarts). */
-const fitPinched: { portrait?: ReelsFit; landscape?: ReelsFit } = {};
+/**
+ * Full-screen picture (native/video-fit.ts, app-wide; ERO setting "Full-Screen Videos" and a pinch): 'fill' (the
+ * default: the whole screen, like Netflix; a frame of the other orientation keeps its bars unless pinched out again)
+ * or 'fit' (whole video, unless filling crops at most FIT_MAX_CROP).
+ */
+type ReelsFit = VideoFit;
+/** A second pinch out in Fill, for this session, per orientation: fill even a frame of the other orientation. */
+const fillForced: { portrait?: boolean; landscape?: boolean } = {};
 const orientation = (): 'portrait' | 'landscape' => (window.innerHeight >= window.innerWidth ? 'portrait' : 'landscape');
 export function reelsFitSetting(): ReelsFit {
-  try {
-    return localStorage.getItem(REELS_FIT_KEY) === 'fill' ? 'fill' : 'fit';
-  } catch {
-    return 'fit';
-  }
+  return videoFit();
 }
-/** The ERO setting changed: it applies at once, and replaces any pinch choice of this session. */
+/** The ERO setting changed: it applies at once, and drops any forced fill of this session. */
 export function setReelsFit(v: ReelsFit): void {
-  try {
-    localStorage.setItem(REELS_FIT_KEY, v);
-  } catch {
-    // storage blocked: this session only
-  }
-  delete fitPinched.portrait;
-  delete fitPinched.landscape;
+  delete fillForced.portrait;
+  delete fillForced.landscape;
+  setVideoFit(v);
   refitAll();
-}
-const reelsFit = (): ReelsFit => fitPinched[orientation()] ?? reelsFitSetting();
-/** Share of the video that filling the screen would cut off (0 = same shape as the screen). */
-function coverCrop(w: number, h: number): number {
-  const a = w / h;
-  const b = window.innerWidth / Math.max(1, window.innerHeight);
-  return 1 - Math.min(a, b) / Math.max(a, b);
 }
 /** Boxes laid out by fitTall, with the shapes known so far (poster, video). */
 const fitBoxes = new Map<HTMLElement, { poster?: [number, number]; video?: [number, number] }>();
 let fitWired = false;
 /**
  * A box's fill classes: `fill-vid` (the video fills the screen) only from the video's own size, never the poster's;
- * `fill-img` (the poster fills) from the video's size once known, else the poster's own. Both follow the Reels setting
- * or a pinch; in "fit" a fill happens only when it crops at most FILL_MAX_CROP of the frame.
+ * `fill-img` (the poster fills) from the video's size once known, else the poster's own. Both follow the app-wide
+ * Fill / Fit choice (shouldFill: in Fill a frame of the other orientation keeps its bars unless pinched out again).
  */
 function applyFit(box: HTMLElement): void {
   const s = fitBoxes.get(box);
   if (!s) return;
-  const fill = reelsFit() === 'fill';
-  const fits = (wh: [number, number] | undefined): boolean => !!wh && (fill || coverCrop(wh[0], wh[1]) <= FILL_MAX_CROP);
-  box.classList.toggle('fill-vid', s.video ? fits(s.video) : fill);
+  const mode = videoFit();
+  const forced = fillForced[orientation()] === true;
+  const fits = (wh: [number, number] | undefined): boolean => !!wh && shouldFill(mode, wh[0], wh[1], window.innerWidth, window.innerHeight, forced);
+  box.classList.toggle('fill-vid', s.video ? fits(s.video) : mode === 'fill');
   box.classList.toggle('fill-img', fits(s.video ?? s.poster));
 }
 function refitAll(): void {
@@ -4166,6 +4173,8 @@ function fitTall(media: HTMLVideoElement | HTMLImageElement, box: HTMLElement): 
     fitWired = true;
     window.addEventListener('resize', refitAll);
     window.addEventListener('orientationchange', refitAll);
+    // Another player (native, anime) or the setting changed the choice.
+    window.addEventListener(VIDEO_FIT_CHANGED, refitAll);
   }
   const s = fitBoxes.get(box) ?? {};
   fitBoxes.set(box, s);
@@ -4198,15 +4207,18 @@ function fitTall(media: HTMLVideoElement | HTMLImageElement, box: HTMLElement): 
 }
 
 /**
- * Pinch on the reels (or the full-screen player): out = Fill, in = Fit, for this session in this orientation, with a
- * small toast. iOS sends gesture events (with the scale); other touch screens two-finger touches.
+ * Pinch on the reels (or the full-screen player): out = Fill, in = Fit, remembered app-wide (every player, native
+ * ones too), with a small toast. A second pinch out while already in Fill fills even a frame of the other orientation
+ * (this session, this orientation). iOS sends gesture events (with the scale); other touch screens two-finger touches.
  */
 function pinchFit(el: HTMLElement, when: () => boolean = () => true): void {
   const pick = (scale: number): void => {
     if (!when()) return;
-    const v: ReelsFit | null = scale > 1.15 ? 'fill' : scale < 0.87 ? 'fit' : null;
+    const v = fitFromPinch(scale);
     if (!v) return;
-    fitPinched[orientation()] = v;
+    if (v === 'fill' && videoFit() === 'fill') fillForced[orientation()] = true;
+    if (v === 'fit') fillForced[orientation()] = false;
+    setVideoFit(v);
     refitAll();
     haptic();
     toast(v === 'fill' ? 'Fill' : 'Fit');
@@ -4299,7 +4311,9 @@ function framePreview(host: HTMLElement, main: HTMLVideoElement): FramePreview {
       clearTimeout(guard);
       seek();
     });
-    v.src = main.currentSrc || main.src;
+    const previewUrl = main.currentSrc || main.src;
+    corsForLocal(v, previewUrl);
+    v.src = previewUrl;
     b.prepend(v);
     // iOS draws a paused video's frames only once it has played: start and stop it straight away (muted).
     void v.play().then(() => v.pause()).catch(() => undefined);
@@ -4568,23 +4582,17 @@ export function openHistory(): Panel {
 /** ERO → Downloads: posts saved into the app's own storage (offline; never in Photos, Files or phone search). */
 export function openDownloads(): Panel {
   ensureStyle();
+  ensureDownloadsStyle();
   const p = mediaPanel('Downloads', 'media-downloads');
   let list: DownloadEntry[] = [];
-  // Enhance To / Smoothness / Enhance All, the enhance status card, then the grid (enhance-ui.ts).
-  p.body.innerHTML = `<div data-enh-head>${headHtml()}</div><div data-enh-card hidden></div><div data-dl-list></div>`;
-  const head = p.body.querySelector('[data-enh-head]') as HTMLElement;
-  const card = p.body.querySelector('[data-enh-card]') as HTMLElement;
+  // "Download on", the download queue card, then the grid (downloads-ui.ts).
+  p.body.innerHTML = `<div data-dl-head>${headHtml()}</div><div data-dl-card hidden></div><div data-dl-list></div>`;
+  const head = p.body.querySelector('[data-dl-head]') as HTMLElement;
+  const card = p.body.querySelector('[data-dl-card]') as HTMLElement;
   const host = p.body.querySelector('[data-dl-list]') as HTMLElement;
   let stopPg: (() => void) | null = null;
   p.onClose(() => stopPg?.());
-  const decorate = (): void => {
-    for (const t of host.querySelectorAll<HTMLElement>('[data-didx]')) {
-      const x = list[Number(t.dataset.didx)];
-      if (x) decorateTile(t, x);
-    }
-    drawCard(card, list);
-  };
-  /** Tiles just added by the pager (each tile decorated once; the enhance watcher redraws them all). */
+  /** Tiles just added by the pager: their quality pills (read from the saved files). */
   const decorateNew = (grid: HTMLElement): void => {
     for (const t of grid.querySelectorAll<HTMLElement>('[data-didx]:not([data-dec])')) {
       t.dataset.dec = '1';
@@ -4638,34 +4646,22 @@ export function openDownloads(): Panel {
   };
   const watcher = (): void => void draw();
   downloadWatchers.add(watcher);
-  // A finished video changes its file (size, quality pill): the list is read again; otherwise only the pills and card.
-  let lastRun = '';
-  const unwatch = watchEnhance(() => {
-    const st = enhanceState();
-    const now = st.running ? `${st.running.id}/${st.running.name}` : '';
-    if (lastRun && now !== lastRun) void draw();
-    else decorate();
-    lastRun = now;
-  });
-  p.onClose(() => {
-    downloadWatchers.delete(watcher);
-    unwatch();
-  });
-  wireHead(head, () => list, decorate);
-  card.addEventListener('click', (ev) => {
-    if (!(ev.target as Element).closest('[data-enh-pause]')) return;
-    if (enhanceState().paused) resumeEnhance();
-    else pauseEnhance();
-  });
+  p.onClose(() => downloadWatchers.delete(watcher));
+  wireHead(head, () => drawCard(card, list));
   const removeOne = async (x: DownloadEntry): Promise<void> => {
-    await dropEnhance(x.id).catch(() => undefined);
     await TachiNative.deleteDownload({ id: x.id }).catch(() => undefined);
     await callCore('media.downloadRemove', { id: x.id }).catch(() => undefined);
     for (const w of downloadWatchers) w();
     toast('Download removed');
   };
-  // Hold a tile: Enhance to 4K / 1440p, Try Again after a failure, Remove Download.
-  const held = wireLongPress(host, (t) => list[Number(t.dataset.didx)], (x) => removeOne(x as DownloadEntry), haptic);
+  // Hold a tile: its size and quality, Remove Download.
+  const held = wireLongPress(
+    host,
+    (t) => list[Number(t.dataset.didx)],
+    (x) => removeOne(x as DownloadEntry),
+    haptic,
+    (err: unknown) => toast(errText(err), true),
+  );
   host.addEventListener('click', (ev) => {
     if (held()) {
       ev.preventDefault();
@@ -4740,7 +4736,7 @@ function openLocalPost(x: DownloadEntry): Panel {
     const t = ev.target as Element;
     const play = t.closest<HTMLElement>('[data-lplay]');
     if (play) {
-      void upscaleOn().then((upscale) => TachiNative.playVideo({ url: `file://${play.dataset.lplay ?? ''}`, headers: {}, startAt: 0, upscale })).catch((err: unknown) => toast(errText(err), true));
+      void upscaleOn().then((upscale) => playNative({ url: `file://${play.dataset.lplay ?? ''}`, headers: {}, startAt: 0, upscale })).catch((err: unknown) => toast(errText(err), true));
       return;
     }
     const ph = t.closest<HTMLElement>('[data-lph]');
@@ -4749,7 +4745,6 @@ function openLocalPost(x: DownloadEntry): Panel {
   del.addEventListener('click', () => {
     void confirmStep('Remove Download?', 'The files are deleted from this phone.', 'Remove').then(async (ok) => {
       if (!ok) return;
-      await dropEnhance(x.id).catch(() => undefined);
       await TachiNative.deleteDownload({ id: x.id }).catch(() => undefined);
       await callCore('media.downloadRemove', { id: x.id }).catch(() => undefined);
       for (const w of downloadWatchers) w();
@@ -4803,6 +4798,26 @@ async function downloadAll(list: { source: MediaSourceInfo; post: MediaPost }[])
   toast(`Added ${todo.length} to downloads · ${st.waiting.length + (st.current ? 1 : 0)} in line`);
 }
 
+async function showGoneSaved(row: HTMLElement): Promise<void> {
+  if (!sources) return;
+  const installed = new Set(sources.map((s) => s.id));
+  const [saved, follows] = await Promise.all([callCore<SavedEntry[]>('media.saved').catch(() => [] as SavedEntry[]), callCore<FollowEntry[]>('media.follows').catch(() => [] as FollowEntry[])]);
+  const n = { saved: goneItems(saved, installed).length, follows: goneItems(follows, installed).length };
+  if (!row.isConnected || (n.saved === 0 && n.follows === 0)) return;
+  const parts = [n.saved ? `${n.saved} saved post${n.saved === 1 ? '' : 's'}` : '', n.follows ? `${n.follows} follow${n.follows === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+  (row.querySelector('[data-gone-text]') as HTMLElement).textContent = `${SOURCE_REMOVED}: ${parts} kept (they show again if it comes back)`;
+  row.hidden = false;
+  row.querySelector('[data-gone-remove]')?.addEventListener('click', () => {
+    void (async () => {
+      if (!(await confirmStep('Remove Them?', `${parts} from sources that are no longer installed are removed for good.`, 'Remove'))) return;
+      for (const x of goneItems(saved, installed)) await callCore('media.save', { sourceId: x.sourceId, post: x.post, on: false }).catch(() => undefined);
+      for (const f of goneItems(follows, installed)) await callCore('media.follow', { sourceId: f.sourceId, group: f.group, on: false }).catch(() => undefined);
+      row.hidden = true;
+      toast('Removed');
+    })();
+  });
+}
+
 /** ERO → Saved: my saved posts from every source, newest first (All / Videos / Photos; a video opens the swipe feed). */
 export function openSaved(): Panel {
   ensureStyle();
@@ -4819,7 +4834,7 @@ export function openSaved(): Panel {
     acctSources.length
       ? `<span class="tn-m-chipsep" aria-hidden="true"></span><button type="button" class="tn-m-chip" data-sacct="only" aria-pressed="false">${esc(acctName)}</button><button type="button" class="tn-m-chip" data-sacct="none" aria-pressed="false">No ${esc(acctName)}</button>`
       : ''
-  }</div><div class="tn-m-dlall"><button type="button" class="btn alt" data-dlall></button><span data-dlall-note></span></div><div data-saved><div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(6)}</div></div>`;
+  }</div><div class="tn-m-dlall"><button type="button" class="btn alt" data-dlall></button><span data-dlall-note></span></div><div class="tn-m-dlall" data-gone-note hidden><span data-gone-text></span><button type="button" class="btn alt" data-gone-remove>Remove</button></div><div data-saved><div class="tn-m-grid">${'<span class="tn-m-tile skel"></span>'.repeat(6)}</div></div>`;
   /** No chip picked: the list is read from the core a page at a time (5,000 saved posts are never sent at once). */
   const paged = (): boolean => kind === 'all' && acct === 'any';
   /** Paged: Saved's size (media.savedKeys), and how far saves/unsaves since page 1 moved the core's offsets. */
@@ -4831,6 +4846,9 @@ export function openSaved(): Panel {
   const host = p.body.querySelector('[data-saved]') as HTMLElement;
   const dlBtn = p.body.querySelector('[data-dlall]') as HTMLButtonElement;
   const dlNote = p.body.querySelector('[data-dlall-note]') as HTMLElement;
+  // Saved posts and follows from sources that are gone (removed by hand, or parked out of the app file): kept by the
+  // core (they show again if the source comes back); one line says how many, with Remove.
+  void showGoneSaved(p.body.querySelector('[data-gone-note]') as HTMLElement);
   const drawBulk = (): void => {
     const b = bulkDl;
     dlBtn.innerHTML = b ? `${icon('stop.fill', 14)} Stop` : `${icon('arrow.down.circle', 16)} Download All`;
@@ -5186,7 +5204,8 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   const slideHtml = (x: FeedPost, i: number): string => {
     const q = qualityLabel(x.height);
     const len = lengthOf(x);
-    const meta = [q, len !== undefined ? formatDuration(len) : '', x.views !== undefined ? `${compact(x.views)} views` : ''].filter(Boolean).join(' · ');
+    // The length is in the time label below (it turns into time / length while playing), so not here too.
+    const meta = [q, x.views !== undefined ? `${compact(x.views)} views` : ''].filter(Boolean).join(' · ');
     const g = x.groups?.[0];
     // Only close and sound are buttons while a video plays (owner's rule); the creator is plain text.
     // The poster loads at once (not lazily): the slides around the one on screen are ready before a swipe.
@@ -5633,13 +5652,15 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
           native: (st) =>
             upscaleOn()
               .then((upscale) =>
-                TachiNative.playVideo(file ? { url: `file://${file}`, headers: {}, startAt: vv.currentTime, upscale } : { url: st.url, headers: st.headers ?? {}, startAt: 0, upscale, ...(st.retag ? { retag: true } : {}) }),
+                playNative(file ? { url: `file://${file}`, headers: {}, startAt: vv.currentTime, upscale } : { url: st.url, headers: st.headers ?? {}, startAt: 0, upscale, ...(st.retag ? { retag: true } : {}) }),
               )
               .then(() => undefined),
         }),
       );
       fitTall(v, el);
-      v.src = pageUrl(s) ?? s.url;
+      const playUrl = pageUrl(s) ?? s.url;
+      corsForLocal(v, playUrl);
+      v.src = playUrl;
       el.prepend(v);
       withVideo.add(i);
       if (!warmOnly) rescues.get(v)?.arm(8000);
@@ -5837,7 +5858,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     const nat = t.closest<HTMLElement>('[data-snative]');
     if (nat) {
       const i = Number(nat.dataset.snative);
-      void Promise.all([streamOf(i), upscaleOn()]).then(([s, upscale]) => TachiNative.playVideo({ url: s.url, headers: s.headers ?? {}, startAt: 0, upscale, ...(s.retag ? { retag: true } : {}) })).catch((err: unknown) => toast(errText(err), true));
+      void Promise.all([streamOf(i), upscaleOn()]).then(([s, upscale]) => playNative({ url: s.url, headers: s.headers ?? {}, startAt: 0, upscale, ...(s.retag ? { retag: true } : {}) })).catch((err: unknown) => toast(errText(err), true));
       return;
     }
     if (t.closest('button, a, [data-scrub]')) return;
@@ -6068,14 +6089,25 @@ function genresForSearch(): Promise<GenreIndex> {
   return genreIndex.list;
 }
 
-// Videos left waiting to be enhanced when the app last closed start again (only where the phone has an enhancer).
-if (Capacitor.isNativePlatform()) startEnhanceQueue();
+// Half-written leftovers in the download folders go, and once, what the removed Enhance feature left (download-measure.ts).
+if (Capacitor.isNativePlatform()) startDownloadsCleanup();
 
 /** Whether the native player can upscale here (iOS 26+), asked once; false on the PC and older builds. */
 let capsAsk: Promise<{ upscale: boolean }> | null = null;
 export function videoCaps(): Promise<{ upscale: boolean }> {
   capsAsk ??= TachiNative.videoCaps().catch(() => ({ upscale: false }));
   return capsAsk;
+}
+
+/**
+ * The native full-screen player (GalleryVideo.swift) with the app-wide Fill / Fit choice; a pinch there comes back in
+ * the answer and is remembered here too.
+ */
+function playNative(opts: Parameters<typeof TachiNative.playVideo>[0]): ReturnType<typeof TachiNative.playVideo> {
+  return TachiNative.playVideo({ ...opts, fill: videoFit() === 'fill' }).then((r) => {
+    adoptNativeFit(r.fill);
+    return r;
+  });
 }
 
 /** True when full screen should go to the native player to sharpen the video (setting on + phone can). */

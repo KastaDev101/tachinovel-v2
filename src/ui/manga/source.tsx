@@ -11,11 +11,12 @@ import { NovelGrid, type GridNovel } from '@v1/ui/components/novel-grid.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
 import { Sheet } from '@v1/ui/components/sheet.tsx';
 import { Spinner } from '@v1/ui/components/controls.tsx';
+import { Icon } from '@v1/ui/components/icon.tsx';
 import { pushV2 } from '../shell/routes.tsx';
-import { noteSourceUsed } from './browse.tsx';
 import { DemoNote, NsfwMark } from './common.tsx';
 import { loadMangaSources, mangaCall, mangaLibraryKeys, mangaSources } from './data.ts';
 import type { MangaFilter, MangaListPage, MangaSource, MangaSummary } from './types.ts';
+import { cycleTri, triState, withPick, type TriState } from './filter-values.ts';
 
 type Filters = Record<string, string | string[]>;
 type Item = GridNovel & { m: MangaSummary };
@@ -44,7 +45,6 @@ export function MangaSourceScreen(props: { sourceId: string; query?: string; lis
   const inLib = mangaLibraryKeys.value;
 
   useEffect(() => {
-    noteSourceUsed(props.sourceId);
     void mangaCall<MangaFilter[]>('manga.filters', { sourceId: props.sourceId })
       .then(setDefs)
       .catch(() => setDefs([]));
@@ -178,7 +178,7 @@ function FilterSheet(props: { open: boolean; filters: MangaFilter[]; value: Filt
   useEffect(() => {
     if (props.open) setDraft(props.value);
   }, [props.open]);
-  const set = (id: string, v: string | string[]): void => setDraft({ ...draft, [id]: v });
+  const set = (id: string, v: string | string[]): void => setDraft(withPick(draft, id, v));
   const changed = JSON.stringify(draft) !== JSON.stringify(props.value);
   return (
     <Sheet
@@ -204,6 +204,52 @@ function FilterSheet(props: { open: boolean; filters: MangaFilter[]; value: Filt
       <div class="grouped">
         {props.filters.map((f) => {
           const v = draft[f.id];
+          if (f.type === 'multi' && f.canExclude) {
+            // Include / exclude (like the novel filters): tap once to include, twice to exclude.
+            const on = Array.isArray(v) ? v : [];
+            return (
+              <Section header={f.name} key={f.id} footer="Tap once to include, twice to exclude.">
+                {f.options.map((o) => (
+                  <TriRow key={o.value} title={o.label} state={triState(on, o.value)} onClick={() => set(f.id, cycleTri(on, o.value, true))} testId={`manga-filter-${f.id}-${o.value}`} />
+                ))}
+              </Section>
+            );
+          }
+          if (f.type === 'text') {
+            return (
+              <Section header={f.name} key={f.id}>
+                <div class="row">
+                  <input class="filter-text" type="text" enterKeyHint="done" placeholder={f.placeholder ?? f.name} value={typeof v === 'string' ? v : ''} onInput={(e) => set(f.id, e.currentTarget.value)} data-testid={`manga-filter-${f.id}`} />
+                </div>
+              </Section>
+            );
+          }
+          if (f.type === 'check') {
+            const s: TriState = v === '1' ? 'include' : v === '-1' ? 'exclude' : 'none';
+            const next = s === 'none' ? '1' : s === 'include' && f.canExclude ? '-1' : '';
+            return (
+              <Section key={f.id} {...(f.canExclude ? { footer: 'Tap once to include, twice to exclude.' } : {})}>
+                {f.canExclude ? (
+                  <TriRow title={f.name} state={s} onClick={() => set(f.id, next)} testId={`manga-filter-${f.id}`} />
+                ) : (
+                  <CheckRow title={f.name} checked={s === 'include'} onClick={() => set(f.id, next)} variant="checkbox" testId={`manga-filter-${f.id}`} />
+                )}
+              </Section>
+            );
+          }
+          if (f.type === 'range') {
+            const [from = '', to = ''] = Array.isArray(v) ? v : [];
+            const mode = f.decimal ? 'decimal' : 'numeric';
+            return (
+              <Section header={f.name} key={f.id}>
+                <div class="row">
+                  <input class="filter-text" type="text" inputMode={mode} placeholder={f.min !== undefined ? `From ${f.min}` : 'From'} aria-label={`${f.name} from`} value={from} onInput={(e) => set(f.id, [e.currentTarget.value, to])} data-testid={`manga-filter-${f.id}-from`} />
+                  <span aria-hidden="true">–</span>
+                  <input class="filter-text" type="text" inputMode={mode} placeholder={f.max !== undefined ? `To ${f.max}` : 'To'} aria-label={`${f.name} to`} value={to} onInput={(e) => set(f.id, [from, e.currentTarget.value])} data-testid={`manga-filter-${f.id}-to`} />
+                </div>
+              </Section>
+            );
+          }
           if (f.type === 'multi') {
             const on = Array.isArray(v) ? v : [];
             return (
@@ -229,5 +275,18 @@ function FilterSheet(props: { open: boolean; filters: MangaFilter[]; value: Filt
         })}
       </div>
     </Sheet>
+  );
+}
+
+/** A filter option with three states (the novel filter sheet's include / exclude rows). */
+function TriRow(props: { title: string; state: TriState; onClick: () => void; testId: string }): VNode {
+  const s = props.state;
+  return (
+    <button type="button" class="row tap tap-row" onClick={props.onClick} aria-label={`${props.title}: ${s === 'none' ? 'any' : s === 'include' ? 'included' : 'excluded'}`} data-testid={props.testId} data-state={s}>
+      <span class="row-main">
+        <span class={`row-title${s === 'exclude' ? ' is-excluded' : ''}`}>{props.title}</span>
+      </span>
+      <span class={`xcheck is-${s}`}>{s !== 'none' && <Icon name={s === 'include' ? 'checkmark' : 'xmark'} size={15} />}</span>
+    </button>
   );
 }

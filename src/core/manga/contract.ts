@@ -129,7 +129,10 @@ export interface MangaSourceInfo {
   /** ISO 639-1 codes (or 'multi'). */
   languages: string[];
   site?: string;
+  /** The source's own https icon URL (a packed picture comes once from manga.icons, see bundledIcon). */
   icon?: string;
+  /** A picture is packed into the app file: the page gets it once from manga.icons (bundled-icons.ts). */
+  bundledIcon?: true;
   /** 0 safe, 1 some mature content, 2 adult (Aidoku's scale). */
   contentRating: 0 | 1 | 2;
   listings: MangaListing[];
@@ -141,6 +144,11 @@ export interface MangaSourceInfo {
    * site's own reader (MangaPage.web).
    */
   browser?: 'pages' | 'all';
+  /** The cookie the site's page script sets for its session: the hidden web view waits for it before copying cookies. */
+  sessionCookie?: string;
+  /** A candidate source the owner is reviewing (Settings › Manhwa › Candidates: Keep or Drop), in this order. */
+  trial?: boolean;
+  trialRank?: number;
   addedAt: number;
 }
 
@@ -154,6 +162,8 @@ export interface MangaSource {
   getMangaDetails(manga: MangaEntry): Promise<MangaDetails>;
   getChapterList(manga: MangaEntry): Promise<MangaChapter[]>;
   getPageList(manga: MangaEntry, chapter: MangaChapter): Promise<MangaPage[]>;
+  /** A Tachimanga backup row → this source's series key (null = not this source); undefined = the source has no rule. */
+  fromTachimanga?(ref: { url: string; memo?: Record<string, unknown>; realUrl?: string }): Promise<string | null | undefined>;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -238,6 +248,11 @@ export interface MangaJsAdapter {
   imageHeaders?: Record<string, string>;
   rate?: { maxConcurrent?: number; minGapMs?: number };
   browser?: 'pages' | 'all';
+  /** The session cookie the site's own page sets (the hidden web view waits for it). */
+  sessionCookie?: string;
+  /** A candidate under review (Settings › Manhwa › Candidates), shown in `trialRank` order. */
+  trial?: boolean;
+  trialRank?: number;
   filters?: MangaJsFilterDef[];
   filterData?(): Promise<MangaJsFilterDef[]>;
   popular(page: number, filters?: MangaJsFilters): Promise<MangaJsList>;
@@ -282,6 +297,10 @@ export interface MangaLibraryEntry {
   unread?: number;
   /** Newest chapter's upload date. */
   latestChapterAt?: number;
+  /** Chapters saved on this phone (Manhwa › Downloads; this device only, filled in by manga.library.get). */
+  downloaded?: number;
+  /** Brought in from another app's backup (manga.import.tachimanga); its source there, for "Source missing" entries. */
+  origin?: { app: 'tachimanga'; source: string; url: string };
 }
 
 export interface MangaLibrary {
@@ -297,6 +316,9 @@ export interface MangaChapterProgress {
   pages?: number;
   at: number;
   number?: number;
+  /** Imported from Tachimanga under its chapter URL: the first chapter list with the same number (else name) takes it over. */
+  tm?: true;
+  name?: string;
 }
 
 export interface MangaProgress {
@@ -314,6 +336,21 @@ export interface MangaHistoryEntry {
   chapterNumber?: number;
   page: number;
   at: number;
+}
+
+/** What a Tachimanga import brought in. `unmatchedTitles` is for the phone screen only (never logged). */
+export interface TachimangaSummary {
+  /** Series it knew (library, read chapters or history). */
+  imported: number;
+  /** Linked to an installed source here. */
+  matched: number;
+  /** Kept as "Source missing" entries (title, progress and history stay). */
+  unmatched: number;
+  unmatchedTitles: string[];
+  library: number;
+  chaptersRead: number;
+  history: number;
+  categories: number;
 }
 
 export interface MangaUpdateEntry {
@@ -334,19 +371,120 @@ export interface MangaChapterWithState extends MangaChapter {
   read: boolean;
   /** Page last shown (only when started and not read). */
   page?: number;
+  /** Every page is saved on this phone (Manhwa › Downloads). */
+  downloaded?: boolean;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Downloads (manga/downloads.ts): chapters saved inside the app (GalleryDownloads/mg-<hash>/, excluded from backup).
+// The queue lives in the core (device only); the page runs the transfers natively (src/ui/manga/downloads.ts).
+// ---------------------------------------------------------------------------------------------------------------
+
+export type MangaDownloadStatus = 'queued' | 'running' | 'paused' | 'failed' | 'done';
+
+export interface MangaDownload {
+  /** The chapter's folder name (downloads.ts downloadId: the same chapter always gets the same folder). */
+  id: string;
+  sourceId: string;
+  key: string;
+  /** The series' title and cover. */
+  title: string;
+  cover?: string;
+  /** `locked`: the site showed it locked when the download was about to start (it is never fetched). */
+  chapter: { key: string; title?: string; number?: number; volume?: number; url?: string; locked?: boolean };
+  status: MangaDownloadStatus;
+  /** Queue position (lower first). */
+  order: number;
+  addedAt: number;
+  doneAt?: number;
+  /** Pages in the chapter (known once it started), pages saved so far. */
+  pages?: number;
+  saved?: number;
+  bytes: number;
+  tries: number;
+  error?: string;
+  code?: string;
+  /** A retry waits until then. */
+  retryAt?: number;
+  /** One letter per page: its file type (j jpg, p png, w webp, g gif, a avif, s svg, h heic, b bmp) or t (a text page). */
+  exts?: string;
+  /** Text pages by index. */
+  texts?: Record<string, string>;
+  /** Queued by "download new chapters" (Settings › Manhwa › Downloads). */
+  auto?: boolean;
+}
+
+export interface MangaDownloadSettings {
+  /** New transfers start only on Wi-Fi (and never use cellular). */
+  wifiOnly: boolean;
+  /** New chapters of library series found by the update check are queued by themselves. */
+  autoNew: boolean;
+  /** off; read = delete a saved chapter once read; keep = keep the `keepLast` most recently read ones. */
+  deleteAfterRead: 'off' | 'read' | 'keep';
+  keepLast: number;
+  /** The library covers show how many chapters are saved. */
+  badges: boolean;
+}
+
+/** One page file of a chapter download. `core`: the native downloader can't fetch it (not https): manga.downloads.fill does. */
+export interface MangaDownloadFile {
+  index: number;
+  name: string;
+  url: string;
+  headers?: Record<string, string>;
+  fallback?: string;
+  core?: boolean;
+}
+
+export interface MangaDownloadPlan {
+  id: string;
+  files: MangaDownloadFile[];
+}
+
+/** Saved chapters of one series (Downloads › On This Phone). */
+export interface MangaDownloadSeries {
+  sourceId: string;
+  key: string;
+  title: string;
+  cover?: string;
+  chapters: number;
+  bytes: number;
+  lastAt: number;
+}
+
+export interface MangaDownloadsState {
+  /** Not yet saved, in queue order. */
+  queue: MangaDownload[];
+  series: MangaDownloadSeries[];
+  /** Bytes of every saved chapter. */
+  bytes: number;
+  /** Pause All is on. */
+  paused: boolean;
+  settings: MangaDownloadSettings;
+}
+
+/** A saved chapter for the reader: page files (inside the chapter's folder) and text pages. */
+export interface MangaLocalChapter {
+  id: string;
+  pages: { index: number; name?: string; bytes?: number; text?: string }[];
 }
 
 /** The core's manga.* methods (core.ts V2Methods extends this). All are personal-flavor only. */
 export interface MangaMethods {
   /** Installed sources (installs the ones packed into the app file first). */
   'manga.sources': { args: void; result: MangaSourceInfo[] };
+  /** The packed source pictures by source id (data: URLs), asked once per page load (sources carry `bundledIcon`). */
+  'manga.icons': { args: void; result: { icons: Record<string, string> } };
   /** Add a source: `code` (JS adapter text), `aixBase64` (an Aidoku package), `url` (an .aix to download), or nothing = Files. */
   'manga.add': { args: { code?: string; aixBase64?: string; url?: string } | undefined; result: MangaSourceInfo | null };
   'manga.remove': { args: { sourceId: string }; result: { removed: boolean } };
   'manga.filters': { args: { sourceId: string }; result: MangaFilter[] };
-  /** Browse: a listing (`listing` = its id), or a search (`query`, may be '' with filters). */
+  /**
+   * Browse: a listing (`listing` = its id), or a search (`query`, may be '' with filters). `background`: asked by the
+   * merged Browse home (not a screen the owner opened): its page renders wait behind the reader's and verify's.
+   */
   'manga.list': {
-    args: { sourceId: string; listing?: string; query?: string; page?: number; filters?: MangaFilterValue[] };
+    args: { sourceId: string; listing?: string; query?: string; page?: number; filters?: MangaFilterValue[]; background?: boolean };
     result: MangaPageResult;
   };
   /** Series page. `manga` carries what the list knew (key + title at least); the result is the full details. */
@@ -393,8 +531,40 @@ export interface MangaMethods {
   'manga.updates.list': { args: { limit?: number } | undefined; result: MangaUpdateEntry[] };
   /** Check every library series for new chapters (concurrency-limited); new ones go into the updates list. */
   'manga.updates.check': { args: void; result: { checked: number; newChapters: number; failed: number } };
+  /** Manhwa › More › Import from Tachimanga: pick its backup (.tmb), bring in library, categories, reads, history (offline). */
+  'manga.import.tachimanga': { args: void; result: TachimangaSummary };
   /** Is JavaScriptCore's WebAssembly usable here? Runs the probe in the core context and in a fresh JSContext. */
   'diagnostics.wasmProbe': { args: void; result: WasmProbeReport };
+  /** Manhwa › Downloads: the queue, the saved chapters per series, Pause All, the settings. */
+  'manga.downloads.list': { args: void; result: MangaDownloadsState };
+  /** One series: saved chapters (chapter key → bytes) and its chapters in the queue. */
+  'manga.downloads.series': { args: { sourceId: string; key: string }; result: { saved: Record<string, number>; queue: MangaDownload[] } };
+  /** Queue chapters (locked ones are refused; failed ones start over; queued or saved ones stay as they are). */
+  'manga.downloads.add': { args: { sourceId: string; manga: MangaEntry; chapters: MangaChapter[] }; result: { added: number; locked: number; already: number } };
+  /** The next chapter to run (per-source caps, at most `max` at once), marked running, with its page files; `id`: that one. */
+  'manga.downloads.start': { args: { max?: number; id?: string } | undefined; result: { item: MangaDownload; plan: MangaDownloadPlan } | null };
+  /** After the page restarted: running chapters the native side no longer runs go back in line. */
+  'manga.downloads.recover': { args: { active: string[] }; result: { requeued: number; running: string[] } };
+  'manga.downloads.progress': { args: { id: string; saved: number; bytes?: number }; result: { quiet: true } };
+  /** Fetch every page of a running chapter that isn't on disk yet, in the core (source pacing, all its headers, fallback copies). */
+  'manga.downloads.fill': { args: { id: string }; result: { saved: number; missing: number } };
+  /** The run ended: `ok` marks it saved only when every page file is on disk. */
+  'manga.downloads.finish': { args: { id: string; ok: boolean; error?: string; code?: string }; result: MangaDownload | null };
+  /** No ids: Pause All. Returns the ones that were running (the page stops them natively, keeping their files). */
+  'manga.downloads.pause': { args: { ids?: string[] } | undefined; result: { changed: number; running: string[] } };
+  'manga.downloads.resume': { args: { ids?: string[] } | undefined; result: { changed: number } };
+  'manga.downloads.retry': { args: { ids?: string[] } | undefined; result: { changed: number } };
+  /** Out of the queue; returns the running ones (the page cancels them natively, which deletes their folders). */
+  'manga.downloads.cancel': { args: { ids: string[] }; result: { removed: string[]; running: string[] } };
+  'manga.downloads.reorder': { args: { ids: string[] }; result: { changed: number } };
+  /** Delete saved chapters: of a series (all, or `chapterKeys`), or everything. */
+  'manga.downloads.delete': { args: { sourceId: string; key: string; chapterKeys?: string[] } | { all: true }; result: { removed: number } };
+  /** A saved chapter for offline reading, or null. */
+  'manga.downloads.local': { args: { sourceId: string; key: string; chapterKey: string }; result: MangaLocalChapter | null };
+  /** A saved page as a data: URL. */
+  'manga.downloads.image': { args: { id: string; name: string }; result: { dataUrl: string } };
+  /** The download settings; a patch changes them (synced, in backups). */
+  'manga.downloads.settings': { args: Partial<MangaDownloadSettings> | undefined; result: MangaDownloadSettings };
 }
 
 export interface WasmProbeResult {

@@ -58,3 +58,8 @@ export function resumeChapter(chapters: readonly MangaChapter[]): { chapter: Man
   const first = [...chapters].reverse().find((c) => !c.locked) ?? null;
   return { chapter: first, started: false };
 }
+
+/** A chapter that reads only in the site's own reader: its one page is the "Read in App" card (MangaPageImage.web). */
+export function webOnlyChapter(pages: readonly MangaPageImage[]): boolean {
+  return pages.length === 1 && typeof pages[0]?.web === 'string' && pages[0].web !== '';
+}

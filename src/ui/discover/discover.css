@@ -1,0 +1,264 @@
+/* ===== Discovery home (src/ui/discover): Manhwa › Browse and Anime › Browse. Loaded with each lazy script. ===== */
+
+/* ---- hero carousel ---- */
+.dc-hero {
+  position: relative;
+  margin: 2px 0 10px;
+}
+
+.dc-hero-track {
+  display: flex;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.dc-hero-track::-webkit-scrollbar {
+  display: none;
+}
+
+.dc-slide {
+  position: relative;
+  flex: 0 0 100%;
+  padding: 0 var(--gutter);
+  scroll-snap-align: center;
+  scroll-snap-stop: always;
+}
+
+.dc-slide-art {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  aspect-ratio: 16 / 11;
+  border-radius: 14px;
+  background: var(--cover-placeholder, var(--fill-3));
+}
+
+.dc-slide-art img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.dc-slide-art img.is-loaded {
+  opacity: 1;
+}
+
+.dc-slide-art img.no-fade {
+  transition: none;
+}
+
+.dc-slide-fade {
+  position: absolute;
+  inset: 35% var(--gutter) 0;
+  border-radius: 0 0 14px 14px;
+  background: linear-gradient(to bottom, transparent, rgb(0 0 0 / 0.78));
+  pointer-events: none;
+}
+
+.dc-slide-hit {
+  position: absolute;
+  inset: 0 var(--gutter);
+  z-index: 1;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.dc-slide-info {
+  position: absolute;
+  right: calc(var(--gutter) + 16px);
+  bottom: 14px;
+  left: calc(var(--gutter) + 16px);
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: #fff;
+  pointer-events: none;
+}
+
+.dc-kicker {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  opacity: 0.85;
+}
+
+.dc-slide-title {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 1.12;
+  text-shadow: 0 1px 8px rgb(0 0 0 / 0.45);
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.dc-slide-meta {
+  margin: 0;
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+.dc-slide-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  pointer-events: auto;
+}
+
+.dc-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 18px;
+  background: rgb(255 255 255 / 0.22);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+  -webkit-backdrop-filter: blur(12px) saturate(1.6);
+  backdrop-filter: blur(12px) saturate(1.6);
+}
+
+.dc-btn.is-primary {
+  padding: 0 18px;
+  background: #fff;
+  color: #000;
+}
+
+.dc-dots {
+  display: flex;
+  justify-content: center;
+  gap: 6px;
+  padding-top: 9px;
+}
+
+.dc-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--label-3);
+  opacity: 0.45;
+  transition:
+    width 0.2s ease,
+    opacity 0.2s ease;
+}
+
+.dc-dot.is-on {
+  width: 16px;
+  background: var(--label);
+  opacity: 1;
+}
+
+/* ---- rows ---- */
+.dc-row {
+  margin: 4px 0 16px;
+}
+
+.dc-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px var(--gutter) 8px;
+}
+
+.dc-row-title {
+  margin: 0;
+  color: var(--label);
+  font-size: var(--fs-title-3, 20px);
+  font-weight: 700;
+}
+
+.dc-row-more {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--tint);
+  font-size: 15px;
+}
+
+.dc-row-note {
+  margin: -6px var(--gutter) 8px;
+  color: var(--label-2);
+  font-size: 13px;
+}
+
+.dc-hrow {
+  display: flex;
+  gap: 10px;
+  padding: 0 var(--gutter) 4px;
+  scroll-padding: 0 var(--gutter);
+}
+
+.dc-hrow > * {
+  flex: none;
+  width: 112px;
+}
+
+.dc-hrow.is-wide > * {
+  width: 220px;
+}
+
+.dc-skel-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.dc-skel-cover {
+  display: block;
+  aspect-ratio: 2 / 3;
+  border-radius: var(--radius-cover, 8px);
+}
+
+.dc-hrow.is-wide .dc-skel-cover {
+  aspect-ratio: 16 / 9;
+}
+
+.dc-skel-line {
+  display: block;
+  width: 80%;
+  height: 11px;
+  border-radius: 4px;
+}
+
+/* ---- genre chips ---- */
+.dc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 var(--gutter) 4px;
+}
+
+.dc-chip-skel {
+  width: 76px;
+  height: 32px;
+  border-radius: 16px;
+}
+
+/* ---- merged grid footer, the whole-screen states ---- */
+.dc-state {
+  padding-top: 8vh;
+}
+
+.dc-tile-sub {
+  margin-top: -3px;
+  color: var(--label-2);
+  font-size: 11.5px;
+}

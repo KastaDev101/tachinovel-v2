@@ -27,9 +27,9 @@ import { AnimeError, AnimeService } from '../../core/anime/service.ts';
 import { animeWireError } from '../../core/anime/wire.ts';
 import { AnimeSourceError } from '../../core/anime/errors.ts';
 import type { MediaHttpResponse } from '../../core/media/contract.ts';
+import { clearDemoStore, DEMO_FS_PREFIX as FS_PREFIX } from './demo-store.ts';
 
 export const DEMO_HOST = 'https://demo.invalid';
-const FS_PREFIX = 'tachinovel.v2.anime.demo.fs:';
 const EP_SECONDS = 24 * 60;
 
 // ---- art: generated SVGs ----
@@ -114,6 +114,8 @@ interface Show {
   seasonOf?: string;
   seasonNo?: number;
   mal: number;
+  /** Listed by the second demo site only. */
+  secondOnly?: boolean;
 }
 
 const NAMES: [string, string, string[]][] = [
@@ -170,6 +172,31 @@ const SHOWS: Show[] = NAMES.map(([name, romaji, genres], i) => {
   };
 });
 // A second season of the first show (the series page's season picker).
+// Shows only the second demo site lists (one of them is a villainess romance: never in Recommended).
+const SECOND_ONLY: [string, string, string[]][] = [
+  ['Abyss Academy Ranker', 'Shin\'en Gakuen Ranker', ['Action', 'Fantasy', 'School']],
+  ['Gutter Saint', 'Dobu no Seijo', ['Horror', 'Thriller']],
+  ['Velvet Ronin', 'Birodo Ronin', ['Action', 'Adventure']],
+  ['Villainess Tea Party', 'Akuyaku Reijou no Ochakai', ['Romance', 'Comedy']],
+];
+SECOND_ONLY.forEach(([name, romaji, genres], j) => {
+  SHOWS.push({
+    key: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+    name,
+    romaji,
+    genres,
+    format: 'TV',
+    status: j % 2 ? 'FINISHED' : 'RELEASING',
+    season: SEASONS[j % 4] as AnimeSeason,
+    year: 2026 - j,
+    episodes: 12,
+    aired: j % 2 ? 12 : 7,
+    dub: j % 2 === 0,
+    score: 70 + j * 5,
+    mal: 900200 + j,
+    secondOnly: true,
+  });
+});
 SHOWS.push({ ...(SHOWS[0] as Show), key: 'starfall-academy-2', name: 'Starfall Academy Season 2', romaji: 'Hoshifuri Gakuen 2', year: 2026, status: 'RELEASING', episodes: 12, aired: 6, seasonOf: 'starfall-academy', seasonNo: 2, mal: 900100 });
 (SHOWS[0] as Show).seasonNo = 1;
 
@@ -211,9 +238,11 @@ const FILTERS: AnimeFilterDef[] = [
 
 const PAGE = 10;
 
-function filtered(query: string, f: AnimeFilters): Show[] {
+function filtered(shows: readonly Show[], query: string, f: AnimeFilters): Show[] {
   const q = query.toLowerCase();
-  let list = SHOWS.filter((s) => !s.seasonOf || q);
+  // A taken-down title drops off the lists and shelves; a search by its name still finds it (a stale index), so its
+  // series page shows the Removed state.
+  let list = shows.filter((s) => (q ? true : !s.seasonOf && !s.removed));
   if (q) list = list.filter((s) => s.name.toLowerCase().includes(q) || s.romaji.toLowerCase().includes(q) || s.genres.some((g) => g.toLowerCase() === q));
   const genres = f['genres'];
   if (Array.isArray(genres) && genres.length) list = list.filter((s) => (genres as string[]).every((g) => s.genres.includes(g)));
@@ -238,49 +267,67 @@ function page(list: Show[], next: string): AnimePage<AnimeEntry> {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
+/**
+ * The two made-up sites. The second lists every other show of the first (same AniList ids, so Browse and search
+ * merge them into one) plus a few of its own, so the discovery home really merges two sources.
+ */
+const SITES = {
+  'demo-anime': { name: 'Demo Anime', shows: (): Show[] => SHOWS.filter((s) => !s.secondOnly) },
+  'demo-anime-2': { name: 'Demo Anime Two', shows: (): Show[] => SHOWS.filter((s, i) => s.secondOnly || (!s.seasonOf && i % 2 === 1)) },
+} as const;
+type SiteId = keyof typeof SITES;
+export const DEMO_SOURCE_IDS = Object.keys(SITES) as SiteId[];
+
 /** The generated source (an AnimeSource, like an evaluated adapter). Answers after a short pause, like a site. */
 class DemoSource implements AnimeSource {
-  readonly info: Omit<AnimeSourceInfo, 'addedAt'> = {
-    id: 'demo-anime',
-    name: 'Demo Anime',
-    kind: 'js',
+  private readonly shows: Show[];
+  readonly info: Omit<AnimeSourceInfo, 'addedAt'>;
+
+  constructor(id: SiteId) {
+    this.shows = SITES[id].shows();
+    this.info = {
+      id,
+      name: SITES[id].name,
+      kind: 'js',
     version: '1.0.0',
     lang: 'en',
     site: DEMO_HOST,
-    adult: false,
-    filters: FILTERS,
-    can: { home: true, schedule: true, recent: true, findByIds: true },
-  };
+      adult: false,
+      filters: FILTERS,
+      can: { home: true, schedule: true, recent: true, findByIds: true },
+    };
+  }
   readonly rate = { maxConcurrent: 4, minGapMs: 0 };
 
   async home(): Promise<AnimeShelf[]> {
     await sleep(60);
+    const shows = this.shows.filter((s) => !s.removed);
     return [
-      { id: 'trending', name: 'Trending Now', items: SHOWS.filter((s) => !s.seasonOf).slice(0, 8).map(entryOf) },
-      { id: 'airing', name: 'Airing This Season', items: SHOWS.filter((s) => s.status === 'RELEASING').map(entryOf) },
-      { id: 'top', name: 'Top Rated', items: [...SHOWS].sort((a, b) => b.score - a.score).slice(0, 8).map(entryOf) },
+      { id: 'trending', name: 'Trending Now', items: shows.filter((s) => !s.seasonOf).slice(0, 8).map(entryOf) },
+      { id: 'airing', name: 'Airing This Season', items: shows.filter((s) => s.status === 'RELEASING').map(entryOf) },
+      { id: 'top', name: 'Top Rated', items: [...shows].sort((a, b) => b.score - a.score).slice(0, 8).map(entryOf) },
     ];
   }
 
   async catalogue(next: string, filters: AnimeFilters): Promise<AnimePage<AnimeEntry>> {
     await sleep(80);
-    return page(filtered('', filters), next);
+    return page(filtered(this.shows, '', filters), next);
   }
 
   async search(query: string, next: string, filters: AnimeFilters): Promise<AnimePage<AnimeEntry>> {
     await sleep(80);
-    return page(filtered(query, filters), next);
+    return page(filtered(this.shows, query, filters), next);
   }
 
   async schedule(): Promise<AnimeAiring[]> {
     await sleep(40);
-    return SHOWS.filter((s) => s.status === 'RELEASING').map((s, i) => ({ key: s.key, title: { english: s.name }, cover: coverArt(s.name), episode: s.aired + 1, at: Math.floor(Date.now() / 1000) + (i + 1) * 86400, ids: { mal: s.mal } }));
+    return this.shows.filter((s) => s.status === 'RELEASING').map((s, i) => ({ key: s.key, title: { english: s.name }, cover: coverArt(s.name), episode: s.aired + 1, at: Math.floor(Date.now() / 1000) + (i + 1) * 86400, ids: { mal: s.mal } }));
   }
 
   async recent(): Promise<AnimeAiring[]> {
     await sleep(40);
     const now = Math.floor(Date.now() / 1000);
-    return SHOWS.filter((s) => s.status === 'RELEASING').flatMap((s, i) => [
+    return this.shows.filter((s) => s.status === 'RELEASING').flatMap((s, i) => [
       { key: s.key, title: { english: s.name }, cover: coverArt(s.name), episode: s.aired, at: now - (i + 1) * 3600, audio: 'sub' as const, ids: { mal: s.mal } },
       { key: s.key, title: { english: s.name }, cover: coverArt(s.name), episode: s.aired - 1, at: now - (i + 1) * 3600 - 7 * 86400, audio: 'sub' as const, ids: { mal: s.mal } },
     ]);
@@ -463,16 +510,7 @@ function browserStore(prefix: string): FileStore {
 
 /** Clears the demo's library, progress, history and settings (tests start clean). */
 export function resetDemo(): void {
-  try {
-    const drop: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key?.startsWith(FS_PREFIX)) drop.push(key);
-    }
-    for (const key of drop) localStorage.removeItem(key);
-  } catch {
-    // nothing stored
-  }
+  clearDemoStore();
   service = null;
 }
 
@@ -483,7 +521,7 @@ function demoService(): Promise<AnimeService> {
     const svc = new AnimeService({
       local: browserStore('local'),
       synced: browserStore('synced'),
-      build: () => new DemoSource(),
+      build: (code) => new DemoSource(code.includes('demo-anime-2') ? 'demo-anime-2' : 'demo-anime'),
       get: (url) => demoGet(url),
       pickFile: () => Promise.resolve(null),
       readAbsolute: () => null,
@@ -493,7 +531,8 @@ function demoService(): Promise<AnimeService> {
       sleep,
       timer: { set: (ms, cb) => window.setTimeout(cb, ms), clear: (id) => window.clearTimeout(id) },
     });
-    if (!(await svc.sources()).some((s) => s.id === 'demo-anime')) await svc.add({ code: '// demo source' }, { silent: true });
+    const have = new Set((await svc.sources()).map((s) => s.id));
+    for (const id of DEMO_SOURCE_IDS) if (!have.has(id)) await svc.add({ code: `// ${id}` }, { silent: true });
     return svc;
   })();
   return service;
@@ -531,6 +570,15 @@ export async function demoCall<T>(method: string, raw: unknown): Promise<T> {
     'anime.prefs.set': () => s.prefsSet(a.sourceId, a.key, a['prefs']),
     'anime.settings.get': () => s.settings(),
     'anime.settings.set': () => s.setSettings(raw),
+    'anime.downloads.list': () => s.downloads.list(),
+    'anime.downloads.add': () => s.downloads.add(raw),
+    'anime.downloads.start': () => s.downloads.start(a['id']),
+    'anime.downloads.progress': () => s.downloads.progress(a['id'], a['progress'], a['bytes']),
+    'anime.downloads.finish': () => s.downloads.finish(raw),
+    'anime.downloads.pause': () => s.downloads.pause(a['ids']),
+    'anime.downloads.resume': () => s.downloads.resume(a['ids'], a['running']),
+    'anime.downloads.remove': () => s.downloads.remove(a['ids']),
+    'anime.downloads.local': () => s.downloads.local(a.sourceId, a.key, a['episode']),
   };
   const run = table[method];
   if (!run) throw Object.assign(new Error(`Unknown method ${method}`), { code: 'UNKNOWN_METHOD' });

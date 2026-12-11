@@ -1,0 +1,30 @@
+/* ===== Settings › Anime › Sources (src/ui/anime/more.tsx). Its own file so the player's anime.css stays separate. ===== */
+
+.an-src-row {
+  gap: 10px;
+}
+
+.an-src-row.is-off .an-srcicon {
+  opacity: 0.45;
+}
+
+.an-src-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+.an-src-del {
+  display: flex;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--red, #ff3b30);
+}

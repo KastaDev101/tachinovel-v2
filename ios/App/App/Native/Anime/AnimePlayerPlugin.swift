@@ -3,8 +3,8 @@
 //  open(options) presents the native anime player (AnimePlayerViewController) over the app; load(options)
 //  swaps the episode or variant in the open player; setSubtitles / setThumbnails update the open episode;
 //  close() closes it. The player reports back through listeners: progress, next, previous, variant,
-//  subtitleTrack, closed, error. Options are read and checked here (AnimePlayerModels.swift) before anything
-//  reaches the main thread; one player at a time.
+//  subtitleTrack, fit (Fill / Fit picked in the player), closed, error. Options are read and checked here
+//  (AnimePlayerModels.swift) before anything reaches the main thread; one player at a time.
 //
 
 @preconcurrency import Capacitor

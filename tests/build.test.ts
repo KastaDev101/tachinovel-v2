@@ -22,8 +22,8 @@ describe('store flavor', () => {
     expect(core).not.toMatch(/lnreader-plugins\/plugins\/v3\.0\.0\/\.dist/);
     expect(core).not.toMatch(/stonescape/i);
     expect(core).not.toMatch(/"generatedAt"|novelupdates|novelbin/i);
-    expect(core).toContain('BUILTIN_SOURCES = []');
-    expect(core).toContain('DEFAULT_REPOS = []');
+    expect(core).toMatch(/BUILTIN_SOURCES\s*=\s*\[\]/); // core.js is whitespace-minified
+    expect(core).toMatch(/DEFAULT_REPOS\s*=\s*\[\]/);
   });
 
   it('UI: strict CSP, Capacitor transport instead of the Scriptable long-poll, ads only with --ads', () => {
@@ -34,6 +34,16 @@ describe('store flavor', () => {
     expect(html).toContain('"Core"');
     expect(html).not.toContain('ca-app-pub-');
     expect(read('store-ads', 'index.html')).toContain('ca-app-pub-3940256099942544');
+  });
+});
+
+describe('source icons', () => {
+  it('the CSP lets <img> draw data: URLs (source icons packed into the app file) in both flavors', () => {
+    for (const f of ['store', 'personal']) {
+      const csp = /Content-Security-Policy" content="([^"]+)"/.exec(read(f, 'index.html'))?.[1] ?? '';
+      const img = csp.split(';').map((d) => d.trim()).find((d) => d.startsWith('img-src')) ?? '';
+      expect(img.split(/\s+/)).toContain('data:');
+    }
   });
 });
 

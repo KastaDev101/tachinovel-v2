@@ -25,21 +25,29 @@ import { emptyLexiconStore, lexiconsFor, paragraphMapper, speechScript, type Lex
 import { htmlEmphasis, narrationScript, type NarrationParagraph } from './narration/text.ts';
 import { pcImport, validatePcDrop, type PcImportResult } from './narration/pc-voice.ts';
 import { pcSyncState, type PcSyncState } from './pc-sync.ts';
-import { createNativePlatform, type NativePlatform } from './platform.ts';
+import { type BrowserRenderResult, createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { type CheckResult, Ota } from './ota/ota.ts';
 import type { GroupKind, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
-import type { MangaMethods } from './manga/contract.ts';
+import type { MangaDownloadSettings, MangaMethods } from './manga/contract.ts';
 import { MangaService, mangaWireError } from './manga/service.ts';
+import type { MangaDownloads } from './manga/downloads.ts';
+import { cleanSettings } from './manga/download-settings.ts';
+import { galleryFolder, storeSlot } from './manga/download-folder.ts';
 import { bytesToBase64 } from './manga/aidoku/package.ts';
-import { base64ToBytes as b64Bytes, utf8Decode, utf8Encode } from './media/host.ts';
+import { base64ToBytes as b64Bytes, type RenderOptions, utf8Decode, utf8Encode } from './media/host.ts';
 import { wasmProbeReport } from './manga/wasm-probe.ts';
 import type { MangaHostLib } from './lazy/manga-host.ts';
 import type { AnimeMethods } from './anime/contract.ts';
 import type { AnimeService } from './anime/service.ts';
 import type { AnimeHostLib } from './lazy/anime-host.ts';
 import { animeWireError } from './anime/wire.ts';
-import { type FollowEntry, type GenresResult, type HistoryEntry, type MediaHostLib, type MediaListPage, type ListPage, type MixPage, type MixPart, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, type EnhanceJob, MediaService, type MediaSourceInfo } from './media/service.ts';
+import { readExtras, restoredList, withExtras, type BackupExtras } from './backup-extras.ts';
+import { ALL_BACKUP_UI_KEYS } from './backup/ui-keys.ts';
+import { SourceSwitches } from './source-switches.ts';
+import { TrialVerdicts, type TrialVerdict } from './trial-verdicts.ts';
+import { type FollowEntry, type GenresResult, type HistoryEntry, type MediaHostLib, type MediaListPage, type ListPage, type MixPage, type MixPart, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, type EnhanceCleanup, MediaService, type MediaSourceInfo } from './media/service.ts';
+import { createRenderQueue } from './render-queue.ts';
 
 /** v2-only methods (not in v1's BridgeMethods). Same envelope format. */
 export interface V2Methods extends MangaMethods, AnimeMethods {
@@ -83,6 +91,8 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'diagnostics.metricPayload': { args: { json: string }; result: { added: number } };
   /** How the last run ended, in plain words (VoiceRun.swift, the voices' crash sentinels): one log line (diagnostics/voice-end.ts). */
   'diagnostics.voiceEnd': { args: { message: string; level?: VoiceEndLevel }; result: void };
+  /** One line from the native players' live video effects (SuperRes.swift: smoothing on, or why it was skipped). */
+  'diagnostics.videoEffects': { args: { message: string }; result: void };
   /** Stored crash/hang reports, newest first. */
   'diagnostics.reports': { args: void; result: DiagnosticSummary[] };
   /** Share every stored report as one JSON file through the share sheet (nothing is uploaded). */
@@ -98,6 +108,8 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'ota.restart': { args: void; result: { quitting: boolean } };
   /** Browse › Galleries (personal flavor, media/service.ts): installed media sources. */
   'media.sources': { args: void; result: MediaSourceInfo[] };
+  /** The packed source pictures by source id (data: URLs), asked once per page load (sources carry `bundledIcon`). */
+  'media.icons': { args: void; result: { icons: Record<string, string> } };
   /** Add a media source from Files (or `code`); null when cancelled. */
   'media.add': { args: { code?: string } | undefined; result: MediaSourceInfo | null };
   'media.remove': { args: { sourceId: string }; result: { removed: boolean } };
@@ -164,13 +176,14 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'media.downloadAdd': { args: { sourceId: string; post: MediaPost; id: string; files: { name: string; kind: 'photo' | 'video'; bytes: number }[] }; result: DownloadEntry };
   'media.downloadRemove': { args: { id: string }; result: { removed: boolean } };
   'media.downloadUpdate': {
-    args: { id: string; name: string; bytes?: number; width?: number; height?: number; fps?: number; enhanced?: '4k' | '1440p' | null; fpsKept?: boolean };
+    args: { id: string; name: string; bytes?: number; width?: number; height?: number; fps?: number };
     result: { updated: boolean; entry?: DownloadEntry };
   };
-  'media.enhanceQueue': { args: void; result: EnhanceJob[] };
+  /** One time: drops what the removed offline Enhance feature left (queue, file marks, settings); downloads stay.
+   *  REMOVE AFTER 2027-03-01 (added 2026-12-10) (see MediaService.clearEnhanceState). */
+  'media.clearEnhanceState': { args: void; result: EnhanceCleanup };
   /** The source's declared request pacing (its adapter's `rate`), for the download queue's per-host lanes. */
   'media.sourceRate': { args: { sourceId: string }; result: { maxConcurrent?: number; minGapMs?: number } };
-  'media.setEnhanceQueue': { args: { jobs: EnhanceJob[] }; result: EnhanceJob[] };
   /** count = Saved's size after it, key = the post's "sourceId|postId" (no need to re-read media.saved). */
   'media.save': { args: { sourceId: string; post: MediaPost; on: boolean }; result: { saved: boolean; count: number; key: string } };
   'media.accountBookmark': { args: { sourceId: string; postId: string; on: boolean }; result: { saved: boolean } };
@@ -190,6 +203,13 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   /** compact: categories carry memberKeys only; since: the version held (unchanged → { unchanged: true }, empty lists). */
   'media.genres': { args: { refresh?: boolean; compact?: boolean; since?: string } | undefined; result: GenresResult };
   'media.follow': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: { following: boolean } };
+  /** Sources turned off in Settings › Manhwa (kept installed; Browse skips them). Synced, and in backups. */
+  'manga.sources.disabled': { args: void; result: string[] };
+  'manga.sources.setEnabled': { args: { sourceId: string; on: boolean }; result: string[] };
+  /** The owner's Keep / Drop verdicts on candidate sources (id -> verdict). Synced; each change is a log line. */
+  'manga.trial.verdicts': { args: void; result: Record<string, TrialVerdict> };
+  /** Keep (turns the source on) / Drop (turns it off: Browse and search skip it) / null (undecided, switch unchanged). */
+  'manga.trial.set': { args: { sourceId: string; verdict: TrialVerdict | null }; result: { verdicts: Record<string, TrialVerdict>; disabled: string[] } };
 }
 
 /** iCloud (entitled builds), the app's Documents folder (free sideload, shown in Files), or device-only. */
@@ -215,6 +235,8 @@ type AnyHandler = (args: never) => Promise<unknown>;
 
 /** Pronunciation lexicons (synced store). */
 const LEXICON_FILE = 'narration-lexicons.json';
+/** How long the hidden web view waits after a manga site's page loads for its session cookie (native caps it at 5 s). */
+const MANGA_COOKIE_SETTLE_MS = 3000;
 
 /** A chapter counts as finished for resume purposes from this scroll/listen fraction on. */
 const FINISHED_AT = 0.98;
@@ -244,6 +266,12 @@ async function installBundledApp(platform: NativePlatform, build: string): Promi
 export async function startCore(host: NativeHost, opts: { build: string }): Promise<Core> {
   const platform = createNativePlatform(host);
   await installBundledApp(platform, opts.build).catch((err: unknown) => platform.log('warn', `Bundled app files: ${errorMessage(err)}`));
+  // Every backup file v1 writes (Create Backup and the daily one) gets v2's block (backup-extras.ts) on its way to disk.
+  let addBackupExtras: ((text: string) => Promise<string>) | null = null;
+  if (__FLAVOR__ === 'personal') {
+    const write = platform.synced.writeText.bind(platform.synced);
+    platform.synced.writeText = async (path, text) => write(path, addBackupExtras && /^backups\/tachinovel-backup-[\w.-]+\.json$/.test(path) ? await addBackupExtras(text) : text);
+  }
   const app = await createApp({
     platform,
     buildVersion: opts.build,
@@ -348,11 +376,17 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       }
       return { status: r.status, url: r.url, headers: r.headers, base64: r.base64 };
     },
-    warmBrowser: async (url) => {
+    // The page script may set its session cookie a moment after load: the hidden view waits for the adapter's named
+    // cookie (else until the site's cookies stop changing), up to MANGA_COOKIE_SETTLE_MS, before copying cookies.
+    // App builds before this option ignore it (they copy at load, as before).
+    warmBrowser: async (url, opts) => {
       if (!platform.browserFetch) throw new Error('no browser fetch');
-      await platform.browserFetch(url);
+      await platform.browserFetch(url, { settleMs: MANGA_COOKIE_SETTLE_MS, ...(opts?.cookie ? { waitCookie: opts.cookie } : {}) });
     },
     solveChallenge: (url) => platform.solveChallenge(url),
+    // Adapters' ctx.browser.render: the hidden web view builds the page with the site's own script (none up to 415).
+    // One queue for every render: user renders first, Browse's in the background lane, stale ones dropped.
+    ...(platform.browserRender ? { render: createRenderQueue<RenderOptions, BrowserRenderResult>(platform.browserRender, { now: () => platform.now() }) } : {}),
     pickFile: (types) => platform.native.pickFile(types),
     readAbsolute: (abs) => host.fs.readText(abs),
     readAbsoluteBase64: (abs) => host.fs.readBase64(abs),
@@ -366,6 +400,62 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     sleep: (ms) => platform.sleep(ms),
     timer: host.timers,
   });
+  // Manhwa › Downloads: the queue + saved chapters (device only), settings (synced, in backups); the page runs the
+  // transfers natively into GalleryDownloads/mg-<hash>/. The engine (manga/downloads.ts) is in the lazy manga-host
+  // bundle: loaded on the first downloads call, or for chapter marks and library counts once a queue file exists
+  // (someone who never downloads never loads it for this).
+  const DL_STATE = 'manga/downloads.json';
+  const DL_SETTINGS = 'manga/download-settings.json';
+  let dlEngine: Promise<MangaDownloads> | null = null;
+  const mangaDl = (): Promise<MangaDownloads> =>
+    (dlEngine ??= platform
+      .importLazyModule<MangaHostLib>('manga-host')
+      .then((lib) =>
+        lib.createMangaDownloads({
+          state: storeSlot(platform.local, DL_STATE),
+          settings: storeSlot(platform.synced, DL_SETTINGS),
+          folder: galleryFolder(host.fs, host.info.localRoot),
+          now: () => platform.now(),
+          log: (level, message) => platform.log(level, message),
+          chapter: (sourceId, m, chapterKey) => manga.currentChapter(sourceId, m, chapterKey),
+          pages: (sourceId, m, chapter) => manga.pages(sourceId, m, chapter),
+          image: (sourceId, url, headers) => manga.imageBytes(sourceId, url, headers),
+          cap: (sourceId) => manga.downloadCap(sourceId),
+        }),
+      )
+      .catch((err: unknown) => {
+        dlEngine = null;
+        throw err;
+      }));
+  const dlIdle = (): boolean => dlEngine === null && !platform.local.exists(DL_STATE);
+  manga.attachDownloads({
+    savedKeys: async (s, k) => (dlIdle() ? new Set<string>() : (await mangaDl()).hooks().savedKeys(s, k)),
+    counts: async () => (dlIdle() ? new Map<string, number>() : (await mangaDl()).hooks().counts()),
+    offlineChapters: async (s, k) => (dlIdle() ? [] : (await mangaDl()).hooks().offlineChapters(s, k)),
+    chaptersRead: async (s, k, p, r) => {
+      if (!dlIdle()) await (await mangaDl()).hooks().chaptersRead(s, k, p, r);
+    },
+    // Download New Chapters is off by default: the engine loads only when it is on.
+    newChapters: async (e, c) => {
+      if (c.length && (await dlSettings()).autoNew) await (await mangaDl()).hooks().newChapters(e, c);
+    },
+  });
+  /** The download settings without loading the engine (backups). */
+  const dlSettings = async (): Promise<MangaDownloadSettings> => {
+    if (dlEngine) return (await dlEngine).settings();
+    const text = await platform.synced.readText(DL_SETTINGS).catch(() => null);
+    try {
+      return cleanSettings(text ? JSON.parse(text) : null);
+    } catch {
+      return cleanSettings(null);
+    }
+  };
+  /** A manga.downloads.* call: personal flavor only, errors on the wire like the other manga.* calls. */
+  const md = <T,>(f: (d: MangaDownloads) => Promise<T>): Promise<T> =>
+    mw(async () => {
+      personal();
+      return f(await mangaDl());
+    });
   // Anime: personal flavor only. The whole engine (service, adapter host, subtitle conversion) lives in the lazy
   // anime-host bundle, built on first use; library/progress/history/prefs/settings follow iCloud like manga.
   let animeService: Promise<AnimeService> | null = null;
@@ -424,6 +514,110 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   const text = (v: unknown, name: string): string => {
     if (typeof v !== 'string' || !v) throw Object.assign(new Error(`${name} is required`), { code: 'INVALID_ARGS' });
     return v;
+  };
+  // Settings › Anime / Manhwa source switches: synced (iCloud), in backups (backup-extras.ts), outside the lazy engines
+  // so a backup never has to load them.
+  const animeOff = new SourceSwitches(platform.synced, 'anime/sources-off.json');
+  const mangaOff = new SourceSwitches(platform.synced, 'manga/sources-off.json');
+  const mangaTrial = new TrialVerdicts(platform.synced, (line) => platform.log('info', line));
+  // One log line per launch with the verdicts so far (the coordinator reads them from app.log).
+  if (__FLAVOR__ === 'personal') void mangaTrial.get().catch(() => undefined);
+  // The file a backup.preview / backup.restore picked (v1 reads it itself; v2 reads the same file for its own block).
+  let lastPicked: string | null = null;
+  const pickFile = platform.native.pickFile.bind(platform.native);
+  platform.native.pickFile = async (types) => (lastPicked = await pickFile(types));
+  const pickedExtras = new Map<string, BackupExtras | null>();
+  const readPicked = (): BackupExtras | null => {
+    if (!lastPicked) return null;
+    try {
+      return readExtras(host.fs.readText(lastPicked));
+    } catch {
+      return null;
+    }
+  };
+  /** Settings › Backup › Include ERO in Backups (default on) and the web view's settings it last mirrored (backup-ui.ts). */
+  const BACKUP_PREFS = 'backup-v2.json';
+  const backupPrefs = async (): Promise<{ ero: boolean; ui: Record<string, string> }> => {
+    try {
+      const v = JSON.parse((await platform.local.readText(BACKUP_PREFS)) ?? '{}') as { ero?: unknown; ui?: unknown };
+      return { ero: v.ero !== false, ui: v.ui && typeof v.ui === 'object' ? (v.ui as Record<string, string>) : {} };
+    } catch {
+      return { ero: true, ui: {} };
+    }
+  };
+  const stores = { synced: platform.synced, local: platform.local };
+  const mangaLib = (): Promise<MangaHostLib> => platform.importLazyModule<MangaHostLib>('manga-host');
+  addBackupExtras = async (text) => {
+    try {
+      const prefs = await backupPrefs();
+      // Batched gallery writes first; reading Saved splits an older single state file, so the parts are what's copied.
+      if (prefs.ero) await media.flush().then(() => media.savedKeys()).catch(() => undefined);
+      const data = await (await mangaLib()).collectBackup(stores, prefs);
+      return withExtras(text, { schemaVersion: 1, sourcesOff: { anime: await animeOff.disabled(), manga: await mangaOff.disabled() }, mangaDownloads: await dlSettings(), data });
+    } catch (err) {
+      platform.log('warn', `Backup: Manhwa / Anime / ERO parts not added: ${errorMessage(err)}`);
+      return text;
+    }
+  };
+  async function applyExtras(extras: BackupExtras | null, mode: 'merge' | 'replace'): Promise<void> {
+    if (!extras) return;
+    await animeOff.replace(restoredList(await animeOff.disabled(), extras.sourcesOff.anime, mode));
+    await mangaOff.replace(restoredList(await mangaOff.disabled(), extras.sourcesOff.manga, mode));
+    // Manhwa download settings travel with backups (the saved chapters and the queue never do).
+    if (extras.mangaDownloads) {
+      const next = cleanSettings(extras.mangaDownloads);
+      if (dlEngine) await (await dlEngine).settings(next);
+      else await storeSlot(platform.synced, DL_SETTINGS).write(JSON.stringify({ schemaVersion: 1, ...next }));
+    }
+    if (extras.data) {
+      await media.flush().then(() => media.savedKeys()).catch(() => undefined);
+      const r = await (await mangaLib()).restoreBackup(stores, extras.data, mode);
+      await Promise.all([manga.reloadState(), media.reloadState(), animeService ? (await animeService).reloadState() : null, mangaTrial.reset()]);
+      if (Object.keys(r.ui).length) host.emit('v2.backupRestored', JSON.stringify({ mode, ui: r.ui }));
+    }
+  }
+  /** v1's backup.* with v2's block added to the file (create, through the write hook above) and applied (restore). */
+  const backupCalls: Record<string, AnyHandler> = {
+    'backup.create': async () => {
+      const info = await (v1['backup.create'] as () => Promise<{ fileName: string; createdAt: number; bytes: number }>)();
+      const bytes = typeof info.fileName === 'string' ? platform.synced.size(`backups/${info.fileName}`) : 0;
+      return bytes > info.bytes ? { ...info, bytes } : info;
+    },
+    /** backup-ui.ts: read / set Include ERO and mirror the web view's settings (both personal flavor only). */
+    'backup.v2Prefs': async (args: { ero?: unknown; ui?: unknown } | undefined) => {
+      personal();
+      const cur = await backupPrefs();
+      if (typeof args?.ero === 'boolean' || (args?.ui && typeof args.ui === 'object')) {
+        const ui: Record<string, string> = {};
+        for (const [k, v] of Object.entries((args.ui as Record<string, unknown> | undefined) ?? cur.ui)) if (ALL_BACKUP_UI_KEYS.includes(k) && typeof v === 'string') ui[k] = v.slice(0, 200_000);
+        await platform.local.writeText(BACKUP_PREFS, JSON.stringify({ ero: typeof args.ero === 'boolean' ? args.ero : cur.ero, ui }));
+        return { ero: typeof args.ero === 'boolean' ? args.ero : cur.ero };
+      }
+      return { ero: cur.ero };
+    },
+    'backup.preview': async (args: { fileName?: string } | undefined) => {
+      lastPicked = null;
+      const r = await (v1['backup.preview'] as (a: unknown) => Promise<{ importId?: string }>)(args);
+      if (r.importId) {
+        pickedExtras.set(r.importId, readPicked());
+        while (pickedExtras.size > 3) pickedExtras.delete(pickedExtras.keys().next().value as string);
+      }
+      return r;
+    },
+    'backup.restore': async (args: { fileName?: string; importId?: string; mode: 'merge' | 'replace' }) => {
+      let extras: BackupExtras | null = null;
+      if (typeof args?.fileName === 'string' && /^[A-Za-z0-9._-]{1,200}\.json$/.test(args.fileName)) {
+        extras = readExtras(await platform.synced.readText(`backups/${args.fileName}`).catch(() => null));
+      } else if (typeof args?.importId === 'string') {
+        extras = pickedExtras.get(args.importId) ?? null;
+        pickedExtras.delete(args.importId);
+      }
+      lastPicked = null;
+      const r = await (v1['backup.restore'] as (a: unknown) => Promise<unknown>)(args);
+      if (args?.fileName === undefined && args?.importId === undefined) extras = readPicked();
+      if (__FLAVOR__ === 'personal') await applyExtras(extras, args?.mode === 'replace' ? 'replace' : 'merge').catch((err: unknown) => platform.log('warn', `Restore: source switches not restored: ${errorMessage(err)}`));
+      return r;
+    },
   };
 
   async function loadLexicons(): Promise<LexiconStore> {
@@ -580,6 +774,13 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       platform.log(entry.level, entry.message);
       await platform.flushLogs({ mirror: false });
     },
+    'diagnostics.videoEffects': async (args) => {
+      const message = typeof args?.message === 'string' ? args.message.replace(/[\r\n]+/g, ' ').trim().slice(0, 300) : '';
+      if (!message) throw Object.assign(new Error('message is required'), { code: 'INVALID_ARGS' });
+      // Once per video at most (SuperRes.swift): flushed right away so a phone test finds it in app.log.
+      platform.log('info', `video effects: ${message}`);
+      await platform.flushLogs({ mirror: false });
+    },
     'diagnostics.reports': () => listReports(platform.local),
     'diagnostics.shareReports': async () => {
       const reports = await listReports(platform.local);
@@ -590,6 +791,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     },
     'diagnostics.clearReports': () => Promise.resolve({ removed: clearReports(platform.local) }),
     'media.sources': () => (personal(), media.sources()),
+    'media.icons': () => (personal(), Promise.resolve(media.icons())),
     'media.add': (args) => (personal(), media.add(args)),
     'media.remove': (args) => media.remove(sid(args)),
     'media.latest': (args) => media.latest(sid(args), args.page, args.filter, args.filters, args.lane),
@@ -633,9 +835,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.downloadAdd': (args) => (personal(), media.downloadAdd(sid(args), args.post, args.id, args.files)),
     'media.downloadRemove': (args) => (personal(), media.downloadRemove(args.id)),
     'media.downloadUpdate': (args) => (personal(), media.downloadUpdate(args.id, args.name, args)),
-    'media.enhanceQueue': () => (personal(), media.enhanceQueue()),
+    'media.clearEnhanceState': () => (personal(), media.clearEnhanceState()),
     'media.sourceRate': (args) => (personal(), media.sourceRate(sid(args))),
-    'media.setEnhanceQueue': (args) => (personal(), media.setEnhanceQueue(args.jobs)),
     'media.save': (args) => (personal(), media.save(sid(args), args.post, args.on)),
     'media.syncAccountSaves': (args) => (personal(), media.syncAccountSaves(args.force === true)),
     'media.accountBookmark': (args) => (personal(), media.accountBookmark(sid(args), text(args.postId, 'postId'), args.on)),
@@ -660,15 +861,17 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     },
     'media.follow': (args) => media.follow(sid(args), args.group, args.on),
     'manga.sources': () => mw(() => (personal(), manga.sources())),
+    'manga.icons': () => mw(() => (personal(), Promise.resolve(manga.icons()))),
     'manga.add': (args) => mw(() => (personal(), manga.add(args))),
     'manga.remove': (args) => mw(() => manga.remove(sid(args))),
     'manga.filters': (args) => mw(() => manga.filters(sid(args))),
-    'manga.list': (args) => mw(() => (sid(args), manga.list(args))),
-    'manga.details': (args) => mw(() => manga.details(sid(args), args.manga)),
-    'manga.chapters': (args) => mw(() => manga.chapters(sid(args), args.manga)),
-    'manga.pages': (args) => mw(() => manga.pages(sid(args), args.manga, args.chapter)),
+    // Browse's merged home asks with background: its page renders wait behind the screens the owner opened.
+    'manga.list': (args) => mw(() => manga.tracked(sid(args), args.background === true ? 'background' : 'user', () => manga.list(args))),
+    'manga.details': (args) => mw(() => manga.tracked(sid(args), 'user', () => manga.details(sid(args), args.manga))),
+    'manga.chapters': (args) => mw(() => manga.tracked(sid(args), 'user', () => manga.chapters(sid(args), args.manga))),
+    'manga.pages': (args) => mw(() => manga.tracked(sid(args), 'user', () => manga.pages(sid(args), args.manga, args.chapter))),
     'manga.image': (args) => mw(() => manga.image(sid(args), args.url, args.headers, args.fallback)),
-    'manga.verify': (args) => mw(() => manga.verify(sid(args), args.url)),
+    'manga.verify': (args) => mw(() => manga.tracked(sid(args), 'user', () => manga.verify(sid(args), args.url))),
     'manga.library.get': () => mw(() => (personal(), manga.libraryGet())),
     'manga.library.add': (args) => mw(() => manga.libraryAdd(sid(args), args.manga, args.categories)),
     'manga.library.remove': (args) => mw(() => manga.libraryRemove(sid(args), args.key)),
@@ -681,7 +884,27 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'manga.history.remove': (args) => mw(() => (personal(), manga.historyRemove(args))),
     'manga.updates.list': (args) => mw(() => (personal(), manga.updatesList(args?.limit))),
     'manga.updates.check': () => mw(() => (personal(), manga.checkUpdates())),
+    'manga.import.tachimanga': () => mw(() => (personal(), manga.importTachimanga())),
+    'manga.downloads.list': () => md((d) => d.list()),
+    'manga.downloads.series': (args) => md((d) => (sid(args), d.series(args.sourceId, args.key))),
+    'manga.downloads.add': (args) => md((d) => (sid(args), d.add(args))),
+    'manga.downloads.start': (args) => md((d) => d.start(args)),
+    'manga.downloads.recover': (args) => md((d) => d.recover(args?.active)),
+    'manga.downloads.progress': (args) => md((d) => d.progress(args?.id, args?.saved, args?.bytes)),
+    'manga.downloads.fill': (args) => md((d) => d.fill(args?.id)),
+    'manga.downloads.finish': (args) => md((d) => d.finish(args)),
+    'manga.downloads.pause': (args) => md((d) => d.pause(args?.ids)),
+    'manga.downloads.resume': (args) => md((d) => d.resume(args?.ids)),
+    'manga.downloads.retry': (args) => md((d) => d.retry(args?.ids)),
+    'manga.downloads.cancel': (args) => md((d) => d.cancel(args?.ids)),
+    'manga.downloads.reorder': (args) => md((d) => d.reorder(args?.ids)),
+    'manga.downloads.delete': (args) => md((d) => d.remove(args)),
+    // Not saved (or no downloads yet): null without loading the engine, so the reader streams at once.
+    'manga.downloads.local': (args) => mw(async () => (sid(args), dlIdle() ? null : (await mangaDl()).local(args.sourceId, args.key, args.chapterKey))),
+    'manga.downloads.image': (args) => md((d) => d.image(args?.id, args?.name)),
+    'manga.downloads.settings': (args) => md((d) => d.settings(args)),
     'anime.sources': () => aw((a) => a.sources()),
+    'anime.icons': () => aw((a) => Promise.resolve(a.icons())),
     'anime.add': (args) => aw((a) => a.add(args)),
     'anime.remove': (args) => aw((a) => a.remove(sid(args))),
     'anime.home': (args) => aw((a) => a.home(sid(args))),
@@ -706,6 +929,27 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'anime.prefs.set': (args) => aw((a) => a.prefsSet(sid(args), args.key, args.prefs)),
     'anime.settings.get': () => aw((a) => a.settings()),
     'anime.settings.set': (args) => aw((a) => a.setSettings(args)),
+    'anime.sources.disabled': () => (personal(), animeOff.disabled()),
+    'anime.sources.setEnabled': (args) => animeOff.setEnabled(sid(args), args.on),
+    'manga.sources.disabled': () => (personal(), mangaOff.disabled()),
+    'manga.sources.setEnabled': (args) => mangaOff.setEnabled(sid(args), args.on),
+    'manga.trial.verdicts': () => (personal(), mangaTrial.get()),
+    'manga.trial.set': async (args) => {
+      personal();
+      const id = sid(args);
+      const verdicts = await mangaTrial.set(id, args.verdict);
+      const disabled = args.verdict === null ? await mangaOff.disabled() : await mangaOff.setEnabled(id, args.verdict === 'keep');
+      return { verdicts, disabled };
+    },
+    'anime.downloads.list': () => aw((a) => a.downloads.list()),
+    'anime.downloads.add': (args) => aw((a) => a.downloads.add(args)),
+    'anime.downloads.start': (args) => aw((a) => a.downloads.start(args?.id)),
+    'anime.downloads.progress': (args) => aw((a) => a.downloads.progress(args?.id, args?.progress, args?.bytes)),
+    'anime.downloads.finish': (args) => aw((a) => a.downloads.finish(args)),
+    'anime.downloads.pause': (args) => aw((a) => a.downloads.pause(args?.ids)),
+    'anime.downloads.resume': (args) => aw((a) => a.downloads.resume(args?.ids, args?.running)),
+    'anime.downloads.remove': (args) => aw((a) => a.downloads.remove(args?.ids)),
+    'anime.downloads.local': (args) => aw((a) => a.downloads.local(args?.sourceId, args?.key, args?.episode)),
     // More › Developer › WebAssembly Probe: can this JavaScriptCore run Aidoku sources? Core context + a fresh one.
     'diagnostics.wasmProbe': () =>
       wasmProbeReport({
@@ -731,7 +975,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       return Promise.resolve({ quitting: true });
     },
   };
-  const table: Record<string, AnyHandler | undefined> = { ...v1, ...(v2 as unknown as Record<string, AnyHandler>) };
+  const table: Record<string, AnyHandler | undefined> = { ...v1, ...(v2 as unknown as Record<string, AnyHandler>), ...backupCalls };
 
   async function handle(requestJson: string): Promise<string> {
     let env: RequestEnvelope;

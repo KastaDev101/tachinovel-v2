@@ -53,6 +53,16 @@ export interface MockOptions {
   documentsAvailable?: boolean;
   /** Replace individual native UI members (action sheets, alerts, share, …), e.g. to record and steer them. */
   ui?: Partial<NativeHost['ui']>;
+  /**
+   * browserRender answers: the parsed request → {url?, html?, found?, challenge?} (or a thrown error = the callback's
+   * error). Default: the call fails like a native build without a web view would.
+   */
+  render?: (req: { url: string; waitFor: string; timeoutMs: number; headers?: Record<string, string>; scroll?: boolean; challenge?: string }) => {
+    url?: string;
+    html?: string;
+    found?: boolean;
+    challenge?: boolean;
+  };
 }
 
 export interface CoreHarness {
@@ -71,6 +81,20 @@ export interface CoreHarness {
   /** Evaluate core.js now (only with deferEvaluate). */
   evaluate(): void;
   dispose(): void;
+}
+
+/**
+ * Folders NativeHostAPI.swift `bundled()` reads from the app file's own public/ root (sources packed on the PC; a web
+ * update doesn't carry them). Everything else comes from public/core/. Checked against the Swift by
+ * tests/native-contracts.test.ts.
+ */
+export const EMBEDDED_ROOT_PREFIXES = ['media-sources/', 'manga-sources/', 'anime-sources/'] as const;
+
+/** Where `__native.bundle.read(rel)` finds `rel` in a built www/ (= the app's public/), like Swift `bundled()`. */
+export function bundledPath(wwwDir: string, rel: string): string | null {
+  if (rel.includes('..') || rel.startsWith('/')) return null;
+  if (EMBEDDED_ROOT_PREFIXES.some((p) => rel.startsWith(p))) return path.join(wwwDir, rel);
+  return path.join(wwwDir, 'core', rel);
 }
 
 function fsApi(fault?: (op: string, absPath: string) => boolean): NativeHost['fs'] {
@@ -174,6 +198,18 @@ export function startCoreInVm(opts: MockOptions): CoreHarness {
     browserFetch(_requestJson, cb) {
       setImmediate(() => cb('browserFetch is not available in the mock', null));
     },
+    browserRender(requestJson, cb) {
+      setImmediate(() => {
+        if (!opts.render) return cb('browserRender is not available in the mock', null);
+        const req = JSON.parse(requestJson) as Parameters<NonNullable<MockOptions['render']>>[0];
+        try {
+          const r = opts.render(req);
+          cb(null, JSON.stringify({ url: r.url ?? req.url, html: r.html ?? '', found: r.found === true, challenge: r.challenge === true }));
+        } catch (err) {
+          cb(err instanceof Error ? err.message : String(err), null);
+        }
+      });
+    },
     timers: {
       set(ms, cb) {
         const id = nextTimer++;
@@ -233,12 +269,12 @@ export function startCoreInVm(opts: MockOptions): CoreHarness {
     },
     bundle: {
       read(rel) {
-        const p = path.join(coreDir, rel);
-        return existsSync(p) ? readFileSync(p, 'utf8') : null;
+        const p = bundledPath(opts.wwwDir, rel);
+        return p && existsSync(p) ? readFileSync(p, 'utf8') : null;
       },
       loadModule(rel) {
-        const p = path.join(coreDir, rel);
-        if (!existsSync(p)) throw new Error(`Bundled module missing: ${rel}`);
+        const p = bundledPath(opts.wwwDir, rel);
+        if (!p || !existsSync(p)) throw new Error(`Bundled module missing: ${rel}`);
         const code = readFileSync(p, 'utf8');
         return vm.runInContext(`(function (module, exports, require) {${code}\n})`, context, { filename: rel }) as ReturnType<NativeHost['bundle']['loadModule']>;
       },

@@ -266,6 +266,19 @@ export interface MediaContext {
   };
   /** Resolves after ms (at most 60 s), e.g. to wait for a rate-limit window. Missing in app builds before it. */
   sleep?(ms: number): Promise<void>;
+  /**
+   * The app's hidden web view (manga sources): `render` loads a page, lets the site's own script build it, and
+   * resolves with its outerHTML once `waitFor` (a CSS selector) matches or `timeoutMs` (default 15 s, at most 20 s)
+   * passes; read the result to see whether the selector made it. `scroll`: scroll down a screen at a time while
+   * waiting (readers that fill in images as they come into view). `headers`: Referer / Accept-Language only. No clicks,
+   * no forms; one render at a time per source; same cookies as `http`. A bot check that stays up, or the site's own
+   * security check (`challenge`: its CSS selector, e.g. a CAPTCHA dialog the page script opens), rejects with the app's
+   * verify error (code CLOUDFLARE): let it through, the user passes the check himself. Missing in app builds up to
+   * 415: keep a fallback.
+   */
+  browser?: {
+    render(url: string, opts: { waitFor: string; timeoutMs?: number; headers?: Record<string, string>; scroll?: boolean; challenge?: string }): Promise<string>;
+  };
 }
 
 export interface MediaModule {

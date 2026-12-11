@@ -12,10 +12,12 @@
  */
 import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
 import type { MangaHostLib } from '../lazy/manga-host.ts';
-import { base64ToBytes, utf8Decode, type MediaHostDeps } from '../media/host.ts';
+import { base64ToBytes, utf8Decode, type MediaHostDeps, type RenderOptions } from '../media/host.ts';
 import { bytesToBase64 } from './aidoku/package.ts';
 import { isMangaSourceError } from './js/host.ts';
 import { RateGroup, type RateTimer } from '../media/rate.ts';
+import { bundledIdMatches, installBundled, readRetired } from '../bundled-install.ts';
+import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } from '../bundled-icons.ts';
 import type {
   MangaChapter,
   MangaChapterProgress,
@@ -33,8 +35,10 @@ import type {
   MangaSource,
   MangaSourceInfo,
   MangaUpdateEntry,
+  TachimangaSummary,
 } from './contract.ts';
 import type { DefaultEntry } from './aidoku/runner.ts';
+import type { MangaDownloadHooks } from './downloads.ts';
 
 export interface MangaServiceDeps {
   local: FileStore;
@@ -53,10 +57,15 @@ export interface MangaServiceDeps {
   sha256Hex?(text: string): string;
   cookie?(url: string, name: string): string;
   readBundled?(rel: string): string | null;
-  /** Load a page in the hidden web view so the site's own script sets its session (cookies shared with HTTP). */
-  warmBrowser?(url: string): Promise<void>;
+  /**
+   * Load a page in the hidden web view so the site's own script sets its session (cookies shared with HTTP). `cookie`:
+   * the session cookie to wait for before the cookies are copied (the script may set it a moment after load).
+   */
+  warmBrowser?(url: string, opts?: { cookie?: string }): Promise<void>;
   /** The visible check screen (a person passes the bot check); true when it passed. */
   solveChallenge?(url: string): Promise<boolean>;
+  /** JS adapters' ctx.browser.render (the hidden web view builds the page). Missing in app builds up to 415. */
+  render?: MediaHostDeps['render'];
   sleep?(ms: number): Promise<void>;
   timer?: RateTimer;
 }
@@ -140,6 +149,13 @@ class JsonFile<T> {
     return this.loading;
   }
 
+  /** Forget the copy in memory (the file changed underneath, e.g. a backup restore): the next get() reads it again. */
+  async reset(): Promise<void> {
+    await this.writing?.catch(() => undefined);
+    this.value = null;
+    this.loading = null;
+  }
+
   async save(): Promise<void> {
     this.dirty = true;
     if (this.writing) return this.writing;
@@ -181,12 +197,24 @@ export class MangaService {
   private readonly rates = new Map<string, RateGroup>();
   /** The page a source last needed a browser for (manga.verify opens it). */
   private readonly browserUrl = new Map<string, { url: string; at: number }>();
+  /** Calls in flight per source: 'user' (a screen the owner opened) and 'background' (Browse's merged home). */
+  private readonly inFlight = new Map<string, { user: number; background: number }>();
+  /** The chapter lists loaded in the last few minutes (downloads check a chapter's lock against them). */
+  private readonly chapterLists = new Map<MangaRef, { at: number; list: MangaChapter[] }>();
   private bundledSync: Promise<number> | null = null;
+  /** Packed source icons (public/manga-sources/icons.json), read once. */
+  private bundledIcons: BundledIconMap | null = null;
   private readonly library: JsonFile<LibraryFile>;
   private readonly progress: JsonFile<ProgressFile>;
   private readonly history: JsonFile<ListFile<MangaHistoryEntry>>;
   private readonly updates: JsonFile<ListFile<MangaUpdateEntry>>;
   private readonly known: JsonFile<{ schemaVersion: 1; series: Record<MangaRef, string[]> }>;
+  /** Manhwa › Downloads (downloads.ts), attached by core.ts: chapter flags, library counts, offline lists, read/update hooks. */
+  private dl: MangaDownloadHooks | null = null;
+
+  attachDownloads(hooks: MangaDownloadHooks): void {
+    this.dl = hooks;
+  }
 
   constructor(d: MangaServiceDeps) {
     this.d = d;
@@ -229,8 +257,17 @@ export class MangaService {
 
   async sources(): Promise<MangaSourceInfo[]> {
     await this.syncBundled();
-    return (await this.index()).map(({ file: _file, ...info }) => info);
+    return (await this.index()).map(({ file: _file, ...info }) => markBundledIcon(info, this.packedIcons()));
   }
+  private packedIcons(): BundledIconMap {
+    return (this.bundledIcons ??= readBundledIcons(this.d.readBundled?.bind(this.d)));
+  }
+
+  /** The packed source pictures (manga.icons): asked once per page load; the source list only marks who has one. */
+  icons(): { icons: Record<string, string> } {
+    return iconsReply(this.packedIcons());
+  }
+
 
   /** Build a live source from stored code/package. */
   private async build(kind: 'js' | 'aidoku', payload: string | Uint8Array, label: string): Promise<MangaSource> {
@@ -246,6 +283,8 @@ export class MangaService {
           ...(this.d.sha256Hex ? { sha256Hex: (t: string) => this.d.sha256Hex?.(t) ?? '' } : {}),
           ...(this.d.cookie ? { cookie: (u: string, n: string) => this.d.cookie?.(u, n) ?? '' } : {}),
           ...(this.d.sleep ? { sleep: (ms: number) => this.d.sleep?.(ms) ?? Promise.resolve() } : {}),
+          // A source busy only with Browse's merged home renders in the background lane (src/core/render-queue.ts).
+          ...(this.d.render ? { render: (url: string, opts: RenderOptions) => this.d.render?.(url, { ...opts, priority: this.renderPriority(ns) }) ?? Promise.reject(new Error('no render')) } : {}),
           // Per source (manga/storage/<id>/<key>); the id is known once create() returned, before any call.
           storage: {
             get: (k) => this.d.local.readText(`manga/storage/${ns}/${k}`).catch(() => null),
@@ -392,21 +431,38 @@ export class MangaService {
       }
       const files = (Array.isArray(names) ? names : []).filter((n): n is string => typeof n === 'string' && /^[A-Za-z0-9._-]{1,80}\.(js|aix\.b64)$/.test(n)).slice(0, 200);
       const items = files.map((f) => [f, read(f)] as const).filter((x): x is readonly [string, string] => typeof x[1] === 'string');
-      const fingerprint = this.d.sha256Hex ? this.d.sha256Hex(items.map(([f, c]) => `${f}\n${c}`).join('\n\u0000')) : `${items.length}:${items.reduce((n, [, c]) => n + c.length, 0)}`;
       const stored = await this.d.local.readText(BUNDLED).catch(() => null);
-      if (stored && (JSON.parse(stored) as { fingerprint?: string }).fingerprint === fingerprint) return 0;
-      let installed = 0;
-      for (const [f, content] of items) {
-        try {
-          const ok = f.endsWith('.js') ? await this.add({ code: content }, { silent: true }) : await this.add({ aixBase64: content.trim() }, { silent: true });
-          if (ok) installed++;
-        } catch (err) {
-          this.d.log('warn', `manga: bundled source ${f} not installed: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
+      const { installed, failed, removed, marker } = await installBundled({
+        items,
+        listed: files,
+        retired: readRetired(read),
+        stored,
+        ...(this.d.sha256Hex ? { hash: (t: string) => this.d.sha256Hex?.(t) ?? '' } : {}),
+        install: async (f, content) => (f.endsWith('.js') ? await this.add({ code: content }, { silent: true }) : await this.add({ aixBase64: content.trim() }, { silent: true }))?.id ?? false,
+        // A source parked out of the app file is uninstalled; its library series, progress and history stay (the
+        // library shows them as "Source removed").
+        uninstall: async (f, info) => {
+          const rows = (await this.index()).filter((r) => (info.sourceId ? r.id === info.sourceId : info.legacy && bundledIdMatches(f, r.id)));
+          for (const row of rows) {
+            // JS: its code; Aidoku: its package bytes as base64 (a row the user replaced by hand is kept either way).
+            const read = row.kind === 'js' ? this.d.local.readText(row.file) : row.kind === 'aidoku' ? this.d.local.readBase64(row.file) : Promise.resolve(null);
+            const stored = await read.catch(() => null);
+            if (stored !== null && info.matches(stored) === false) {
+              this.d.log('info', `manga: ${row.id} left the app file but was replaced by hand: kept`);
+              continue;
+            }
+            await this.remove(row.id);
+            this.d.log('info', `manga: ${row.id} left the app file: uninstalled`);
+          }
+          return true;
+        },
+        onError: (f, err) => this.d.log('warn', `manga: bundled source ${f} not installed: ${err instanceof Error ? err.message : String(err)}`),
+        now: this.d.now(),
+      });
+      if (!marker) return 0;
       this.d.local.mkdirp('manga');
-      await this.d.local.writeText(BUNDLED, JSON.stringify({ fingerprint, at: this.d.now(), files }));
-      this.d.log('info', `manga: ${installed} bundled source(s) installed or updated`);
+      await this.d.local.writeText(BUNDLED, JSON.stringify(marker));
+      this.d.log('info', `manga: ${installed} bundled source(s) installed or updated${removed ? `, ${removed} removed` : ''}${failed ? `, ${failed} failed (tried again next launch)` : ''}`);
       return installed;
     })().catch((err: unknown) => {
       this.d.log('warn', `manga: bundled sources failed: ${String(err)}`);
@@ -426,15 +482,31 @@ export class MangaService {
     try {
       return await call();
     } catch (err) {
+      // A render that hit a check a person has to pass (ctx.browser.render): verify opens that page.
+      const checked = (err as { code?: unknown; url?: unknown } | null) ?? {};
+      if (checked.code === 'CLOUDFLARE' && typeof checked.url === 'string' && /^https:\/\//i.test(checked.url)) {
+        this.browserUrl.set(sourceId, { url: checked.url, at: this.d.now() });
+      }
       if (!isMangaSourceError(err) || err.kind !== 'NEEDS_BROWSER') throw err;
       const url = err.url ?? (await this.siteOf(sourceId));
       if (url) this.browserUrl.set(sourceId, { url, at: this.d.now() });
       if (url && this.d.warmBrowser) {
-        try {
-          await this.d.warmBrowser(url);
-          return await call();
-        } catch (again) {
-          if (!isMangaSourceError(again) || again.kind !== 'NEEDS_BROWSER') throw again;
+        // A warm-up that fails (timed out on a check only a person can pass) ends in the verify error below too, so
+        // every screen can offer the check sheet instead of a plain failure.
+        const cookie = (await this.source(sourceId).catch(() => null))?.info.sessionCookie;
+        const warmed = await this.d.warmBrowser(url, cookie ? { cookie } : undefined).then(
+          () => true,
+          (warmErr: unknown) => {
+            this.d.log('warn', `manga: hidden browser for ${sourceId} failed: ${warmErr instanceof Error ? warmErr.message : String(warmErr)}`);
+            return false;
+          },
+        );
+        if (warmed) {
+          try {
+            return await call();
+          } catch (again) {
+            if (!isMangaSourceError(again) || again.kind !== 'NEEDS_BROWSER') throw again;
+          }
         }
       }
       throw Object.assign(new Error('The site shows a check a person has to pass: open it once, then try again'), { code: 'CLOUDFLARE', reason: 'bot-check', retryable: true });
@@ -498,14 +570,85 @@ export class MangaService {
   async chapters(sourceId: string, manga: unknown): Promise<MangaChapterWithState[]> {
     const m = needEntry(manga);
     const src = await this.source(needString(sourceId, 'sourceId'));
-    const list = await this.browse(sourceId, () => src.getChapterList(m));
+    let list: MangaChapter[];
+    let offline = false;
+    try {
+      list = await this.browse(sourceId, () => src.getChapterList(m));
+    } catch (err) {
+      // Offline (or the site unreachable): the chapters saved on this phone still open.
+      const saved = transportError(err) ? await this.dl?.offlineChapters(sourceId, m.key) : undefined;
+      if (!saved?.length) throw err;
+      [list, offline] = [saved, true];
+    }
     const ref = mangaRef(sourceId, m.key);
     const prog = (await this.progress.get()).series[ref];
-    await this.noteChapters(ref, list, false);
+    // reads brought in from Tachimanga under its chapter URLs move onto this list's keys (the code is in the lazy bundle)
+    if (!offline && prog && Object.values(prog.chapters).some((p) => p.tm) && (await this.loadLib()).adoptImported(prog, list)) void this.progress.save();
+    if (!offline) {
+      this.rememberChapters(ref, list);
+      await this.noteChapters(ref, list, false);
+    }
+    const saved = (await this.dl?.savedKeys(sourceId, m.key).catch(() => null)) ?? null;
     return list.map((c) => {
       const p = prog?.chapters[c.key];
-      return { ...c, read: p?.read === true, ...(p && !p.read && p.page > 0 ? { page: p.page } : {}) };
+      return { ...c, read: p?.read === true, ...(p && !p.read && p.page > 0 ? { page: p.page } : {}), ...(saved?.has(c.key) ? { downloaded: true } : {}) };
     });
+  }
+
+  /**
+   * Runs one call of a source as 'user' (a screen the owner opened: a series page, chapters, the reader, verify, a
+   * source's own list) or 'background' (Browse's merged home). core.ts wraps the manga.* handlers with it.
+   */
+  async tracked<T>(sourceId: string, kind: 'user' | 'background', fn: () => Promise<T>): Promise<T> {
+    const n = this.inFlight.get(sourceId) ?? { user: 0, background: 0 };
+    n[kind]++;
+    this.inFlight.set(sourceId, n);
+    try {
+      return await fn();
+    } finally {
+      n[kind]--;
+      if (n.user <= 0 && n.background <= 0) this.inFlight.delete(sourceId);
+    }
+  }
+
+  /** 'background' only while the source runs nothing but Browse's merged home; anything else renders first. */
+  renderPriority(sourceId: string): 'user' | 'background' {
+    const n = this.inFlight.get(sourceId);
+    return n && n.background > 0 && n.user <= 0 ? 'background' : 'user';
+  }
+
+  private rememberChapters(ref: MangaRef, list: MangaChapter[]): void {
+    this.chapterLists.delete(ref);
+    this.chapterLists.set(ref, { at: this.d.now(), list });
+    while (this.chapterLists.size > 40) this.chapterLists.delete(this.chapterLists.keys().next().value as MangaRef);
+  }
+
+  /**
+   * The chapter as the site lists it right now; null when the site no longer lists it. Downloads ask right before a
+   * chapter's pages are fetched, so a chapter that went back behind a lock (a "free for now" window that ended) or a
+   * chapter queued by key alone is never fetched. A list loaded in the last 5 minutes counts; else it is fetched.
+   */
+  async currentChapter(sourceId: string, manga: unknown, chapterKey: string): Promise<MangaChapter | null> {
+    const m = needEntry(manga);
+    const ref = mangaRef(sourceId, m.key);
+    const cached = this.chapterLists.get(ref);
+    let list = cached && this.d.now() - cached.at < 5 * 60_000 ? cached.list : null;
+    if (!list) {
+      const src = await this.source(needString(sourceId, 'sourceId'));
+      list = await this.browse(sourceId, () => src.getChapterList(m));
+      this.rememberChapters(ref, list);
+    }
+    return list.find((c) => c.key === chapterKey) ?? null;
+  }
+
+  /** Chapters of this source downloading at once (Manhwa › Downloads): its own requests-at-once hint, 1-4. */
+  async downloadCap(sourceId: string): Promise<number> {
+    await this.source(sourceId).catch(() => null);
+    const g = this.rates.get(sourceId);
+    // A source that asks for a gap of half a second or more between requests: one chapter at a time (the native
+    // downloader fetches a chapter's pages one after another; a 429 hands the rest to the core's paced fetch).
+    if (g && g.minGapMs >= 500) return 1;
+    return Math.min(4, Math.max(1, g?.max ?? 2));
   }
 
   async pages(sourceId: string, manga: unknown, chapter: unknown): Promise<MangaPage[]> {
@@ -546,6 +689,12 @@ export class MangaService {
   }
 
   private async imageOnce(sourceId: string, url: unknown, headers?: Record<string, string>): Promise<{ dataUrl: string }> {
+    const r = await this.imageBytes(sourceId, url, headers);
+    return { dataUrl: `data:${/^image\//.test(r.type) ? r.type : 'image/jpeg'};base64,${r.base64}` };
+  }
+
+  /** An image's original bytes through the source's pacing and headers (the reader's manga.image, downloads' fill). */
+  async imageBytes(sourceId: string, url: unknown, headers?: Record<string, string>): Promise<{ base64: string; type: string }> {
     const u = needString(url, 'url');
     if (!/^https?:\/\//i.test(u)) throw new MangaError('Only http(s) images can be loaded');
     const src = await this.source(needString(sourceId, 'sourceId'));
@@ -560,14 +709,19 @@ export class MangaService {
     if (got.base64.length * 0.75 > MAX_IMAGE_BYTES) throw new MangaError('The image is too big', 'NETWORK');
     const type = (got.headers['content-type'] ?? 'image/jpeg').split(';')[0]!.trim();
     if (!/^image\//.test(type) && got.base64.length < 2000) throw new MangaError('The site sent a page instead of the image', 'NETWORK');
-    return { dataUrl: `data:${/^image\//.test(type) ? type : 'image/jpeg'};base64,${got.base64}` };
+    return { base64: got.base64, type };
   }
 
   // ---- library ----
 
   async libraryGet(): Promise<MangaLibrary> {
     const lib = await this.library.get();
-    return { categories: [...lib.categories], entries: Object.values(lib.entries).sort((a, b) => (b.lastReadAt ?? b.addedAt) - (a.lastReadAt ?? a.addedAt)) };
+    const saved = (await this.dl?.counts().catch(() => null)) ?? null;
+    const entries = Object.values(lib.entries).map((e) => {
+      const n = saved?.get(mangaRef(e.sourceId, e.key));
+      return n ? { ...e, downloaded: n } : e;
+    });
+    return { categories: [...lib.categories], entries: entries.sort((a, b) => (b.lastReadAt ?? b.addedAt) - (a.lastReadAt ?? a.addedAt)) };
   }
 
   async libraryAdd(sourceId: string, manga: unknown, categories?: string[]): Promise<MangaLibraryEntry> {
@@ -638,6 +792,36 @@ export class MangaService {
     for (const c of cats) if (!lib.categories.includes(c)) lib.categories.push(c);
   }
 
+  /** A backup restore rewrote the files: read them again. */
+  async reloadState(): Promise<void> {
+    for (const f of [this.library, this.progress, this.history, this.updates, this.known]) await f.reset();
+  }
+
+  /**
+   * Manhwa › More › Import from Tachimanga: pick its backup, read it (lazy bundle, offline), link each series to an
+   * installed source (the packed tachimanga-map.json: their source id → ours, then the adapter's fromTachimanga, else
+   * their URL as the key), and fold it into the library, progress and history. Titles never go to the log.
+   */
+  async importTachimanga(): Promise<TachimangaSummary> {
+    const abs = await this.d.pickFile(['public.data', 'public.zip-archive', 'public.database']);
+    if (!abs) throw new MangaError('No file picked', 'NOT_FOUND');
+    const b64 = this.d.readAbsoluteBase64(abs);
+    if (!b64) throw new MangaError('That file could not be read', 'NOT_FOUND');
+    const lib = await this.loadLib();
+    await this.syncBundled().catch(() => 0);
+    const installed = new Set((await this.index()).map((r) => r.id));
+    const state = { library: await this.library.get(), progress: await this.progress.get(), history: await this.history.get() };
+    const sum = await lib.importTachimanga(base64ToBytes(b64), this.d.readBundled?.('tachimanga-map.json') ?? null, state, this.d.now(), async (sid, ref) => {
+      if (!installed.has(sid)) return null;
+      const src = await this.source(sid);
+      if (!src.fromTachimanga) return undefined;
+      return Promise.race([src.fromTachimanga(ref), (this.d.sleep?.(8000) ?? new Promise<never>(() => undefined)).then(() => null)]);
+    });
+    await Promise.all([this.library.save(), this.progress.save(), this.history.save()]);
+    this.d.log('info', `manga: Tachimanga import: ${sum.imported} series, ${sum.matched} linked, ${sum.unmatched} source missing, ${sum.chaptersRead} reads, ${sum.history} history`);
+    return sum;
+  }
+
   // ---- progress / history ----
 
   async progressGet(sourceId: string, key: string): Promise<MangaProgress> {
@@ -681,6 +865,8 @@ export class MangaService {
     };
     hist.entries = [row, ...hist.entries.filter((h) => mangaRef(h.sourceId, h.key) !== ref)].slice(0, MAX_HISTORY);
     void this.history.save();
+    // Delete after reading (Settings › Manhwa › Downloads), once the chapter turns read.
+    if (read) void this.dl?.chaptersRead(sid, key, series.chapters, ch.key).catch(() => undefined);
     return p;
   }
 
@@ -704,6 +890,7 @@ export class MangaService {
         await this.recount(ref, entry);
         void this.library.save();
       }
+      if (read) void this.dl?.chaptersRead(sourceId, key, series.chapters).catch(() => undefined);
     }
     return { changed };
   }
@@ -772,10 +959,13 @@ export class MangaService {
         ups.entries = [...rows, ...ups.entries].slice(0, MAX_UPDATES);
         void this.updates.save();
         found = fresh.length;
+        // Settings › Manhwa › Downloads › Download New Chapters (off by default): queued here (before the check
+        // answers, so the page's queue starts them right after it), run by the page.
+        await this.dl?.newChapters(entry, fresh).catch(() => undefined);
       }
     }
     const dates = list.map((c) => c.date).filter((x): x is number => typeof x === 'number');
-    if (dates.length) entry.latestChapterAt = Math.max(...dates);
+    if (dates.length) entry.latestChapterAt = dates.reduce((a, b) => (b > a ? b : a), dates[0] ?? 0);
     await this.recount(ref, entry);
     void this.known.save();
     void this.library.save();
@@ -804,6 +994,15 @@ export class MangaService {
     await Promise.all(Array.from({ length: UPDATE_CONCURRENCY }, worker));
     return { checked, newChapters, failed };
   }
+}
+
+/** A failure of the connection itself (offline, timed out, host unreachable), not an answer from the site. */
+export function transportError(err: unknown): boolean {
+  if (isMangaSourceError(err)) return false;
+  const code = (err as { code?: unknown } | null)?.code;
+  if (code === 'NETWORK' || code === 'TIMEOUT') return true;
+  if (typeof code === 'string' && code) return false;
+  return /offline|internet|network|timed? ?out|could not connect|connection|hostname/i.test(err instanceof Error ? err.message : String(err));
 }
 
 const WIRE_CODES = new Set(['NETWORK', 'TIMEOUT', 'CLOUDFLARE', 'NOT_FOUND', 'LOCKED', 'PLUGIN', 'STORAGE', 'INVALID_ARGS', 'UNKNOWN_METHOD']);

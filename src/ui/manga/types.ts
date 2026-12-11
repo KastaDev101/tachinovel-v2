@@ -33,9 +33,18 @@ export interface MangaFilterOption {
 export interface MangaFilter {
   id: string;
   name: string;
-  /** select: one value; multi: several (genres); sort: one value, the list's order. */
-  type: 'select' | 'multi' | 'sort';
+  /**
+   * select: one value; multi: several (genres; canExclude: a second tap excludes); sort: one value, the list's order;
+   * text: typed words; check: one on/off switch (canExclude: on, excluded, off); range: a from-to number pair.
+   * The sheet's picks per type: filter-values.ts.
+   */
+  type: 'select' | 'multi' | 'sort' | 'text' | 'check' | 'range';
   options: MangaFilterOption[];
+  canExclude?: boolean;
+  placeholder?: string;
+  min?: number;
+  max?: number;
+  decimal?: boolean;
 }
 
 export interface MangaSource {
@@ -56,6 +65,9 @@ export interface MangaSource {
   viewer?: MangaViewer;
   /** Engine: aidoku, js (private adapter), pc, demo. */
   kind?: string;
+  /** A candidate the owner is reviewing (Settings › Manhwa › Candidates: Keep / Drop), in `trialRank` order. */
+  trial?: boolean;
+  trialRank?: number;
 }
 
 export type MangaViewer = 'webtoon' | 'rtl' | 'ltr';
@@ -98,6 +110,8 @@ export interface MangaChapter {
   /** 0-based page last shown (chapter in progress). */
   lastPage?: number;
   pageCount?: number;
+  /** Every page is saved on this phone (Manhwa › Downloads). */
+  downloaded?: boolean;
 }
 
 export interface MangaPageImage {
@@ -114,6 +128,8 @@ export interface MangaPageImage {
   text?: string;
   /** The chapter reads only in the site's own reader: open this in the browser. */
   web?: string;
+  /** A page saved on this phone (Manhwa › Downloads): `url` is its local file; manga.downloads.image reads it otherwise. */
+  local?: { id: string; name: string };
 }
 
 export interface MangaCategory {
@@ -132,6 +148,8 @@ export interface MangaLibraryEntry extends MangaSummary {
   /** Newest chapter found (epoch ms). */
   updatedAt?: number;
   status?: MangaStatus;
+  /** Chapters saved on this phone. */
+  downloaded?: number;
 }
 
 export interface MangaLibrary {
@@ -153,17 +171,4 @@ export interface MangaUpdate extends MangaSummary {
   foundAt: number;
   /** Known only to some engines; otherwise Updates marks what is new since the tab was last opened. */
   read?: boolean;
-}
-
-export interface MangaProgress {
-  sourceId: string;
-  key: string;
-  chapterKey: string;
-  page: number;
-  pageCount: number;
-  read?: boolean;
-}
-
-export function mangaId(m: { sourceId: string; key: string }): string {
-  return `${m.sourceId}:${m.key}`;
 }

@@ -141,7 +141,7 @@ export function SettingsHome(): VNode {
 /** Settings › Web Novels: everything about the novel side. */
 export function NovelSettingsScreen(): VNode {
   return (
-    <Screen title="Web Novels" back testId="screen-settings-novels">
+    <Screen title="Web Novels" back="Settings" testId="screen-settings-novels">
       <div class="grouped">
         <Section header="Reading">
           <Row title="Library" chevron onClick={settingsPage('library')} testId="novset-library" />
@@ -167,7 +167,7 @@ export function EroSettingsScreen(): VNode {
     el.append(buildEroSettings());
   }, []);
   return (
-    <Screen title="ERO" back testId="screen-settings-ero">
+    <Screen title="ERO" back="Settings" testId="screen-settings-ero">
       <div class="sx-ero" ref={host} />
     </Screen>
   );
@@ -209,7 +209,7 @@ export function PcSyncScreen(): VNode {
       </Section>
     );
   return (
-    <Screen title="PC Sync" back testId="screen-settings-pcsync">
+    <Screen title="PC Sync" back="Settings" testId="screen-settings-pcsync">
       <div class="grouped">{body}</div>
     </Screen>
   );

@@ -21,6 +21,8 @@ import type {
   MangaViewer as CoreViewer,
 } from '../../core/manga/contract.ts';
 import type { MangaChapter, MangaDetails, MangaFilter, MangaHistoryEntry, MangaLibrary, MangaLibraryEntry, MangaListPage, MangaPageImage, MangaSource, MangaSummary, MangaUpdate, MangaViewer } from './types.ts';
+import { rangeEnd, splitTri, type MangaFilterPicks } from './filter-values.ts';
+import { withPackedIcons } from '../shell/packed-icons.ts';
 
 export type CoreCall = <T>(method: string, args?: unknown) => Promise<T>;
 
@@ -46,6 +48,28 @@ function chapterOf(a: Args): CoreChapter {
   return chapters.get(`${ref(str(a, 'sourceId'), str(a, 'key'))}\u0001${key}`) ?? { key };
 }
 
+/** The series' chapter list from the core, kept by key (each chapter as the core returned it, lock state included). */
+async function fillChapters(call: CoreCall, sourceId: string, a: Args): Promise<MangaChapterWithState[]> {
+  const list = await call<MangaChapterWithState[]>('manga.chapters', { sourceId, manga: entryOf(a) });
+  for (const c of list) {
+    const { read: _read, page: _page, downloaded: _downloaded, ...plain } = c;
+    chapters.set(`${ref(sourceId, str(a, 'key'))}\u0001${c.key}`, plain);
+  }
+  return list;
+}
+
+/**
+ * Chapters for calls that fetch (pages, downloads): ones the cache doesn't know (a deep link, a restored screen) are
+ * looked up in the series' list first, so their lock state comes from the core and is never invented. Only when that
+ * list can't load is the bare key sent (the core checks the lock again before a download fetches anything).
+ */
+async function chaptersFor(call: CoreCall, a: Args, keys: readonly string[]): Promise<CoreChapter[]> {
+  const sourceId = str(a, 'sourceId');
+  const base = ref(sourceId, str(a, 'key'));
+  if (keys.some((k) => !chapters.has(`${base}\u0001${k}`))) await fillChapters(call, sourceId, a).catch(() => undefined);
+  return keys.map((k) => chapters.get(`${base}\u0001${k}`) ?? { key: k });
+}
+
 export function viewerOf(v: CoreViewer | undefined, format?: string): MangaViewer | undefined {
   if (v === 'webtoon' || v === 'vertical') return 'webtoon';
   if (v === 'rtl' || v === 'ltr') return v;
@@ -59,8 +83,11 @@ export function chapterTitle(c: { title?: string; number?: number; volume?: numb
   const num = c.number !== undefined ? `Chapter ${Number(c.number.toFixed(2))}` : '';
   const vol = c.volume !== undefined ? `Vol. ${c.volume}` : '';
   const head = [vol, num].filter(Boolean).join(' ');
-  if (head && c.title) return `${head}: ${c.title}`;
-  return head || c.title || 'Chapter';
+  const t = c.title;
+  // A title that is just its number ("Chapter 83", "Chapter 83 - The End") isn't said twice.
+  if (num && t?.startsWith(num) && !/^[\d.]/.test(t.slice(num.length))) return vol ? `${vol} ${t}` : t;
+  if (head && t) return `${head}: ${t}`;
+  return head || t || 'Chapter';
 }
 
 function summary(sourceId: string, e: MangaEntry): MangaSummary {
@@ -89,29 +116,47 @@ function source(s: MangaSourceInfo): MangaSource {
     version: s.version,
     repo: KIND_LABEL[s.kind] ?? s.kind,
     kind: s.kind,
+    ...(s.trial ? { trial: true, ...(s.trialRank !== undefined ? { trialRank: s.trialRank } : {}) } : {}),
   };
 }
 
-/** The source's filters the screens can show (sort, select, multi-select); the rest keep their defaults. */
-function filters(sourceId: string, defs: CoreFilter[]): MangaFilter[] {
+/** The source's filters in the sheet's shapes (every kind but notes; a source's own defaults stay its own). */
+export function filters(sourceId: string, defs: CoreFilter[]): MangaFilter[] {
   filterDefs.set(sourceId, defs);
   const out: MangaFilter[] = [];
   for (const f of defs) {
-    if (f.type === 'sort' || f.type === 'select' || f.type === 'multi-select') {
-      const ids = f.ids ?? f.options;
-      out.push({
-        id: f.id,
-        name: f.title ?? f.id,
-        type: f.type === 'multi-select' ? 'multi' : f.type,
-        options: f.options.map((label, i) => ({ value: ids[i] ?? label, label })),
-      });
+    switch (f.type) {
+      case 'sort':
+      case 'select':
+      case 'multi-select': {
+        const ids = f.ids ?? f.options;
+        out.push({
+          id: f.id,
+          name: f.title ?? f.id,
+          type: f.type === 'multi-select' ? 'multi' : f.type,
+          options: f.options.map((label, i) => ({ value: ids[i] ?? label, label })),
+          ...(f.type === 'multi-select' && f.canExclude ? { canExclude: true } : {}),
+        });
+        break;
+      }
+      case 'text':
+        out.push({ id: f.id, name: f.title ?? f.id, type: 'text', options: [], ...(f.placeholder ? { placeholder: f.placeholder } : {}) });
+        break;
+      case 'check':
+        out.push({ id: f.id, name: f.title ?? f.name ?? f.id, type: 'check', options: [], ...(f.canExclude ? { canExclude: true } : {}) });
+        break;
+      case 'range':
+        out.push({ id: f.id, name: f.title ?? f.id, type: 'range', options: [], decimal: f.decimal, ...(f.min !== undefined ? { min: f.min } : {}), ...(f.max !== undefined ? { max: f.max } : {}) });
+        break;
+      case 'note':
+        break;
     }
   }
   return out;
 }
 
-/** The screens' picks → the core's filter values (by each filter's kind). */
-export function filterValues(defs: readonly CoreFilter[], picked: Record<string, string | string[]> | undefined): MangaFilterValue[] {
+/** The screens' picks (filter-values.ts) → the core's filter values (by each filter's kind). */
+export function filterValues(defs: readonly CoreFilter[], picked: MangaFilterPicks | undefined): MangaFilterValue[] {
   const out: MangaFilterValue[] = [];
   for (const f of defs) {
     const v = picked?.[f.id];
@@ -121,7 +166,16 @@ export function filterValues(defs: readonly CoreFilter[], picked: Record<string,
       const index = ids.indexOf(v);
       if (index >= 0) out.push({ type: 'sort', id: f.id, index, ascending: false });
     } else if (f.type === 'select' && typeof v === 'string') out.push({ type: 'select', id: f.id, value: v });
-    else if (f.type === 'multi-select' && Array.isArray(v)) out.push({ type: 'multi-select', id: f.id, included: v, excluded: [] });
+    else if (f.type === 'multi-select' && Array.isArray(v)) {
+      const { included, excluded } = splitTri(v);
+      out.push({ type: 'multi-select', id: f.id, included, excluded: f.canExclude ? excluded : [] });
+    } else if (f.type === 'text' && typeof v === 'string' && v.trim()) out.push({ type: 'text', id: f.id, value: v.trim() });
+    else if (f.type === 'check' && typeof v === 'string' && (v === '1' || (v === '-1' && f.canExclude))) out.push({ type: 'check', id: f.id, value: Number(v) });
+    else if (f.type === 'range' && Array.isArray(v)) {
+      const from = rangeEnd(v[0], f.decimal);
+      const to = rangeEnd(v[1], f.decimal);
+      if (from !== undefined || to !== undefined) out.push({ type: 'range', id: f.id, ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) });
+    }
   }
   return out;
 }
@@ -141,6 +195,7 @@ function libraryEntry(e: CoreLibraryEntry): MangaLibraryEntry {
     ...(e.lastReadAt !== undefined ? { lastReadAt: e.lastReadAt } : {}),
     ...(e.latestChapterAt !== undefined ? { updatedAt: e.latestChapterAt } : {}),
     ...(e.status ? { status: e.status } : {}),
+    ...(e.downloaded ? { downloaded: e.downloaded } : {}),
   };
 }
 
@@ -167,14 +222,20 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
   const key = str(a, 'key');
   switch (method) {
     case 'manga.sources':
-      return (await call<MangaSourceInfo[]>('manga.sources')).map(source);
+      return (await withPackedIcons(await call<MangaSourceInfo[]>('manga.sources'), 'manga.icons', call)).map(source);
     case 'manga.filters':
       return filters(sourceId, await call<CoreFilter[]>('manga.filters', { sourceId }));
     case 'manga.list': {
       if (!filterDefs.has(sourceId) && a.filters && Object.keys(a.filters).length) filterDefs.set(sourceId, await call<CoreFilter[]>('manga.filters', { sourceId }));
       const values = filterValues(filterDefs.get(sourceId) ?? [], a.filters as Record<string, string | string[]> | undefined);
       const q = str(a, 'query');
-      const args = { sourceId, page: Number(a.page) || 1, ...(q || values.length ? { query: q, filters: values } : { listing: str(a, 'listing') }) };
+      const args = {
+        sourceId,
+        page: Number(a.page) || 1,
+        ...(q || values.length ? { query: q, filters: values } : { listing: str(a, 'listing') }),
+        // Browse's merged home: its page renders wait behind the screens the owner opened (core render queue).
+        ...(a.background === true ? { background: true } : {}),
+      };
       const r = await call<MangaPageResult>('manga.list', args);
       return { items: r.entries.map((e) => summary(sourceId, e)), hasNext: r.hasNextPage } satisfies MangaListPage;
     }
@@ -193,10 +254,9 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
       } satisfies MangaDetails;
     }
     case 'manga.chapters': {
-      const list = await call<MangaChapterWithState[]>('manga.chapters', { sourceId, manga: entryOf(a) });
+      const list = await fillChapters(call, sourceId, a);
       return list.map((c): MangaChapter => {
-        const { read, page: at, ...plain } = c;
-        chapters.set(`${ref(sourceId, key)}\u0001${c.key}`, plain);
+        const { read, page: at, downloaded } = c;
         return {
           key: c.key,
           title: chapterTitle(c),
@@ -207,11 +267,13 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
           ...(c.locked ? { locked: true } : {}),
           ...(read ? { read: true } : {}),
           ...(at !== undefined && !read ? { lastPage: at } : {}),
+          ...(downloaded ? { downloaded: true } : {}),
         };
       });
     }
     case 'manga.pages': {
-      const pages = await call<MangaPage[]>('manga.pages', { sourceId, manga: entryOf(a), chapter: chapterOf(a) });
+      const chapter = (await chaptersFor(call, a, [str(a, 'chapterKey')]))[0] ?? { key: str(a, 'chapterKey') };
+      const pages = await call<MangaPage[]>('manga.pages', { sourceId, manga: entryOf(a), chapter });
       const headers = sourceInfo.get(sourceId)?.imageHeaders;
       return pages.map((p) => page(p, headers));
     }
@@ -299,8 +361,16 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
       return call('manga.add', str(a, 'url') ? { url: str(a, 'url') } : undefined);
     case 'manga.remove':
       return call('manga.remove', { sourceId });
+    case 'manga.downloads.add': {
+      // The screens name chapters by key; the core wants the chapters it returned (locked ones are refused there too).
+      const keys = Array.isArray(a.chapterKeys) ? a.chapterKeys.filter((k): k is string => typeof k === 'string') : [];
+      const e = entryOf(a);
+      const manga = { ...e, title: e.title || str(a, 'title') || key, ...(str(a, 'cover') && !e.cover ? { cover: str(a, 'cover') } : {}) };
+      return call('manga.downloads.add', { sourceId, manga, chapters: await chaptersFor(call, { ...a, sourceId, key }, keys) });
+    }
     case 'manga.verify':
-      return call('manga.verify', { sourceId });
+      // url: a chapter that reads on the site opens its own page in the in-app sheet (verify.ts readOnSite).
+      return call('manga.verify', { sourceId, ...(/^https:\/\//i.test(str(a, 'url')) ? { url: str(a, 'url') } : {}) });
     default:
       return call(method, raw);
   }

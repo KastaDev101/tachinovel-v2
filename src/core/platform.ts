@@ -35,8 +35,44 @@ const LOG_FLUSH_MS = 3000;
 const LOG_BUFFER_BYTES = 16 * 1024;
 const DEFAULT_TIMEOUT_MS = 15_000;
 const BROWSER_FETCH_TIMEOUT_MS = 30_000;
+const BROWSER_RENDER_TIMEOUT_MS = 15_000;
+
+/**
+ * browserFetch options this app adds to v1's: after the page loads, wait for `waitCookie` (a cookie the page script sets
+ * for the URL's site; without it, until the site's cookies stop changing) for up to `settleMs` before copying cookies.
+ * Native builds before these options ignore them.
+ */
+export interface NativeBrowserFetchOptions extends BrowserFetchOptions {
+  waitCookie?: string;
+  settleMs?: number;
+}
+
+/** browserRender (native-api.ts): a page as the site's own script builds it. */
+export interface BrowserRenderOptions {
+  /** CSS selector to wait for. */
+  waitFor: string;
+  /** Capped at 20 s by the app. */
+  timeoutMs?: number;
+  headers?: Record<string, string>;
+  /** Scroll down a screen at a time while waiting (pages that fill in images as they come into view). */
+  scroll?: boolean;
+  /** CSS selector for the site's own security check (a CAPTCHA dialog): answers `challenge` as soon as it shows. */
+  challenge?: string;
+}
+
+export interface BrowserRenderResult {
+  url: string;
+  html: string;
+  /** The selector matched before the time was up. */
+  found: boolean;
+  /** A bot check stayed up: a person has to pass it (html is empty). */
+  challenge: boolean;
+}
 
 export interface NativePlatform extends Platform {
+  browserFetch?: (url: string, opts?: NativeBrowserFetchOptions) => Promise<HttpResponse>;
+  /** Missing in app builds up to 415 (no native browserRender). */
+  browserRender?: (url: string, opts: BrowserRenderOptions) => Promise<BrowserRenderResult>;
   /** Write buffered log lines now; refreshes the iCloud mirror unless `mirror: false`. */
   flushLogs(opts?: { mirror?: boolean }): Promise<void>;
   /** Visible WebView on `url` until closed (sources.solveChallenge). */
@@ -304,17 +340,42 @@ export function createNativePlatform(host: NativeHost): NativePlatform {
   }
 
   /** GET: hidden WKWebView loads the page; POST: fetch() inside a page on the URL's origin (v1 parity). */
-  async function browserFetch(url: string, opts?: BrowserFetchOptions): Promise<HttpResponse> {
+  async function browserFetch(url: string, opts?: NativeBrowserFetchOptions): Promise<HttpResponse> {
     const req = {
       url,
       timeoutMs: opts?.timeoutMs ?? BROWSER_FETCH_TIMEOUT_MS,
       method: opts?.method ?? 'GET',
       ...(opts?.headers ? { headers: opts.headers } : {}),
       ...(opts?.body !== undefined ? { body: opts.body } : {}),
+      ...(opts?.waitCookie ? { waitCookie: opts.waitCookie } : {}),
+      ...(opts?.settleMs !== undefined && opts.settleMs > 0 ? { settleMs: opts.settleMs } : {}),
     };
     const json = await call<string>((cb) => host.browserFetch(JSON.stringify(req), cb));
     const r = parseResponse(json, url);
     return { url: r.url, status: r.status, headers: r.headers, body: r.body ?? '' };
+  }
+
+  /** A page as the site's own script builds it (hidden web view): BrowserRenderer in BrowserFetcher.swift. */
+  async function browserRender(url: string, opts: BrowserRenderOptions): Promise<BrowserRenderResult> {
+    const req = {
+      url,
+      waitFor: opts.waitFor,
+      timeoutMs: opts.timeoutMs ?? BROWSER_RENDER_TIMEOUT_MS,
+      ...(opts.headers ? { headers: opts.headers } : {}),
+      ...(opts.scroll ? { scroll: true } : {}),
+      ...(opts.challenge ? { challenge: opts.challenge } : {}),
+    };
+    const json = await call<string>((cb) => {
+      if (!host.browserRender) throw new Error('browserRender is not available in this app build');
+      host.browserRender(JSON.stringify(req), cb);
+    });
+    const o = JSON.parse(json) as Partial<BrowserRenderResult> | null;
+    return {
+      url: typeof o?.url === 'string' ? o.url : url,
+      html: typeof o?.html === 'string' ? o.html : '',
+      found: o?.found === true,
+      challenge: o?.challenge === true,
+    };
   }
 
   // The storage layout's messages, now that the log is up (os_log + the in-app log Diagnostics reads).
@@ -324,6 +385,7 @@ export function createNativePlatform(host: NativeHost): NativePlatform {
     host,
     http: createHttp(host),
     browserFetch,
+    ...(typeof host.browserRender === 'function' ? { browserRender } : {}),
     local,
     synced,
     native: createNative(host, local),

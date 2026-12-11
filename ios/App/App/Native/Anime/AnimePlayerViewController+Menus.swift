@@ -1,5 +1,5 @@
 //
-//  AnimePlayerViewController+Menus.swift — the anime player's menus (subtitles; quality, speed, version),
+//  AnimePlayerViewController+Menus.swift — the anime player's menus (subtitles; quality, speed, picture, version),
 //  picture in picture, the audio session, Now Playing on the lock screen, and the remote commands (lock screen,
 //  Control Center, headphones, the car). Narration's remote-command handler is put back on close.
 //
@@ -45,15 +45,32 @@ extension AnimePlayerViewController {
 
     private func settingsMenu() -> UIMenu {
         let auto = UIAction(title: "Auto", state: maxHeight == nil ? .on : .off) { [weak self] _ in self?.setMaxHeight(nil) }
-        let qualities = [auto] + Self.heights.map { h in
+        // A saved episode has one quality: the one it was downloaded in.
+        let saved = config.savedQuality
+        var qualities: [UIAction] = [auto] + Self.heights.map { h in
             UIAction(title: "\(h)p", state: maxHeight == h ? .on : .off) { [weak self] _ in self?.setMaxHeight(h) }
+        }
+        if let saved {
+            qualities = [UIAction(title: saved, attributes: .disabled, state: .on) { _ in }]
         }
         let speeds = Self.speeds.map { s in
             UIAction(title: s == 1 ? "Normal" : String(format: "%gx", s), state: rate == s ? .on : .off) { [weak self] _ in self?.setRate(s) }
         }
+        let fill = VideoFit.fill
+        var pictures: [UIMenuElement] = [
+            UIAction(title: "Fill Screen", state: fill ? .on : .off) { [weak self] _ in self?.setFill(true, report: true) },
+            UIAction(title: "Fit Whole Picture", state: fill ? .off : .on) { [weak self] _ in self?.setFill(false, report: true) },
+        ]
+        // Smooth Motion (60 fps): the same setting as Settings › ERO (VideoSmooth), where this phone can do it.
+        if VideoSmooth.isAvailable {
+            let on = VideoSmooth.isOn
+            let smooth = UIAction(title: "Smooth Motion (60 fps)", state: on ? .on : .off) { [weak self] _ in self?.setSmoothMotion(!on) }
+            pictures.append(UIMenu(title: "", options: .displayInline, children: [smooth]))
+        }
         var children: [UIMenuElement] = [
-            UIMenu(title: "Quality", subtitle: maxHeight.map { "\($0)p" } ?? "Auto", children: qualities),
+            UIMenu(title: "Quality", subtitle: saved ?? maxHeight.map { "\($0)p" } ?? "Auto", children: qualities),
             UIMenu(title: "Speed", subtitle: rate == 1 ? "Normal" : String(format: "%gx", rate), children: speeds),
+            UIMenu(title: "Picture", subtitle: fill ? "Fill Screen" : "Fit Whole Picture", children: pictures),
         ]
         // Other versions with the same audio (another server or release); Sub | Dub has its own switch.
         let audio = config.variant?.audio ?? "sub"
@@ -73,6 +90,30 @@ extension AnimePlayerViewController {
     private func setMaxHeight(_ h: Int?) {
         maxHeight = h
         applyQuality(to: player.currentItem)
+        refreshMenus()
+    }
+
+    /// Fill the screen or show the whole frame (VideoFit, app-wide; the layer animates the change). `report`: the
+    /// user picked it here (a pinch or the Picture menu), so the page remembers it too.
+    func setFill(_ fill: Bool, report: Bool) {
+        VideoFit.fill = fill
+        playerLayer.videoGravity = VideoFit.gravity
+        smoother?.followGravity()
+        refreshMenus()
+        if report { emit("fit", ["fill": fill]) }
+    }
+
+    /// Smooth Motion over the current item (SuperRes.swift: 31 fps-and-below episodes play at 60 live; nothing saved).
+    /// A new overlay per item; off or not possible here: normal playback.
+    func attachSmoothing() {
+        smoother?.stop()
+        smoother = SuperRes.attach(to: self, player: player, sharpen: false, smooth: VideoSmooth.isOn)
+    }
+
+    /// Picture › Smooth Motion (60 fps): stored for every native player, applied to this episode at once.
+    private func setSmoothMotion(_ on: Bool) {
+        VideoSmooth.isOn = on
+        attachSmoothing()
         refreshMenus()
     }
 
@@ -185,7 +226,8 @@ extension AnimePlayerViewController {
             guard config.next != nil else { return .noSuchContent }
             goNext(auto: false)
         case .previousTrack:
-            emit("previous", [:])
+            // Where it was: the page saves that (not "watched") before loading the episode before.
+            emit("previous", ["position": currentTime, "duration": duration])
         case .skipForward(let s):
             seek(to: currentTime + s)
         case .skipBackward(let s):

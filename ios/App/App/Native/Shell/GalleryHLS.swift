@@ -2,7 +2,9 @@
 //  GalleryHLS.swift — saves a gallery video that streams as HLS (an .m3u8 playlist of pieces) as ONE ordinary MP4 in
 //  the post's private downloads folder, so it plays in the web view's <video> and the native player like any saved
 //  MP4. GalleryDownloader runs it for a files[] entry with `hls: true` (CorePlugin.downloadFiles).
-//    multivariant playlist → the highest-BANDWIDTH variant → its media playlist (VOD only) →
+//    (the playlist parser is GalleryHLSPlaylist.swift)
+//    multivariant playlist → the top variant (most pixels by RESOLUTION, then BANDWIDTH; HLSVariant.best) → its
+//      media playlist (VOD only) →
 //      MPEG-TS pieces: remuxed on the fly (GalleryTSDemux.swift → GalleryMP4Mux.swift);
 //      fMP4 pieces (EXT-X-MAP): the init section + every piece appended into one fragmented MP4.
 //    Pieces are fetched up to 4 at once (spec.parallel) and written strictly in order (at most 4 held in memory),
@@ -15,170 +17,6 @@
 
 import AVFoundation
 import Foundation
-
-struct HLSByteRange {
-    let length: Int64
-    let offset: Int64
-
-    var header: String { "bytes=\(offset)-\(offset + length - 1)" }
-
-    /// The asked piece out of a whole-file answer (a server that ignored the Range header).
-    func slice(of data: Data) -> Data? {
-        guard offset >= 0, length > 0, offset + length <= Int64(data.count) else { return nil }
-        let start = data.startIndex + Int(offset)
-        return data.subdata(in: start ..< start + Int(length))
-    }
-}
-
-struct HLSResource {
-    let url: URL
-    let range: HLSByteRange?
-}
-
-struct HLSVariant {
-    let url: URL
-    let bandwidth: Int
-    let audioGroup: String?
-}
-
-struct HLSMultivariantPlaylist {
-    var variants: [HLSVariant] = []
-    /// Audio GROUP-IDs that have a rendition with its own URI (sound streamed separately).
-    var separateAudioGroups: Set<String> = []
-    var keyMethods: Set<String> = []
-}
-
-struct HLSMediaPlaylist {
-    var segments: [HLSResource] = []
-    var map: HLSResource?
-    var keyMethods: Set<String> = []
-    var ended = false
-    var duration: Double = 0
-}
-
-enum HLSPlaylist {
-    case multivariant(HLSMultivariantPlaylist)
-    case media(HLSMediaPlaylist)
-
-    /// KEY=VALUE pairs of a tag's attribute list; quoted values keep their commas.
-    static func attributes(_ text: Substring) -> [String: String] {
-        var out: [String: String] = [:]
-        var rest = text[...]
-        while !rest.isEmpty {
-            guard let eq = rest.firstIndex(of: "=") else { break }
-            let key = rest[..<eq].trimmingCharacters(in: .whitespaces).uppercased()
-            rest = rest[rest.index(after: eq)...]
-            let value: Substring
-            if rest.first == "\"" {
-                let body = rest.dropFirst()
-                let close = body.firstIndex(of: "\"") ?? body.endIndex
-                value = body[..<close]
-                rest = close < body.endIndex ? body[body.index(after: close)...] : body[close...]
-                if let comma = rest.firstIndex(of: ",") { rest = rest[rest.index(after: comma)...] } else { rest = rest[rest.endIndex...] }
-            } else {
-                let comma = rest.firstIndex(of: ",") ?? rest.endIndex
-                value = rest[..<comma]
-                rest = comma < rest.endIndex ? rest[rest.index(after: comma)...] : rest[comma...]
-            }
-            if !key.isEmpty { out[key] = value.trimmingCharacters(in: .whitespaces) }
-        }
-        return out
-    }
-
-    /// "n[@o]"; without @o the piece follows the previous one (`previousEnd`).
-    static func byteRange(_ text: String, previousEnd: Int64) -> HLSByteRange? {
-        let parts = text.split(separator: "@", maxSplits: 1)
-        guard let first = parts.first, let length = Int64(first.trimmingCharacters(in: .whitespaces)), length > 0 else { return nil }
-        let offset = parts.count > 1 ? Int64(parts[1].trimmingCharacters(in: .whitespaces)) : previousEnd
-        guard let offset, offset >= 0 else { return nil }
-        return HLSByteRange(length: length, offset: offset)
-    }
-
-    /// An address in a playlist, resolved against the playlist's own (final) address; https only.
-    static func resolve(_ raw: String, base: URL) -> URL? {
-        let text = raw.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return nil }
-        let url = URL(string: text, relativeTo: base)
-            ?? text.addingPercentEncoding(withAllowedCharacters: .urlFragmentAllowed).flatMap { URL(string: $0, relativeTo: base) }
-        guard let found = url?.absoluteURL, found.scheme?.lowercased() == "https", found.host != nil else { return nil }
-        return found
-    }
-
-    private static func method(_ line: Substring) -> String {
-        (attributes(line.drop { $0 != ":" }.dropFirst())["METHOD"] ?? "NONE").uppercased()
-    }
-
-    /// Parses a playlist (LF or CRLF lines, an optional byte order mark). Throws GalleryDownloadFailure.
-    static func parse(_ data: Data, base: URL) throws -> HLSPlaylist {
-        let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
-        var lines = text.split(whereSeparator: { $0.isNewline }).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        if let first = lines.first, first.hasPrefix("\u{FEFF}") { lines[0] = String(first.dropFirst()) }
-        guard lines.first?.hasPrefix("#EXTM3U") == true else {
-            throw GalleryDownloadFailure(message: "The video's stream is not a playlist", code: "NETWORK")
-        }
-        if lines.contains(where: { $0.hasPrefix("#EXT-X-STREAM-INF") }) {
-            return try .multivariant(multivariant(lines, base: base))
-        }
-        return try .media(media(lines, base: base))
-    }
-
-    private static func multivariant(_ lines: [String], base: URL) throws -> HLSMultivariantPlaylist {
-        var out = HLSMultivariantPlaylist()
-        var pending: [String: String]?
-        for line in lines {
-            if line.hasPrefix("#EXT-X-STREAM-INF:") {
-                pending = attributes(line.dropFirst("#EXT-X-STREAM-INF:".count))
-            } else if line.hasPrefix("#EXT-X-MEDIA:") {
-                let a = attributes(line.dropFirst("#EXT-X-MEDIA:".count))
-                if a["TYPE"]?.uppercased() == "AUDIO", a["URI"] != nil, let group = a["GROUP-ID"] { out.separateAudioGroups.insert(group) }
-            } else if line.hasPrefix("#EXT-X-SESSION-KEY:") {
-                out.keyMethods.insert(method(line[...]))
-            } else if !line.hasPrefix("#"), let a = pending {
-                pending = nil
-                guard let url = resolve(line, base: base) else { continue }
-                out.variants.append(HLSVariant(url: url, bandwidth: Int(a["BANDWIDTH"] ?? "") ?? 0, audioGroup: a["AUDIO"]))
-            }
-        }
-        guard !out.variants.isEmpty else { throw GalleryDownloadFailure(message: "The video's stream has no playable version", code: "NETWORK") }
-        return out
-    }
-
-    private static func media(_ lines: [String], base: URL) throws -> HLSMediaPlaylist {
-        var out = HLSMediaPlaylist()
-        var duration: Double?
-        var range: HLSByteRange?
-        var lastEnd: Int64 = 0
-        for line in lines {
-            if line.hasPrefix("#EXTINF:") {
-                let value = line.dropFirst("#EXTINF:".count).prefix { $0 != "," }
-                duration = Double(value.trimmingCharacters(in: .whitespaces)) ?? 0
-            } else if line.hasPrefix("#EXT-X-BYTERANGE:") {
-                range = byteRange(String(line.dropFirst("#EXT-X-BYTERANGE:".count)), previousEnd: lastEnd)
-                guard range != nil else { throw GalleryDownloadFailure(message: "The video's stream has a bad byte range", code: "NETWORK") }
-            } else if line.hasPrefix("#EXT-X-KEY:") {
-                out.keyMethods.insert(method(line[...]))
-            } else if line.hasPrefix("#EXT-X-MAP:") {
-                let a = attributes(line.dropFirst("#EXT-X-MAP:".count))
-                guard let uri = a["URI"], let url = resolve(uri, base: base) else {
-                    throw GalleryDownloadFailure(message: "The video's stream has a bad init section", code: "NETWORK")
-                }
-                if out.map == nil { out.map = HLSResource(url: url, range: a["BYTERANGE"].flatMap { byteRange($0, previousEnd: 0) }) }
-            } else if line.hasPrefix("#EXT-X-ENDLIST") || line == "#EXT-X-PLAYLIST-TYPE:VOD" {
-                out.ended = true
-            } else if !line.hasPrefix("#") {
-                guard let url = resolve(line, base: base) else {
-                    throw GalleryDownloadFailure(message: "The video's stream has a piece that isn't https", code: "INSECURE")
-                }
-                out.segments.append(HLSResource(url: url, range: range))
-                out.duration += duration ?? 0
-                if let range { lastEnd = range.offset + range.length }
-                duration = nil
-                range = nil
-            }
-        }
-        return out
-    }
-}
 
 /// One HLS file of a downloadFiles call. Created, driven and called back on the downloader's queue (the URLSession's
 /// delegate queue runs there too).
@@ -364,7 +202,7 @@ final class GalleryHLSTask: @unchecked Sendable {
 
     private func pickVariant(_ multivariant: HLSMultivariantPlaylist) throws {
         if multivariant.keyMethods.contains(where: { $0 != "NONE" }) { throw Self.protected() }
-        guard let best = multivariant.variants.max(by: { $0.bandwidth < $1.bandwidth }) else { throw Self.unsupported() }
+        guard let best = HLSVariant.best(multivariant.variants) else { throw Self.unsupported() }
         if let group = best.audioGroup, multivariant.separateAudioGroups.contains(group) { throw Self.unsupported() }
         bandwidth = best.bandwidth
         stage = .variant

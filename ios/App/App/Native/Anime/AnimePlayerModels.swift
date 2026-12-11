@@ -1,7 +1,8 @@
 //
 //  AnimePlayerModels.swift — what the page hands the native anime player (src/ui/anime/player.ts
 //  NativeOpenOptions), read once on the plugin's queue into plain Sendable values, checked on the way in:
-//  https streams, artwork and seek sprites only; request headers limited to Referer / Origin / User-Agent.
+//  https streams (or an episode saved on the phone, AnimeDownloadStore.localURL), artwork and seek sprites only;
+//  request headers limited to Referer / Origin / User-Agent.
 //
 
 @preconcurrency import Capacitor
@@ -97,6 +98,10 @@ struct AnimeEpisodeConfig: Sendable {
     let autoNext: Bool
     let countdown: Double
     let maxHeight: Int?
+    /// A saved episode (Anime › Downloads): its quality ("Saved · 1080p"), the only one the Quality menu shows.
+    let savedQuality: String?
+    /// The page's app-wide Fill / Fit choice (true = fill the screen); nil from an older page: the last one here.
+    let fill: Bool?
 
     func with(thumbnails list: [AnimeThumbTile]) -> AnimeEpisodeConfig {
         var copy = self
@@ -198,12 +203,16 @@ extension AnimeEpisodeConfig {
             next: next,
             autoNext: AnimeJS.bool(o, "autoNext", true),
             countdown: min(30, max(1, AnimeJS.double(o, "countdown") ?? 5)),
-            maxHeight: height.flatMap { $0 >= 144 && $0 <= 4320 ? $0 : nil }
+            maxHeight: height.flatMap { $0 >= 144 && $0 <= 4320 ? $0 : nil },
+            savedQuality: AnimeJS.string(o, "savedQuality").map { String($0.prefix(40)) },
+            fill: o["fill"] as? Bool
         )
     }
 
     private static func parseVariant(_ v: JSObject) -> AnimeStreamVariant? {
-        guard let id = AnimeJS.string(v, "id"), let url = AnimeJS.https(AnimeJS.string(v, "url")) else { return nil }
+        // A stream (https), or an episode saved on the phone (AnimeDownloadStore: only its own folder).
+        let raw = AnimeJS.string(v, "url")
+        guard let id = AnimeJS.string(v, "id"), let url = AnimeJS.https(raw) ?? AnimeDownloadStore.localURL(raw) else { return nil }
         return AnimeStreamVariant(
             id: id,
             label: String((AnimeJS.string(v, "label") ?? "").prefix(120)),

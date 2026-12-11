@@ -19,6 +19,7 @@ import { installLaunchActions } from './native/launch-actions.ts';
 import { Narration } from './native/narration.ts';
 import { installNarrationOverlay } from './native/narration-overlay.ts';
 import { installOtaUi } from './native/ota-ui.ts';
+import { installBackupUi } from './native/backup-ui.ts';
 import { installPronounce } from './native/pronounce-ui.ts';
 import { installRecovery } from './native/recovery.ts';
 import { installNativeStorage } from './native/storage-native.ts';
@@ -43,6 +44,7 @@ runSmokeTour();
 // flavor only (compiled out of the store flavor).
 if (__FLAVOR__ === 'personal') {
   installOtaUi();
+  installBackupUi(); // Backup & Restore: Include ERO, the Manhwa / Anime / ERO screen settings (tools/v1-backup.ts)
   installVoiceImports();
   installGalleries(); // Browse › Galleries: photo & video sources (media/media-ui.ts)
 }

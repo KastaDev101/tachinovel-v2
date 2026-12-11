@@ -93,3 +93,132 @@
   justify-content: center;
   background: var(--bg);
 }
+
+/*
+ * 44-pt hit areas for compact controls (QA 2026-12-10). The control looks the same; a clear ::after grows the area
+ * that takes the tap to at least 44 x 44, centred on it (sides that are already 44 or more stay as they are).
+ */
+:is(.chip, .dc-btn, .sheet-close, .an-sort, .an-action:not(.is-seg), .mg-trial-btn, .mg-select-bar .btn-plain) {
+  position: relative;
+}
+
+:is(.chip, .dc-btn, .sheet-close, .an-sort, .an-action:not(.is-seg), .mg-trial-btn, .mg-select-bar .btn-plain)::after {
+  content: '';
+  position: absolute;
+  inset: min(0px, calc(50% - 22px));
+}
+
+/* A scrolling chip row clips what sticks out of it: room above for the grown chips, same layout. */
+.genre-row.hscroll {
+  padding-top: 8px;
+  margin-top: -8px;
+}
+
+/* Segmented controls on the new screens: 44 tall to tap, still drawn 32 tall. */
+:is(.an-action.is-seg, .mg-src-groups) .segmented {
+  height: 44px;
+  margin-block: -6px;
+  padding: 0 2px;
+  background: none;
+}
+
+:is(.an-action.is-seg, .mg-src-groups) .segmented::before {
+  content: '';
+  position: absolute;
+  inset: 6px 0;
+  border-radius: 9px;
+  background: var(--fill-3);
+}
+
+:is(.an-action.is-seg, .mg-src-groups) .segmented-thumb {
+  top: 8px;
+  bottom: 8px;
+}
+
+/* Settings › Manhwa › Candidates: the explanation wraps instead of being cut off. */
+.mg-trial-count .row-subtitle {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
+}
+
+/* Settings › Manhwa source rows: the row opens the source's catalogue (Browse mark), the switch turns it on/off. */
+.mg-src-browse {
+  flex: none;
+  color: var(--tint);
+}
+
+/* Manhwa › Select Chapters: every row gets a check circle (aria-pressed is only set while selecting), filled when picked. */
+.chapter-row[aria-pressed]::before {
+  content: '';
+  flex: none;
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  border: 1.5px solid var(--label-3);
+  border-radius: 50%;
+}
+
+.chapter-row[aria-pressed='true']::before {
+  border-color: var(--tint);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M3 7.4l2.6 2.6L11 4.4' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 14px no-repeat, var(--tint);
+}
+
+/* ---- Settings › Manhwa › Sources (manga/sources-settings.tsx; here, not in manga.css, to keep the ui-manga chunk in budget) ---- */
+/* Settings › Manhwa › Sources: All · General · ERO. */
+.mg-src-groups {
+  padding: 8px 16px;
+}
+/* Candidates: Keep / Drop on each row. */
+.mg-trial-btns {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+.mg-trial-btn {
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 16px;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--tint);
+  background: var(--fill-tertiary, rgba(120, 120, 128, 0.16));
+}
+.mg-trial-btn.is-keep {
+  color: #fff;
+  background: var(--green, #34c759);
+}
+.mg-trial-btn.is-drop {
+  color: #fff;
+  background: var(--red, #ff3b30);
+}
+.mg-src-row {
+  gap: 10px;
+}
+
+.mg-src-row.is-off .mg-srcicon {
+  opacity: 0.45;
+}
+
+.mg-src-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+}
+
+.mg-src-del {
+  display: flex;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--red, #ff3b30);
+}

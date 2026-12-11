@@ -134,6 +134,15 @@ export interface NativeHost {
    * inside a page on the URL's origin with credentials included. Callback: JSON NativeHttpResponse.
    */
   browserFetch(requestJson: string, cb: NativeCallback<string>): void;
+  /**
+   * Render a page in a hidden WKWebView (the site's own script builds it) and return its DOM (BrowserRenderer in
+   * BrowserFetcher.swift). JSON {url, waitFor: CSS selector, timeoutMs (capped at 20 s), headers? (Referer,
+   * Accept-Language), scroll?: scroll down a screen at a time while waiting, challenge?: CSS selector of the site's own
+   * security check}. Callback: JSON {url, html, found, challenge}: `found` = the selector matched before the time was
+   * up; `challenge` = a bot check stayed up or the site's own check showed (no html).
+   * One render at a time; same cookie jar as `http`. Missing in app builds up to 415.
+   */
+  browserRender?(requestJson: string, cb: NativeCallback<string>): void;
   /** A cookie of an https URL's site from the shared jar ('' if none). Missing in builds before Galleries sign-in. */
   cookie?(url: string, name: string): string;
   /** Delete every cookie of a host (shared jar + web views); callback: how many web cookies went. */

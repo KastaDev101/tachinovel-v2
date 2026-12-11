@@ -5,6 +5,8 @@
  * Library, categories, reading progress and history persist on this device (localStorage), so a reload keeps them.
  */
 import type { MangaCategory, MangaChapter, MangaDetails, MangaHistoryEntry, MangaLibrary, MangaLibraryEntry, MangaListPage, MangaPageImage, MangaSource, MangaSummary, MangaUpdate, MangaViewer } from './types.ts';
+import type { MangaChapter as CoreChapter, MangaChapterProgress, MangaPage } from '../../core/manga/contract.ts';
+import { demoDownloads, resetDemoDownloads } from './demo-downloads.ts';
 
 const KEY = 'tachinovel.v2.manga.demo';
 const DAY = 86_400_000;
@@ -27,6 +29,25 @@ const SOURCES: MangaSource[] = [
     { id: 'genres', name: 'Genres', type: 'multi', options: GENRES.map((g) => ({ value: g, label: g })) },
   ],
 })) as MangaSource[];
+
+/**
+ * Two made-up candidate sources (trial: Keep / Drop in Settings › Manhwa), only while localStorage
+ * tachinovel.v2.manga.demoCandidates is '1' (the sweeps turn it on), so the usual three demo sources stay as they are.
+ */
+export const DEMO_CANDIDATES_KEY = 'tachinovel.v2.manga.demoCandidates';
+const CANDIDATES: MangaSource[] = [
+  { ...(SOURCES[0] as MangaSource), id: 'demo-cand-b', name: 'Demo Candidate B', trial: true, trialRank: 2 },
+  { ...(SOURCES[0] as MangaSource), id: 'demo-cand-a', name: 'Demo Candidate A', trial: true, trialRank: 1 },
+];
+function allSources(): MangaSource[] {
+  try {
+    return localStorage.getItem(DEMO_CANDIDATES_KEY) === '1' ? [...SOURCES, ...CANDIDATES] : SOURCES;
+  } catch {
+    return SOURCES;
+  }
+}
+/** Demo verdicts (kept for this run). */
+const demoVerdicts: Record<string, 'keep' | 'drop'> = {};
 
 interface Series extends MangaDetails {
   views: number;
@@ -63,7 +84,7 @@ function series(sourceId: string, index: number): Series {
   if (hit) return hit;
   const h = hash(id);
   const title = `${A[h % A.length]} ${B[(h >>> 8) % B.length]}${index >= A.length ? ` ${['II', 'Saga', 'Origins'][index % 3]}` : ''}`;
-  const src = SOURCES.find((s) => s.id === sourceId);
+  const src = allSources().find((s) => s.id === sourceId);
   const g1 = GENRES[h % GENRES.length] as string;
   const g2 = GENRES[(h >>> 4) % GENRES.length] as string;
   const chapters = 18 + ((h >>> 3) % 140);
@@ -90,7 +111,7 @@ function series(sourceId: string, index: number): Series {
 
 function find(sourceId: string, key: string): Series {
   const i = Number(key.replace(/^s/, ''));
-  if (!SOURCES.some((s) => s.id === sourceId) || !Number.isInteger(i) || i < 0 || i >= SERIES_PER_SOURCE) throw Object.assign(new Error('Not found on this source'), { code: 'NOT_FOUND' });
+  if (!allSources().some((s) => s.id === sourceId) || !Number.isInteger(i) || i < 0 || i >= SERIES_PER_SOURCE) throw Object.assign(new Error('Not found on this source'), { code: 'NOT_FOUND' });
   return series(sourceId, i);
 }
 
@@ -105,7 +126,7 @@ interface ReadMark {
 }
 
 interface State {
-  library: Record<string, { addedAt: number; categoryIds: string[] }>;
+  library: Record<string, { addedAt: number; categoryIds: string[]; title?: string; cover?: string }>;
   categories: MangaCategory[];
   read: Record<string, Record<string, ReadMark>>;
   history: { sourceId: string; key: string; chapterKey: string; at: number }[];
@@ -131,8 +152,9 @@ function seed(): State {
     history: [],
   };
   const marks = st.read;
-  marks['demo-webtoon:s0'] = Object.fromEntries(Array.from({ length: 6 }, (_, i) => [`c${i + 1}`, { page: 0, pageCount: 8, read: true }]));
-  (marks['demo-webtoon:s0'])['c7'] = { page: 3, pageCount: 8, read: false };
+  // Page counts as the reader will find them (pageCountOf), so the list and the reader agree.
+  const s0 = series('demo-webtoon', 0);
+  marks['demo-webtoon:s0'] = Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`c${i + 1}`, { page: i < 6 ? 0 : 3, pageCount: pageCountOf(s0, i + 1), read: i < 6 }]));
   st.history.push({ sourceId: 'demo-webtoon', key: 's0', chapterKey: 'c7', at: now - 2 * 3_600_000 });
   return st;
 }
@@ -159,6 +181,7 @@ function save(): void {
 /** For tests: forget everything (the next call seeds again). */
 export function resetDemo(): void {
   state = null;
+  resetDemoDownloads();
   try {
     localStorage.removeItem(KEY);
   } catch {
@@ -214,7 +237,7 @@ const str = (a: Args, k: string): string => (typeof a[k] === 'string' ? (a[k]) :
 
 function list(a: Args): MangaListPage {
   const sourceId = str(a, 'sourceId');
-  if (!SOURCES.some((s) => s.id === sourceId)) throw Object.assign(new Error('Unknown source'), { code: 'NOT_FOUND' });
+  if (!allSources().some((s) => s.id === sourceId)) throw Object.assign(new Error('Unknown source'), { code: 'NOT_FOUND' });
   const page = Math.max(1, Number(a.page) || 1);
   const q = str(a, 'query').trim().toLowerCase();
   const f = (a.filters ?? {}) as Record<string, string | string[]>;
@@ -238,6 +261,8 @@ function libraryEntries(): MangaLibrary {
     try {
       s = find(sourceId, key);
     } catch {
+      // Its source is gone (like the core: the series and its progress stay; the library shows "Source removed").
+      entries.push({ sourceId, key, title: e.title ?? key, ...(e.cover ? { cover: e.cover } : {}), addedAt: e.addedAt, categoryIds: e.categoryIds, unread: 0 });
       continue;
     }
     const marks = st.read[id] ?? {};
@@ -298,9 +323,18 @@ function handle(method: string, a: Args): unknown {
   const id = `${str(a, 'sourceId')}:${str(a, 'key')}`;
   switch (method) {
     case 'manga.sources':
-      return SOURCES;
+      return allSources();
     case 'manga.filters':
-      return SOURCES.find((x) => x.id === str(a, 'sourceId'))?.filters ?? [];
+      return allSources().find((x) => x.id === str(a, 'sourceId'))?.filters ?? [];
+    case 'manga.trial.verdicts':
+      return { ...demoVerdicts };
+    case 'manga.trial.set': {
+      const sid = str(a, 'sourceId');
+      const v = (a as { verdict?: unknown }).verdict;
+      if (v === 'keep' || v === 'drop') demoVerdicts[sid] = v;
+      else delete demoVerdicts[sid];
+      return { verdicts: { ...demoVerdicts }, disabled: [] };
+    }
     case 'manga.list':
       return list(a);
     case 'manga.details': {
@@ -321,7 +355,8 @@ function handle(method: string, a: Args): unknown {
       return libraryEntries();
     case 'manga.library.add':
       find(str(a, 'sourceId'), str(a, 'key'));
-      st.library[id] ??= { addedAt: Date.now(), categoryIds: Array.isArray(a.categoryIds) ? (a.categoryIds as string[]) : [] };
+      // Title and cover kept with the entry, like the core (they stay when the source goes).
+      st.library[id] ??= { addedAt: Date.now(), categoryIds: Array.isArray(a.categoryIds) ? (a.categoryIds as string[]) : [], ...(str(a, 'title') ? { title: str(a, 'title') } : {}), ...(str(a, 'cover') ? { cover: str(a, 'cover') } : {}) };
       save();
       return libraryEntries();
     case 'manga.library.remove':
@@ -392,15 +427,102 @@ function handle(method: string, a: Args): unknown {
   }
 }
 
+// ---------- downloads (the core's engine on browser storage, demo-downloads.ts) ----------
+
+/** manga.pages for the engine: the chapter's pages as the core gives them (locked refused, like the site). */
+function dlPages(sourceId: string, key: string, chapter: CoreChapter): MangaPage[] {
+  return (handle('manga.pages', { sourceId, key, chapterKey: chapter.key }) as MangaPageImage[]).map((p) => ({ index: p.index, url: p.url }));
+}
+
+const dl = () => demoDownloads(dlPages);
+
+/** The demo's read marks as the core's progress (delete-after-read). */
+function progressOf(id: string): Record<string, MangaChapterProgress> {
+  // The demo keeps no read times: newer chapters count as read more recently.
+  const out: Record<string, MangaChapterProgress> = {};
+  for (const [k, m] of Object.entries(load().read[id] ?? {})) out[k] = { read: m.read, page: m.page, pages: m.pageCount, at: 0, number: Number(k.slice(1)) };
+  return out;
+}
+
+async function downloads(method: string, a: Args): Promise<unknown> {
+  const e = dl();
+  switch (method) {
+    case 'manga.downloads.add': {
+      const s = find(str(a, 'sourceId'), str(a, 'key'));
+      // In the order asked (the real path keeps it too: core-adapter.ts).
+      const byKey = new Map(chapterList(s).map((c) => [c.key, c]));
+      const chapters = (Array.isArray(a.chapterKeys) ? (a.chapterKeys as string[]) : []).flatMap((k): CoreChapter[] => {
+        const c = byKey.get(k);
+        return c ? [{ key: c.key, title: c.title, ...(c.number !== undefined ? { number: c.number } : {}), ...(c.locked ? { locked: true } : {}) }] : [];
+      });
+      return e.add({ sourceId: s.sourceId, manga: { key: s.key, title: s.title, ...(s.cover ? { cover: s.cover } : {}) }, chapters });
+    }
+    case 'manga.downloads.list':
+      return e.list();
+    case 'manga.downloads.series':
+      return e.series(str(a, 'sourceId'), str(a, 'key'));
+    case 'manga.downloads.start':
+      return e.start(a);
+    case 'manga.downloads.recover':
+      return e.recover(a.active);
+    case 'manga.downloads.progress':
+      return e.progress(a.id, a.saved, a.bytes);
+    case 'manga.downloads.fill':
+      return e.fill(a.id);
+    case 'manga.downloads.finish':
+      return e.finish(a);
+    case 'manga.downloads.pause':
+      return e.pause(a.ids);
+    case 'manga.downloads.resume':
+      return e.resume(a.ids);
+    case 'manga.downloads.retry':
+      return e.retry(a.ids);
+    case 'manga.downloads.cancel':
+      return e.cancel(a.ids);
+    case 'manga.downloads.reorder':
+      return e.reorder(a.ids);
+    case 'manga.downloads.delete':
+      return e.remove(a);
+    case 'manga.downloads.local':
+      return e.local(str(a, 'sourceId'), str(a, 'key'), str(a, 'chapterKey'));
+    case 'manga.downloads.image':
+      return e.image(a.id, a.name);
+    case 'manga.downloads.settings':
+      return e.settings(a);
+    default:
+      throw Object.assign(new Error(`The demo has no ${method}`), { code: 'INVALID_ARGS' });
+  }
+}
+
+/** handle() plus the downloads' part of the answers (chapter flags, library counts, delete after reading). */
+async function answer(method: string, a: Args): Promise<unknown> {
+  if (method.startsWith('manga.downloads.')) return downloads(method, a);
+  const r = handle(method, a);
+  const hooks = dl().hooks();
+  if (method === 'manga.chapters') {
+    const saved = await hooks.savedKeys(str(a, 'sourceId'), str(a, 'key'));
+    return (r as MangaChapter[]).map((c) => (saved.has(c.key) ? { ...c, downloaded: true } : c));
+  }
+  if (r && typeof r === 'object' && Array.isArray((r as MangaLibrary).entries) && method.startsWith('manga.library.')) {
+    const counts = await hooks.counts();
+    const lib = r as MangaLibrary;
+    return { ...lib, entries: lib.entries.map((x) => (counts.get(`${x.sourceId}\u0001${x.key}`) ? { ...x, downloaded: counts.get(`${x.sourceId}\u0001${x.key}`) } : x)) };
+  }
+  if (method === 'manga.progress.set' || method === 'manga.progress.mark') {
+    const id = `${str(a, 'sourceId')}:${str(a, 'key')}`;
+    await hooks.chaptersRead(str(a, 'sourceId'), str(a, 'key'), progressOf(id), method === 'manga.progress.set' ? str(a, 'chapterKey') : undefined);
+  }
+  return r;
+}
+
 /** Answers like the core would (async, a short delay so loading states show in dev). */
 export function demoCall<T>(method: string, args?: unknown): Promise<T> {
   return new Promise((resolve, reject) => {
     setTimeout(() => {
-      try {
-        resolve(handle(method, (args ?? {}) as Args) as T);
-      } catch (err) {
-        reject(err instanceof Error ? err : new Error(String(err)));
-      }
+      answer(method, (args ?? {}) as Args).then(
+        (r) => resolve(r as T),
+        (err: unknown) => reject(err instanceof Error ? err : new Error(String(err))),
+      );
     }, 40);
   });
 }

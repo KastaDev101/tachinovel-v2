@@ -46,6 +46,23 @@ export interface MediaHostDeps {
   storage?: { get(key: string): Promise<string | null>; set(key: string, value: string | null): Promise<void> };
   /** A timer (ctx.sleep). Missing: adapters get no ctx.sleep. */
   sleep?(ms: number): Promise<void>;
+  /** The hidden web view's page render (ctx.browser.render; platform.ts browserRender). Missing: no ctx.browser. */
+  render?(url: string, opts: RenderOptions): Promise<{ url: string; html: string; found: boolean; challenge: boolean }>;
+}
+
+/** ctx.browser.render options as they reach the host (checked and clamped). */
+export interface RenderOptions {
+  waitFor: string;
+  timeoutMs: number;
+  headers?: Record<string, string>;
+  scroll?: boolean;
+  /** The site's own security check (a CAPTCHA dialog), as a CSS selector: a match is the verify error at once. */
+  challenge?: string;
+  /**
+   * Set by the service, never by an adapter: 'background' (Browse's merged home) waits behind 'user' renders (the
+   * reader, a series page, verify) in the core's render queue (src/core/render-queue.ts). Default 'user'.
+   */
+  priority?: 'user' | 'background';
 }
 
 export class MediaAdapterError extends Error {
@@ -193,6 +210,75 @@ export const STORAGE_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const MAX_STORAGE_CHARS = 2_000_000;
 /** ctx.sleep waits at most this long. */
 export const MAX_SLEEP_MS = 60_000;
+/** ctx.browser.render: default and largest wait, longest selector; headers a page load may carry. */
+export const RENDER_DEFAULT_MS = 15_000;
+export const RENDER_MAX_MS = 20_000;
+const MAX_SELECTOR_CHARS = 500;
+const RENDER_HEADER = /^(referer|accept-language)$/i;
+
+/** The app's verify error (code CLOUDFLARE, reason bot-check): the screens offer the check sheet for `url`. */
+export function botCheckError(url: string): Error {
+  return Object.assign(new Error('The site shows a check a person has to pass: open it once, then try again'), {
+    code: 'CLOUDFLARE',
+    reason: 'bot-check',
+    retryable: true,
+    url,
+  });
+}
+
+/**
+ * A host a page render may never load (the page's own script runs there with the app's cookie jar): this device, the
+ * local network, link-local and carrier-NAT addresses, local names. The native side checks again after resolving the
+ * name (RenderHostGuard.swift).
+ */
+export function isLocalHost(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, '');
+  if (!h || h === 'localhost' || /\.(?:localhost|local|internal|lan|home\.arpa)$/.test(h)) return true;
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return h.includes(':') || h.startsWith('[');
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
+}
+
+/** ctx.browser over deps.render: arguments checked, one render at a time per adapter, a bot check → verify error. */
+function adapterBrowser(deps: MediaHostDeps, label: string): NonNullable<MediaContext['browser']> | undefined {
+  const render = deps.render?.bind(deps);
+  if (!render) return undefined;
+  const one = limiter(1);
+  return {
+    render: (address, opts) => {
+      if (typeof address !== 'string' || !/^https?:\/\//i.test(address)) return Promise.reject(new MediaAdapterError(`${label}: only http(s) pages can be rendered`));
+      // https only: a plain-http page is asked for over https.
+      const url = /^http:/i.test(address) ? `https:${address.slice(5)}` : address;
+      if (/^https:\/\/(?:[^/?#@]*@)?\[/i.test(url)) return Promise.reject(new MediaAdapterError(`${label}: IP addresses can't be rendered`));
+      const host = hostOf(url);
+      if (host && isLocalHost(host)) return Promise.reject(new MediaAdapterError(`${label}: ${host} is a local or private address`));
+      if (!host || isBlockedHost(host)) return Promise.reject(new MediaAdapterError(`${label}: ${host ?? 'that address'} is an ad or tracking server`));
+      const o: Partial<RenderOptions> = opts && typeof opts === 'object' ? opts : {};
+      if (typeof o.waitFor !== 'string' || !o.waitFor.trim() || o.waitFor.length > MAX_SELECTOR_CHARS) {
+        return Promise.reject(new MediaAdapterError(`${label}: render needs waitFor, a CSS selector (max ${MAX_SELECTOR_CHARS} characters)`));
+      }
+      if (o.challenge !== undefined && (typeof o.challenge !== 'string' || o.challenge.length > MAX_SELECTOR_CHARS)) {
+        return Promise.reject(new MediaAdapterError(`${label}: render's challenge is a CSS selector (max ${MAX_SELECTOR_CHARS} characters)`));
+      }
+      const ms = typeof o.timeoutMs === 'number' && Number.isFinite(o.timeoutMs) ? Math.min(RENDER_MAX_MS, Math.max(1000, o.timeoutMs)) : RENDER_DEFAULT_MS;
+      const headers: Record<string, string> = {};
+      if (o.headers && typeof o.headers === 'object') for (const [k, v] of Object.entries(o.headers)) if (RENDER_HEADER.test(k) && typeof v === 'string') headers[k] = v;
+      const req: RenderOptions = {
+        waitFor: o.waitFor,
+        timeoutMs: ms,
+        ...(Object.keys(headers).length ? { headers } : {}),
+        ...(o.scroll === true ? { scroll: true } : {}),
+        ...(o.challenge?.trim() ? { challenge: o.challenge } : {}),
+      };
+      return one(() => render(url, req)).then((r) => {
+        if (r.challenge) throw botCheckError(url);
+        if (r.html.length > MAX_RESPONSE_CHARS) throw new MediaAdapterError(`${label}: the page is ${Math.round(r.html.length / 1e6)} MB, too big`);
+        return r.html;
+      });
+    },
+  };
+}
 
 /** ctx.storage over the host's store (or memory), with keys and sizes checked. */
 function adapterStorage(deps: MediaHostDeps, label: string): NonNullable<MediaContext['storage']> {
@@ -221,6 +307,7 @@ function adapterStorage(deps: MediaHostDeps, label: string): NonNullable<MediaCo
 
 export function createMediaContext(deps: MediaHostDeps, label: string): MediaContext {
   const limit = limiter(Math.max(1, deps.maxConcurrent ?? 4));
+  const browser = adapterBrowser(deps, label);
   const get = (url: string, headers: Record<string, string> = {}, body?: string): Promise<MediaHttpResponse> => {
     if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return Promise.reject(new MediaAdapterError(`${label}: only http(s) URLs can be fetched`));
     const host = hostOf(url);
@@ -271,6 +358,7 @@ export function createMediaContext(deps: MediaHostDeps, label: string): MediaCon
           },
         }
       : {}),
+    ...(browser ? { browser } : {}),
   };
 }
 

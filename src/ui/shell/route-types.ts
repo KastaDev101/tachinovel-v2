@@ -7,6 +7,8 @@ export type AnimeTo =
   | { screen: 'source'; sourceId: string; query?: string }
   | { screen: 'series'; sourceId: string; key: string; preview?: AnimeEntry }
   | { screen: 'search'; query?: string }
+  | { screen: 'genre'; genre: string }
+  | { screen: 'updates' }
   | { screen: 'player'; sourceId: string; key: string; episode: number };
 
 export type V2Route =
@@ -18,10 +20,9 @@ export type V2Route =
   | { name: 'mangaSeries'; sourceId: string; key: string; preview?: MangaSummary }
   | { name: 'mangaReader'; sourceId: string; key: string; chapterKey: string; title?: string; atEnd?: boolean }
   | { name: 'mangaSearch'; query?: string }
+  | { name: 'mangaGenre'; genre: string; adult?: boolean }
   | { name: 'mangaDownloads' }
   | { name: 'mangaForYou' }
   | { name: 'mangaCategories' }
   | { name: 'settingsAnime' }
-  | { name: 'animeForYou' }
-  | { name: 'animeDownloads' }
   | { name: 'anime'; to: AnimeTo };

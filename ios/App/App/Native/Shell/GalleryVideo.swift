@@ -10,25 +10,70 @@ import AVFoundation
 import AVKit
 import UIKit
 
+/// Full-screen picture, app-wide: fill the screen (the default, like Netflix / Crunchyroll: edge to edge, the edges
+/// cropped) or fit the whole frame (bars). The page owns the choice (src/ui/native/video-fit.ts) and sends it when a
+/// player opens; a pinch in a native player (out = fill, in = fit) changes it here and goes back to the page.
+/// Picture in picture always shows the whole frame (its own window), whatever this says.
+enum VideoFit {
+    private static let key = "tachinovel.videoFill"
+
+    static var fill: Bool {
+        get { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    static var gravity: AVLayerVideoGravity { fill ? .resizeAspectFill : .resizeAspect }
+
+    /// What a pinch that ended at `scale` asks for: out = fill, in = fit, nil for a small one.
+    static func pinchChoice(_ scale: CGFloat) -> Bool? {
+        guard scale.isFinite else { return nil }
+        return scale > 1.15 ? true : scale < 0.87 ? false : nil
+    }
+}
+
+/// Lets a pinch be seen alongside the player's own gestures.
+@MainActor
+final class SimultaneousGestures: NSObject, UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        true
+    }
+}
+
 /// AVPlayerViewController that reports where playback is every few seconds and when the app leaves the
 /// foreground (so a kill mid-video keeps the resume point), and where it stopped when it is closed (once).
 final class GalleryVideoController: AVPlayerViewController {
     var onClose: ((Double, Double) -> Void)?
     var onProgress: ((Double, Double) -> Void)?
-    /// Sharpens 720p-and-below videos while this player is up (SuperRes.swift); nil when off or unavailable.
+    /// Sharpens 720p-and-below videos and smooths 30 fps-and-below ones to 60 while this player is up (SuperRes.swift);
+    /// nil when both are off or unavailable.
     var superRes: (any SuperResHandle)?
     /// The 'hev1' → 'hvc1' resource loader (GalleryRetag.swift) when retagging: AVAssetResourceLoader holds its
     /// delegate weakly, so the player keeps it here; stopped when the player closes.
     var retagLoader: RetagLoader?
     private var timeObserver: Any?
     private var resignObserver: NSObjectProtocol?
+    /// The pinch's delegate (a recognizer holds its delegate weakly).
+    private var pinchDelegate: SimultaneousGestures?
 
     /// Double tap on the left half: back 15 s; right half: forward 15 s (like the in-page players).
+    /// Pinch out: fill the screen; pinch in: the whole frame (remembered app-wide).
     override func viewDidLoad() {
         super.viewDidLoad()
         let seek = UITapGestureRecognizer(target: self, action: #selector(seekTap(_:)))
         seek.numberOfTapsRequired = 2
         view.addGestureRecognizer(seek)
+        let delegate = SimultaneousGestures()
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:)))
+        pinch.delegate = delegate
+        pinchDelegate = delegate
+        view.addGestureRecognizer(pinch)
+    }
+
+    @objc private func pinched(_ gesture: UIPinchGestureRecognizer) {
+        guard gesture.state == .ended, let fill = VideoFit.pinchChoice(gesture.scale) else { return }
+        VideoFit.fill = fill
+        videoGravity = VideoFit.gravity
+        superRes?.followGravity()
     }
 
     @objc private func seekTap(_ gesture: UITapGestureRecognizer) {
@@ -98,9 +143,10 @@ enum GalleryVideo {
 
     /// `url` is https, or a file:// already checked to be inside GalleryDownloads (played with no headers).
     /// `retag`: an https MP4 tagged 'hev1' goes through RetagLoader (not for HLS playlists or files).
+    /// `fill`: the page's Fill / Fit choice (nil: the last one here); VideoFit.fill holds it, a pinch changes it.
     @MainActor
     static func present(from presenter: UIViewController, url: URL, headers: [String: String], startAt: Double,
-                        upscale: Bool = true, retag: Bool = false,
+                        upscale: Bool = true, retag: Bool = false, fill: Bool? = nil,
                         onProgress: @escaping (Double, Double) -> Void,
                         onClose: @escaping (Double, Double) -> Void) {
         let asset: AVURLAsset
@@ -121,7 +167,12 @@ enum GalleryVideo {
             }
             asset = AVURLAsset(url: url, options: options)
         }
-        let player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        let item = AVPlayerItem(asset: asset)
+        // Top quality: no cap on resolution or bitrate, so an HLS stream climbs to its best version as fast as the
+        // network allows (0 / .zero = no limit; the default, set here so nothing else can lower it).
+        item.preferredPeakBitRate = 0
+        item.preferredMaximumResolution = .zero
+        let player = AVPlayer(playerItem: item)
         if startAt > 0 {
             player.seek(to: CMTime(seconds: startAt, preferredTimescale: 600))
         }
@@ -133,11 +184,15 @@ enum GalleryVideo {
         // Only play/pause, the timeline, volume and close: no AirPlay, no speed menu, no other buttons.
         player.allowsExternalPlayback = false
         controller.speeds = []
+        // Fill the screen edge to edge by default (no bars in landscape); the controls stay in the safe area.
+        if let fill { VideoFit.fill = fill }
+        controller.videoGravity = VideoFit.gravity
         controller.modalPresentationStyle = .fullScreen
         controller.onClose = onClose
         controller.onProgress = onProgress
         controller.retagLoader = loader
-        if upscale { controller.superRes = SuperRes.attach(to: controller, player: player) }
+        // Sharpen (the page's setting) and Smooth Motion (native setting, VideoSmooth.isOn) share one overlay.
+        controller.superRes = SuperRes.attach(to: controller, player: player, sharpen: upscale, smooth: VideoSmooth.isOn)
         presenter.present(controller, animated: true) {
             player.play()
             controller.startReporting()

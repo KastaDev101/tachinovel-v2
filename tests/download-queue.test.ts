@@ -1,8 +1,8 @@
 /**
- * ERO › Downloads queue (src/ui/media/download-queue.ts) and the enhance gate (src/ui/media/enhance-queue.ts):
- * several posts at once (per-source caps taken in turn, a throughput controller, 429 back-off), tap order within a
- * source, no duplicates, kept across a reload (adopt), retries with a watchdog, skip after 3 tries, stop; a simulated
- * 300-post batch against one at a time; Download All never waits on Enhance; enhance only when charging and cool.
+ * ERO › Downloads queue (src/ui/media/download-queue.ts): several posts at once (per-source caps taken in turn, a
+ * throughput controller, 429 back-off), tap order within a source, no duplicates, kept across a reload (adopt),
+ * retries with a watchdog, skip after 3 tries, stop; a simulated 300-post batch against one at a time; Download All
+ * records and measures every post and re-encodes nothing (the offline Enhance feature was removed).
  * The native bridge (TachiNative) and the core (callCore) are fakes; no site is ever contacted.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -16,9 +16,7 @@ const native = {
   downloadStatus: vi.fn(() => Promise.resolve(({ active: false, done: 0, total: 0, fraction: 0, files: [] }))),
   activeDownloads: vi.fn(() => Promise.resolve(({ ids: [] as string[] }))),
   videoInfo: vi.fn(() => Promise.resolve(({ width: 640, height: 360, duration: 10, fps: 30 }))),
-  videoCaps: vi.fn(() => Promise.resolve(({ upscale: true, enhance: true, maxFps: 120 }))),
-  enhanceVideo: vi.fn(() => new Promise(() => undefined)), // never finishes: Download All must not care
-  cancelEnhance: vi.fn(() => Promise.resolve(undefined)),
+  videoCaps: vi.fn(() => Promise.resolve(({ upscale: true, smooth: true, smoothOn: true, maxFps: 120 }))),
   addListener: vi.fn((event: string, fn: Listener) => {
     const set = listeners.get(event) ?? new Set<Listener>();
     set.add(fn);
@@ -36,8 +34,7 @@ function coreAnswer(method: string, args?: Record<string, unknown>): unknown {
   if (method === 'media.post') return { id: args?.postId, title: 'T', hasVideo: true, photos: [], videos: [{ ref: 'r1' }], groups: [] };
   if (method === 'media.video') return { url: 'https://cdn.example.test/v.mp4', type: 'mp4' };
   if (method === 'media.downloads') return [];
-  if (method === 'media.prefs') return { enhanceTarget: '4k', enhanceFps: 60 };
-  if (method === 'media.enhanceQueue') return [];
+  if (method === 'media.prefs') return { hideAi: true, upscale: true };
   return undefined;
 }
 const core = vi.fn((method: string, args?: Record<string, unknown>): Promise<unknown> => Promise.resolve(coreAnswer(method, args)));
@@ -60,7 +57,6 @@ function memoryStorage(): Storage {
 }
 
 const { createDownloadQueue, DlError, LaneController } = await import('../src/ui/media/download-queue.ts');
-const { enhanceGate } = await import('../src/ui/media/enhance-queue.ts');
 type Deps = Parameters<typeof createDownloadQueue>[0];
 type Item = Parameters<Deps['run']>[0];
 type Ctl = Parameters<Deps['run']>[1];
@@ -282,7 +278,7 @@ describe('download queue engine', () => {
     expect(h.q.has('a')).toBe(true);
   });
 
-  it('reports busy while downloading, so enhance waits', async () => {
+  it('reports busy while downloading', async () => {
     const busy: boolean[] = [];
     const h = harness(() => Promise.resolve({ skipped: 0 }), { busy: (on) => void busy.push(on) });
     h.q.start();
@@ -486,15 +482,19 @@ async function simulateBatch(cap: number): Promise<{ seconds: number; sequential
 }
 
 describe('the app queue (native bridge faked)', () => {
-  it('Download All never waits on Enhance: every post downloads while enhancing never finishes', async () => {
+  it('Download All records and measures every post, and re-encodes nothing afterwards', async () => {
     const { downloadQueue, enqueueDownload } = await import('../src/ui/media/download-queue.ts');
     native.downloadFiles.mockImplementation((o: { id: string }) => Promise.resolve({ dir: `/d/${o.id}`, files: [{ name: 'v01.mp4', path: `/d/${o.id}/v01.mp4`, bytes: 100 }] }));
     downloadQueue.start();
     const runs = ['p1', 'p2', 'p3'].map((id) => enqueueDownload({ source: { id: 's1' }, post: post(id), id: `s1_${id}` }).done);
     await expect(Promise.all(runs)).resolves.toHaveLength(3);
     expect(native.downloadFiles).toHaveBeenCalledTimes(3);
-    // Each post was recorded and handed to enhance (queued), but no download waited for enhanceVideo to finish.
+    // Each post was recorded and its video measured (videoInfo -> media.downloadUpdate); nothing else runs on it.
     expect(core.mock.calls.filter(([m]) => m === 'media.downloadAdd')).toHaveLength(3);
+    expect(native.videoInfo).toHaveBeenCalledTimes(3);
+    expect(core.mock.calls.filter(([m]) => m === 'media.downloadUpdate')).toHaveLength(3);
+    expect(Object.keys(native)).not.toContain('enhanceVideo');
+    expect(core.mock.calls.some(([m]) => /enhance/i.test(m))).toBe(false);
   });
 
   it('a download still running natively after a reload is adopted, not failed', async () => {
@@ -517,29 +517,4 @@ describe('the app queue (native bridge faked)', () => {
     expect(call).toBe(2);
     expect(polls).toBeGreaterThanOrEqual(2);
   }, 15_000);
-});
-
-describe('enhance gate', () => {
-  const base = { when: 'charging' as const, charging: true, thermal: 'nominal' as const, lowPower: false, downloading: false, playing: false, hidden: false, user: false, hot: false };
-  it('runs only while charging and cool by default', () => {
-    expect(enhanceGate(base)).toBeNull();
-    expect(enhanceGate({ ...base, charging: false })).toBe('charging');
-    expect(enhanceGate({ ...base, charging: null })).toBe('charging');
-    expect(enhanceGate({ ...base, thermal: 'fair' })).toBeNull(); // fair: runs, the native side slows down
-    expect(enhanceGate({ ...base, thermal: 'serious' })).toBe('hot');
-  });
-  it('Always ignores the charger but not the heat', () => {
-    expect(enhanceGate({ ...base, when: 'always', charging: false })).toBeNull();
-    expect(enhanceGate({ ...base, when: 'always', charging: false, thermal: 'critical' })).toBe('hot');
-  });
-  it('a HOT answer waits until the phone is back to fair or better', () => {
-    expect(enhanceGate({ ...base, hot: true, thermal: null })).toBe('hot');
-    expect(enhanceGate({ ...base, hot: true, thermal: 'fair' })).toBeNull();
-  });
-  it('never alongside a download, a playing video or in the background', () => {
-    expect(enhanceGate({ ...base, downloading: true })).toBe('download');
-    expect(enhanceGate({ ...base, playing: true })).toBe('playing');
-    expect(enhanceGate({ ...base, hidden: true })).toBe('background');
-    expect(enhanceGate({ ...base, user: true })).toBe('user');
-  });
 });

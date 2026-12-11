@@ -34,6 +34,8 @@ export function renderV2Route(route: V2Route): VNode {
       return <MangaLazy name="MangaReaderScreen" props={{ sourceId: route.sourceId, mangaKey: route.key, chapterKey: route.chapterKey, ...(route.title ? { title: route.title } : {}), ...(route.atEnd ? { atEnd: true } : {}) }} />;
     case 'mangaSearch':
       return <MangaLazy name="MangaGlobalSearchScreen" props={route.query !== undefined ? { query: route.query } : {}} />;
+    case 'mangaGenre':
+      return <MangaLazy name="MangaGenreScreen" props={{ genre: route.genre, ...(route.adult ? { adult: true } : {}) }} />;
     case 'mangaDownloads':
       return <MangaLazy name="MangaDownloadsScreen" props={{}} />;
     case 'mangaForYou':
@@ -42,10 +44,6 @@ export function renderV2Route(route: V2Route): VNode {
       return <MangaLazy name="MangaCategoriesScreen" props={{}} />;
     case 'settingsAnime':
       return <AnimeLazy name="AnimeSettingsScreen" props={{}} testId="anime-loading-settings" />;
-    case 'animeForYou':
-      return <AnimeLazy name="AnimeForYouScreen" props={{}} />;
-    case 'animeDownloads':
-      return <AnimeLazy name="AnimeDownloadsScreen" props={{}} />;
     case 'anime':
       return <AnimeLazy name="AnimeRoute" props={{ to: route.to }} />;
   }

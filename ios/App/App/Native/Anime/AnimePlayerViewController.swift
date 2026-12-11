@@ -29,6 +29,10 @@ final class AnimePlayerViewController: UIViewController {
     private let nextCard = AnimeNextCard()
     let thumbs = AnimeThumbnailCache()
     var pip: AVPictureInPictureController?
+    /// Smooth Motion draws its frames in here: over the picture, under the subtitles and controls (VideoOverlay).
+    let pictureOverlay = UIView()
+    /// Smooth Motion over the playing episode (SuperRes.attach; a new one per item, nil when it doesn't run).
+    var smoother: (any SuperResHandle)?
 
     var cues: [AnimeCueLine] = []
     var selectedTrack: String?
@@ -74,13 +78,20 @@ final class AnimePlayerViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = .black
         playerLayer.player = player
-        playerLayer.videoGravity = .resizeAspect
+        // Fills the screen edge to edge by default (app-wide VideoFit; a pinch in, or the settings menu's Picture, for the whole frame).
+        // Subtitles, controls and the Skip button are laid out against the safe area, not the cropped picture.
+        playerLayer.videoGravity = VideoFit.gravity
         view.layer.addSublayer(playerLayer)
-        for v in [surface, subtitles, controls, skipButton, nextCard] as [UIView] {
+        pictureOverlay.isUserInteractionEnabled = false
+        for v in [pictureOverlay, surface, subtitles, controls, skipButton, nextCard] as [UIView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
         NSLayoutConstraint.activate([
+            pictureOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            pictureOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            pictureOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            pictureOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             surface.topAnchor.constraint(equalTo: view.topAnchor),
             surface.bottomAnchor.constraint(equalTo: view.bottomAnchor),
             surface.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -141,15 +152,20 @@ final class AnimePlayerViewController: UIViewController {
         nextCancelled = false
         nextSent = false
         autoSkipped = []
+        if let fill = newConfig.fill, fill != VideoFit.fill { setFill(fill, report: false) }
         guard let variant = newConfig.variant else { return fail("This episode has nothing to play") }
         var options: [String: Any] = ["AVURLAssetHTTPHeaderFieldsKey": variant.headers]
         if let cookies = HTTPCookieStorage.shared.cookies(for: variant.url), !cookies.isEmpty {
             options[AVURLAssetHTTPCookiesKey] = cookies
         }
-        let item = AVPlayerItem(asset: AVURLAsset(url: variant.url, options: options))
+        // A saved episode plays from its package (no headers), on the audio track it was saved with.
+        let asset = AVURLAsset(url: variant.url, options: variant.url.isFileURL ? nil : options)
+        let item = AVPlayerItem(asset: asset)
+        if variant.url.isFileURL { AnimeDownloadStore.selectSavedAudio(asset, in: item) }
         applyQuality(to: item)
         observe(item)
         player.replaceCurrentItem(with: item)
+        attachSmoothing()
         if newConfig.startAt > 0 {
             player.seek(to: CMTime(seconds: newConfig.startAt, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
         }
@@ -340,6 +356,13 @@ final class AnimePlayerViewController: UIViewController {
         single.require(toFail: double)
         surface.addGestureRecognizer(double)
         surface.addGestureRecognizer(single)
+        // Pinch out: fill the screen; pinch in: the whole frame (remembered app-wide).
+        surface.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
+    }
+
+    @objc private func pinched(_ g: UIPinchGestureRecognizer) {
+        guard g.state == .ended, let fill = VideoFit.pinchChoice(g.scale) else { return }
+        setFill(fill, report: true)
     }
 
     @objc private func singleTap() {
@@ -468,6 +491,8 @@ extension AnimePlayerViewController {
         resignObserver = nil
         statusObservation = nil
         pip?.stopPictureInPicture()
+        smoother?.stop()
+        smoother = nil
         restoreRemoteCommands()
         player.replaceCurrentItem(with: nil)
     }
@@ -478,4 +503,15 @@ extension AnimePlayerViewController {
         let m = (s % 3600) / 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s % 60) : String(format: "%d:%02d", m, s % 60)
     }
+}
+
+/// Smooth Motion's overlay lies over the picture the player layer draws (fill or fit).
+extension AnimePlayerViewController: VideoOverlayHost {
+    var overlayContainer: UIView? { pictureOverlay }
+
+    var pictureFrame: CGRect { pictureOverlay.layer.convert(playerLayer.videoRect, from: playerLayer) }
+
+    var pictureGravity: AVLayerVideoGravity { playerLayer.videoGravity }
+
+    var pictureOnScreen: Bool { pip?.isPictureInPictureActive != true }
 }

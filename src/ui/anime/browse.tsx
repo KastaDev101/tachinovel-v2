@@ -1,156 +1,37 @@
 /**
- * Anime › Browse: the installed anime sources (each opens its catalogue), a search across all of them, and adding a
- * source file from Files. Plus the search screen (one row of results per source, streaming in) and a source's own
- * screen: its shelves, then its whole catalogue with filters (genre, season, year, format, status, sort) and search,
- * as an endless list the engine paces within the site's limits.
+ * One anime source's own catalogue (opened from Settings › Anime › a source › Browse Catalogue; normal Browse is the
+ * merged discovery home, discover.tsx): its shelves, then its whole catalogue with filters (genre, season, year,
+ * format, status, sort) and search, as an endless list the engine paces within the site's limits.
  */
 import type { VNode } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { BarButton, CheckRow, Row, SearchField, Section, Spinner } from '@v1/ui/components/controls.tsx';
-import { EmptyState, ErrorState, SkeletonGrid, SkeletonRows } from '@v1/ui/components/feedback.tsx';
+import { BarButton, CheckRow, SearchField, Section, Spinner } from '@v1/ui/components/controls.tsx';
+import { EmptyState, ErrorState, SkeletonGrid } from '@v1/ui/components/feedback.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
 import { Sheet } from '@v1/ui/components/sheet.tsx';
-import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import type { UiError } from '@v1/ui/bridge/client.ts';
 import type { AnimeEntry, AnimeFilterDef, AnimeFilters, AnimePage, AnimeShelf, AnimeSourceInfo } from '../../core/anime/contract.ts';
 import { pushV2 } from '../shell/routes.tsx';
-import { AnimeGrid, AnimeTile, animeUiError, DemoNote, entryLine, MoreSentinel, useAnimeReselect, useAsync, type TileItem } from './common.tsx';
+import { sourceAvatar } from '../shell/source-avatar.ts';
+import { AnimeGrid, AnimeTile, animeUiError, DemoNote, entryLine, MoreSentinel, useAsync, type TileItem } from './common.tsx';
 import { animeCall, animeSources, loadAnimeSources } from './data.ts';
 
-function SourceIcon({ s }: { s: AnimeSourceInfo }): VNode {
-  let h = 0;
-  for (let i = 0; i < s.name.length; i++) h = (h * 31 + s.name.charCodeAt(i)) % 360;
+/**
+ * A source's icon in an app-icon squircle: its picture (the icon packed into the app file, else the source's own icon
+ * URL), or its first letter on a colour from its name when there is none or the picture fails to load.
+ */
+export function SourceIcon({ s }: { s: Pick<AnimeSourceInfo, 'name' | 'icon'> }): VNode {
+  const [failed, setFailed] = useState<string | null>(null);
+  const { pic, letter, hue } = sourceAvatar(s.name, s.icon, failed);
   return (
-    <span class="an-srcicon" style={{ background: s.icon ? undefined : `hsl(${h},55%,48%)` }} aria-hidden="true">
-      {s.icon ? <img src={s.icon} alt="" decoding="async" /> : <span>{s.name.slice(0, 1).toUpperCase()}</span>}
+    <span class={`an-srcicon${pic ? ' has-img' : ''}`} style={{ background: pic ? undefined : `hsl(${hue},55%,48%)` }} aria-hidden="true" data-testid="source-icon">
+      {pic ? <img src={pic} alt="" decoding="async" onError={() => setFailed(pic)} /> : <span>{letter}</span>}
     </span>
   );
 }
 
 const openSeries = (sourceId: string, e: AnimeEntry): void => pushV2({ name: 'anime', to: { screen: 'series', sourceId, key: e.key, preview: e } });
-const tile = (sourceId: string, e: AnimeEntry): TileItem => ({ id: `${sourceId}\u0001${e.key}`, entry: e, sub: entryLine(e) });
-
-export function AnimeBrowseScreen(): VNode {
-  const list = animeSources.value;
-  const [error, setError] = useState<UiError | null>(null);
-  const [query, setQuery] = useState('');
-  const scroller = useRef<HTMLDivElement>(null);
-  useAnimeReselect('browse', scroller);
-  const load = (): Promise<void> =>
-    loadAnimeSources().then(
-      () => setError(null),
-      (e: unknown) => setError(animeUiError(e)),
-    );
-  useEffect(() => {
-    if (!animeSources.peek()) void load();
-  }, []);
-
-  async function addFile(): Promise<void> {
-    try {
-      const info = await animeCall<AnimeSourceInfo | null>('anime.add');
-      if (info) {
-        showToast(`${info.name} added`);
-        await load();
-      }
-    } catch (err) {
-      errorToast(animeUiError(err).message);
-    }
-  }
-
-  let body: VNode;
-  if (!list && error) body = <ErrorState error={error} onRetry={() => void load()} />;
-  else if (!list) body = <SkeletonRows count={3} thumb />;
-  else if (list.length === 0)
-    body = <EmptyState icon="tv" title="No Anime Sources" message="Add a source file from Files, or turn on Demo Sources in Anime Settings to try the section." action={{ label: 'Add from Files', onClick: () => void addFile() }} testId="anime-browse-empty" />;
-  else
-    body = (
-      <>
-        <Section header="Sources">
-          {list.map((s) => (
-            <Row key={s.id} leading={<SourceIcon s={s} />} title={s.name} subtitle={[s.lang.toUpperCase(), `v${s.version}`, s.adult ? '18+' : ''].filter(Boolean).join(' · ')} chevron onClick={() => pushV2({ name: 'anime', to: { screen: 'source', sourceId: s.id } })} testId={`anime-source-${s.id}`} />
-          ))}
-        </Section>
-        <Section footer="Sources are files you add yourself. Each one is paced to its site’s limits.">
-          <Row title="Add Source from Files" tint onClick={() => void addFile()} testId="anime-add-source" />
-        </Section>
-      </>
-    );
-
-  return (
-    <Screen
-      title="Browse"
-      large
-      scrollRef={scroller}
-      testId="screen-anime-browse"
-      onRefresh={load}
-      accessory={
-        list && list.length > 0 ? (
-          <div class="an-acc">
-            <SearchField value={query} onInput={setQuery} onSubmit={(v) => v.trim() && pushV2({ name: 'anime', to: { screen: 'search', query: v.trim() } })} placeholder="Search all anime sources" testId="anime-search-input" />
-          </div>
-        ) : undefined
-      }
-    >
-      <DemoNote />
-      {body}
-      <div class="list-bottom-pad" />
-    </Screen>
-  );
-}
-
-/** One row of results per source, each loading on its own. */
-export function AnimeSearchScreen(props: { query?: string }): VNode {
-  const [query, setQuery] = useState(props.query ?? '');
-  const [submitted, setSubmitted] = useState(props.query ?? '');
-  const sources = useAsync(() => (animeSources.peek() ? Promise.resolve(animeSources.peek() as AnimeSourceInfo[]) : loadAnimeSources()), []);
-  return (
-    <Screen
-      title="Search"
-      back
-      testId="screen-anime-search"
-      accessory={
-        <div class="an-acc">
-          <SearchField value={query} onInput={setQuery} onSubmit={(v) => setSubmitted(v.trim())} placeholder="Search all anime sources" testId="anime-search-input" />
-        </div>
-      }
-    >
-      <DemoNote />
-      {!submitted ? (
-        <EmptyState icon="magnifyingglass" title="Search Anime" message="Every source is searched at once." />
-      ) : !sources.data ? (
-        <SkeletonRows count={3} />
-      ) : (
-        sources.data.map((s) => <SearchRow key={`${s.id}:${submitted}`} source={s} query={submitted} />)
-      )}
-    </Screen>
-  );
-}
-
-function SearchRow(props: { source: AnimeSourceInfo; query: string }): VNode {
-  const r = useAsync(() => animeCall<AnimePage<AnimeEntry>>('anime.list', { sourceId: props.source.id, query: props.query }), [props.source.id, props.query]);
-  return (
-    <section class="an-shelf" data-testid="anime-search-row">
-      <button type="button" class="an-shelf-title is-link tap tap-dim" onClick={() => pushV2({ name: 'anime', to: { screen: 'source', sourceId: props.source.id, query: props.query } })}>
-        {props.source.name}
-      </button>
-      {r.status === 'error' && r.error ? (
-        <ErrorState error={r.error} onRetry={() => void r.reload()} compact />
-      ) : !r.data ? (
-        <div class="an-hrow">
-          <Spinner size={22} />
-        </div>
-      ) : r.data.items.length === 0 ? (
-        <p class="list-footnote">No results.</p>
-      ) : (
-        <div class="an-hrow hscroll">
-          {r.data.items.map((e) => (
-            <AnimeTile key={e.key} item={tile(props.source.id, e)} libraryKey={`${props.source.id}\u0001${e.key}`} onOpen={() => openSeries(props.source.id, e)} />
-          ))}
-        </div>
-      )}
-    </section>
-  );
-}
+const tile = (sourceId: string, e: AnimeEntry): TileItem => ({ id: `${sourceId}\u0001${e.key}`, sourceId, entry: e, sub: entryLine(e) });
 
 // ---- a source: shelves + endless catalogue with filters ----
 

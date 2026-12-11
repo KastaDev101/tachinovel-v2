@@ -172,11 +172,15 @@ const isDesc = (xs: number[]): boolean => xs.every((v, i) => i === 0 || (xs[i - 
 /** Reads a whole media.list answer set by offset (as the UI scrolls). */
 async function readAll(svc: MediaService, args: Record<string, unknown>, limit = 7): Promise<{ items: ListItem[]; last: ListPage }> {
   const items: ListItem[] = [];
-  for (let offset = 0; ; offset += limit) {
+  // A short page that isn't done (a site-order list answers what it has after LIST_PARTIAL_MS while it still reads,
+  // e.g. on a busy test machine) is not the end: ask again from where it stopped, as the UI does (audit L6).
+  for (let offset = 0, asks = 0; asks < 500; asks++) {
     const r = await svc.list({ ...args, offset, limit });
     items.push(...r.items);
-    if (r.items.length < limit) return { items, last: r };
+    offset += r.items.length;
+    if (r.items.length < limit && (r.done || !r.reading)) return { items, last: r };
   }
+  throw new Error('readAll: the list never finished');
 }
 
 /** Pages whose lengths interleave: page 1 is 30, 5, …; page 2 has 25, …; page 3 has 40 (a page-by-page sort breaks). */
@@ -447,7 +451,9 @@ describe('media.list: filter + sort and type chips', () => {
   });
 
   it('Videos / Photos / Both: the right posts in the site order; Both reads post pages for photo counts', async () => {
-    const { svc, site } = setup();
+    // A lookup budget no busy machine runs out of: an unfinished photo check would hand the post back as pending
+    // (another order), which is the timing this test is not about (audit L6: it failed now and then under load).
+    const { svc, site } = setup({ lookupMs: 30_000 });
     await svc.add({ code: SRC('ty') }, { silent: true });
     // Per page: a photo set, a video with photos on its card, a video without, a video whose photos only its page shows.
     site.page = (_s, pg) => ({

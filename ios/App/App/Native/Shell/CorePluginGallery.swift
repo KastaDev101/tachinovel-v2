@@ -1,7 +1,7 @@
 //
 //  CorePluginGallery.swift — more ERO › Downloads calls of TachiNativePlugin (listed in its pluginMethods,
 //  CorePlugin.swift): the download queue's resume and adopt checks (downloadStatus, activeDownloads), the phone's
-//  power and heat for Enhance (powerState + "galleryPowerState"), and the clean-up of half-written enhance files.
+//  power, heat and network (powerState + "galleryPowerState"), and the clean-up of half-written files.
 //
 
 @preconcurrency import Capacitor
@@ -34,7 +34,8 @@ extension TachiNativePlugin {
         GalleryDownloader.shared.activeIds { ids in call.resolve(["ids": ids]) }
     }
 
-    /// { charging, thermal: "nominal" | "fair" | "serious" | "critical", lowPower }; starts "galleryPowerState".
+    /// { thermal: "nominal" | "fair" | "serious" | "critical", lowPower, cellular, networkKnown }; starts
+    /// "galleryPowerState".
     @objc func powerState(_ call: CAPPluginCall) {
         let events = PluginEvents(self)
         DispatchQueue.main.async {
@@ -45,10 +46,12 @@ extension TachiNativePlugin {
         }
     }
 
-    /// Deletes the hidden half-written files an enhance or remux left when the app was closed mid-run: { removed }.
-    @objc func enhanceCleanup(_ call: CAPPluginCall) {
-        DispatchQueue.global(qos: .utility).async {
-            call.resolve(["removed": GalleryEnhancer.shared.removeLeftovers()])
+    /// Deletes the hidden half-written files a remux or convert (or the offline Enhance of older builds) left when the
+    /// app was closed mid-run, in every download folder not downloading now; saved files are never touched:
+    /// { removed, bytes }.
+    @objc func downloadsCleanup(_ call: CAPPluginCall) {
+        GalleryDownloader.shared.sweepLeftovers { removed, bytes in
+            call.resolve(["removed": removed, "bytes": Double(bytes)])
         }
     }
 }

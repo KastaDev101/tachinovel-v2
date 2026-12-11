@@ -75,9 +75,6 @@
 		92E94E3E64A6749DB72C3452 /* GalleryHLS.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FBB92DE14B01039109DD116 /* GalleryHLS.swift */; };
 		9441125A4A7100093E9A2940 /* GalleryMP4Mux.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1067B960033F7ECD39B76B6B /* GalleryMP4Mux.swift */; };
 		2CD6BF0DEE9C6CD1744FF48F /* GalleryTSDemux.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3DFAE3F3E4C944F1FD7FFFD /* GalleryTSDemux.swift */; };
-		50E18203AEF19C4D8F883DBD /* GalleryEnhance.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E2C921C6876E35A3F1C39C5 /* GalleryEnhance.swift */; };
-		14C2040F74975EE75F71C8BE /* GalleryEnhanceRun.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6F1FEACE2D3460E809CC9C4 /* GalleryEnhanceRun.swift */; };
-		F1864060F53680DB440F11C8 /* GalleryEnhanceScalers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13A1EF6F2E037DB4C35B0879 /* GalleryEnhanceScalers.swift */; };
 		54FD527110291C63EB91FD1A /* CorePluginGallery.swift in Sources */ = {isa = PBXBuildFile; fileRef = A94701ECC70910211C47A615 /* CorePluginGallery.swift */; };
 		1B628FD9000FBF85458265CB /* GalleryDownloadManifest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 915A57478D744CCA4353ECE7 /* GalleryDownloadManifest.swift */; };
 		489579BD4D17807DF8EBC30A /* GalleryDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53B3CBBA60760EB5E38DA2FC /* GalleryDownloader.swift */; };
@@ -94,6 +91,13 @@
 		4CC7F934694D8CD5B64F49DD /* AnimePlayerViewController+Menus.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD5EB3088B264CDCB9C086B2 /* AnimePlayerViewController+Menus.swift */; };
 		CF746CE262652A8645ECE35E /* AnimePlayerViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6121193CEDB0FCBD710828C /* AnimePlayerViewController.swift */; };
 		E30BB55093DF2180D5BCE80E /* AnimeSubtitleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6D31C414EB82471F27554E7 /* AnimeSubtitleView.swift */; };
+		23A5A0D09F85728C490ABEBA /* AnimeAssetDownloads.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5116572452BBE011B3FDA12E /* AnimeAssetDownloads.swift */; };
+		9E3CFA51787E3507DB1569BC /* AnimeDownloadStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0F19B18D3C0184E907CF153 /* AnimeDownloadStore.swift */; };
+		58F4823236BD9A329C88ADB6 /* AnimeDownloadsPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07CAB72BC23F90C3D4E00E4D /* AnimeDownloadsPlugin.swift */; };
+		670633496385ACBE8EE00CD1 /* FrameSmoother.swift in Sources */ = {isa = PBXBuildFile; fileRef = 147A94F1ECAB059EE247BB71 /* FrameSmoother.swift */; };
+		337062328D8026162C1BE649 /* VideoOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A5E0968F8F19FD8CF781214 /* VideoOverlay.swift */; };
+		BF4FD2D933EF84A16174B4DD /* GalleryHLSPlaylist.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0855CD6AFE4C7394EFE4CB13 /* GalleryHLSPlaylist.swift */; };
+		0821444391F35752F38A9196 /* RenderHostGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCFFD8703F1FF258FABDF18D /* RenderHostGuard.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -176,9 +180,6 @@
 		4FBB92DE14B01039109DD116 /* GalleryHLS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryHLS.swift"; sourceTree = "<group>"; };
 		1067B960033F7ECD39B76B6B /* GalleryMP4Mux.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryMP4Mux.swift"; sourceTree = "<group>"; };
 		B3DFAE3F3E4C944F1FD7FFFD /* GalleryTSDemux.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryTSDemux.swift"; sourceTree = "<group>"; };
-		0E2C921C6876E35A3F1C39C5 /* GalleryEnhance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryEnhance.swift"; sourceTree = "<group>"; };
-		B6F1FEACE2D3460E809CC9C4 /* GalleryEnhanceRun.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryEnhanceRun.swift"; sourceTree = "<group>"; };
-		13A1EF6F2E037DB4C35B0879 /* GalleryEnhanceScalers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryEnhanceScalers.swift"; sourceTree = "<group>"; };
 		A94701ECC70910211C47A615 /* CorePluginGallery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/CorePluginGallery.swift"; sourceTree = "<group>"; };
 		915A57478D744CCA4353ECE7 /* GalleryDownloadManifest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryDownloadManifest.swift"; sourceTree = "<group>"; };
 		53B3CBBA60760EB5E38DA2FC /* GalleryDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryDownloader.swift"; sourceTree = "<group>"; };
@@ -195,6 +196,13 @@
 		BD5EB3088B264CDCB9C086B2 /* AnimePlayerViewController+Menus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimePlayerViewController+Menus.swift"; sourceTree = "<group>"; };
 		D6121193CEDB0FCBD710828C /* AnimePlayerViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimePlayerViewController.swift"; sourceTree = "<group>"; };
 		F6D31C414EB82471F27554E7 /* AnimeSubtitleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimeSubtitleView.swift"; sourceTree = "<group>"; };
+		5116572452BBE011B3FDA12E /* AnimeAssetDownloads.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimeAssetDownloads.swift"; sourceTree = "<group>"; };
+		D0F19B18D3C0184E907CF153 /* AnimeDownloadStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimeDownloadStore.swift"; sourceTree = "<group>"; };
+		07CAB72BC23F90C3D4E00E4D /* AnimeDownloadsPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Anime/AnimeDownloadsPlugin.swift"; sourceTree = "<group>"; };
+		147A94F1ECAB059EE247BB71 /* FrameSmoother.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/FrameSmoother.swift"; sourceTree = "<group>"; };
+		1A5E0968F8F19FD8CF781214 /* VideoOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/VideoOverlay.swift"; sourceTree = "<group>"; };
+		0855CD6AFE4C7394EFE4CB13 /* GalleryHLSPlaylist.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryHLSPlaylist.swift"; sourceTree = "<group>"; };
+		FCFFD8703F1FF258FABDF18D /* RenderHostGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/RenderHostGuard.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -314,9 +322,6 @@
 				4FBB92DE14B01039109DD116 /* GalleryHLS.swift */,
 				1067B960033F7ECD39B76B6B /* GalleryMP4Mux.swift */,
 				B3DFAE3F3E4C944F1FD7FFFD /* GalleryTSDemux.swift */,
-				0E2C921C6876E35A3F1C39C5 /* GalleryEnhance.swift */,
-				B6F1FEACE2D3460E809CC9C4 /* GalleryEnhanceRun.swift */,
-				13A1EF6F2E037DB4C35B0879 /* GalleryEnhanceScalers.swift */,
 				A94701ECC70910211C47A615 /* CorePluginGallery.swift */,
 				915A57478D744CCA4353ECE7 /* GalleryDownloadManifest.swift */,
 				53B3CBBA60760EB5E38DA2FC /* GalleryDownloader.swift */,
@@ -333,6 +338,13 @@
 				BD5EB3088B264CDCB9C086B2 /* AnimePlayerViewController+Menus.swift */,
 				D6121193CEDB0FCBD710828C /* AnimePlayerViewController.swift */,
 				F6D31C414EB82471F27554E7 /* AnimeSubtitleView.swift */,
+				5116572452BBE011B3FDA12E /* AnimeAssetDownloads.swift */,
+				D0F19B18D3C0184E907CF153 /* AnimeDownloadStore.swift */,
+				07CAB72BC23F90C3D4E00E4D /* AnimeDownloadsPlugin.swift */,
+				147A94F1ECAB059EE247BB71 /* FrameSmoother.swift */,
+				1A5E0968F8F19FD8CF781214 /* VideoOverlay.swift */,
+				0855CD6AFE4C7394EFE4CB13 /* GalleryHLSPlaylist.swift */,
+				FCFFD8703F1FF258FABDF18D /* RenderHostGuard.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -518,9 +530,6 @@
 				92E94E3E64A6749DB72C3452 /* GalleryHLS.swift in Sources */,
 				9441125A4A7100093E9A2940 /* GalleryMP4Mux.swift in Sources */,
 				2CD6BF0DEE9C6CD1744FF48F /* GalleryTSDemux.swift in Sources */,
-				50E18203AEF19C4D8F883DBD /* GalleryEnhance.swift in Sources */,
-				14C2040F74975EE75F71C8BE /* GalleryEnhanceRun.swift in Sources */,
-				F1864060F53680DB440F11C8 /* GalleryEnhanceScalers.swift in Sources */,
 				54FD527110291C63EB91FD1A /* CorePluginGallery.swift in Sources */,
 				1B628FD9000FBF85458265CB /* GalleryDownloadManifest.swift in Sources */,
 				489579BD4D17807DF8EBC30A /* GalleryDownloader.swift in Sources */,
@@ -537,6 +546,13 @@
 				4CC7F934694D8CD5B64F49DD /* AnimePlayerViewController+Menus.swift in Sources */,
 				CF746CE262652A8645ECE35E /* AnimePlayerViewController.swift in Sources */,
 				E30BB55093DF2180D5BCE80E /* AnimeSubtitleView.swift in Sources */,
+				23A5A0D09F85728C490ABEBA /* AnimeAssetDownloads.swift in Sources */,
+				9E3CFA51787E3507DB1569BC /* AnimeDownloadStore.swift in Sources */,
+				58F4823236BD9A329C88ADB6 /* AnimeDownloadsPlugin.swift in Sources */,
+				670633496385ACBE8EE00CD1 /* FrameSmoother.swift in Sources */,
+				337062328D8026162C1BE649 /* VideoOverlay.swift in Sources */,
+				BF4FD2D933EF84A16174B4DD /* GalleryHLSPlaylist.swift in Sources */,
+				0821444391F35752F38A9196 /* RenderHostGuard.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

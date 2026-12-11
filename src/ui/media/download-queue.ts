@@ -12,8 +12,8 @@
  *    (3 on cellular, 2 on a hot phone); "Wi-Fi only" (default) holds new starts on cellular;
  *  - the mix: one large post always running (the largest first), small ones beside it so progress shows.
  *
- * Downloads never wait on Enhance: a finished post is measured and handed to the enhance queue (enhance-queue.ts),
- * which runs later, on its own, only while no download runs. Per post: up to 3 tries with a growing pause; a minute
+ * A finished post's videos are measured (size, frame rate: download-measure.ts) for the Downloads quality pill; nothing
+ * is re-encoded on the phone afterwards. Per post: up to 3 tries with a growing pause; a minute
  * without progress (the watchdog) stops that try; a post that fails 3 times is skipped with its reason, and the queue
  * goes on. Native side: GalleryDownloader.swift (files already saved are kept and skipped, so a retry resumes).
  *
@@ -23,7 +23,7 @@ import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import type { MediaPost, MediaPostDetail, MediaStream } from '../../core/media/contract.ts';
 import { callCore } from '../capacitor-client.ts';
 import { TachiNative } from '../native/prelude.ts';
-import { afterDownload, enhanceBusyFor, setDownloadActive } from './enhance-queue.ts';
+import { afterDownload } from './download-measure.ts';
 import { logQueue } from './queue-log.ts';
 
 /** The parts of a gallery source the queue needs. */
@@ -108,7 +108,7 @@ export interface QueueDeps {
   load(): Persisted | null;
   save(p: Persisted): void;
   log(kind: 'retry' | 'skip' | 'adopt' | 'watchdog' | 'cancel' | 'pause', id: string, why: string): void;
-  /** True while posts download or wait for their turn (enhance stays off meanwhile). */
+  /** True while posts download or wait for their turn. */
   busy?(on: boolean): void;
   finished?(item: DlItem, result: DlResult): void;
   hidden?(): boolean;
@@ -775,7 +775,7 @@ interface NativeExtra {
     cellular?: boolean;
     /** HLS pieces fetched at once inside this post's lane (1-4). */
     parallel?: number;
-  }): Promise<{ dir: string; files: { name: string; path: string; bytes: number; convert?: boolean; problem?: string }[]; skipped?: { name: string; code: string; message: string }[] }>;
+  }): Promise<{ dir: string; files: { name: string; path: string; bytes: number; problem?: string }[]; skipped?: { name: string; code: string; message: string }[] }>;
   cancelDownload(opts: { id: string; keep?: boolean }): Promise<void>;
   deleteDownload(opts: { id: string }): Promise<void>;
   downloadStatus(opts: { id: string }): Promise<NativeStatus>;
@@ -917,11 +917,11 @@ async function runNative(item: DlItem, ctl: RunControl): Promise<DlResult> {
   const keep: MediaPost = { ...item.post, ...(len !== undefined ? { durationSec: len } : {}), ...(item.post.cover || !d.cover ? {} : { cover: d.cover }), ...(d.photos.length ? { photoCount: d.photos.length } : {}) };
   await callCore('media.downloadAdd', { sourceId: item.sourceId, post: keep, id: item.id, files: res.files.map((f) => ({ name: f.name, bytes: f.bytes, kind: kinds.get(f.name) ?? 'photo' })) });
   details.delete(item.id);
-  // Measure each video (size, frame rate) and hand it to the enhance queue; never waits for enhancing itself.
+  // Measure each video (size, frame rate) for the Downloads quality pill.
   await withTimeout(
     afterDownload(
       item.id,
-      res.files.map((f) => ({ name: f.name, kind: kinds.get(f.name) ?? 'photo', ...(f.convert ? { convert: true } : {}) })),
+      res.files.map((f) => ({ name: f.name, kind: kinds.get(f.name) ?? 'photo' })),
     ),
     45_000,
     'measuring took too long',
@@ -1001,11 +1001,11 @@ export const downloadQueue = createDownloadQueue({
   run: runNative,
   abort: async (item, why) => {
     // A watchdog or pause keeps what is saved (the next try resumes); remove/stop deletes a post never recorded.
-    const keep = why === 'watchdog' || why === 'pause' || (await listedIds()).has(item.id) || enhanceBusyFor(item.id);
+    const keep = why === 'watchdog' || why === 'pause' || (await listedIds()).has(item.id);
     await nx.cancelDownload({ id: item.id, keep });
   },
   discard: async (item) => {
-    if ((await listedIds()).has(item.id) || enhanceBusyFor(item.id)) {
+    if ((await listedIds()).has(item.id)) {
       await nx.cancelDownload({ id: item.id, keep: true }).catch(() => undefined);
       return;
     }
@@ -1021,7 +1021,6 @@ export const downloadQueue = createDownloadQueue({
   load: loadSaved,
   save: saveQueue,
   log: (kind, id, why) => logQueue('dl', kind, id, why),
-  busy: (on) => setDownloadActive(on),
   finished: (item, r) => {
     for (const fn of finishedListeners) fn(item.id, r);
   },

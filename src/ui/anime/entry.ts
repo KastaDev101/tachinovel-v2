@@ -2,22 +2,29 @@
  * The Anime screens as their own script (www/ui-anime.js, built by tools/ui-chunk.ts): the main UI loads it the first
  * time Anime is needed (lazy.tsx), so the main page stays inside its size budget. Everything it imports from outside
  * src/ui/anime and src/core/anime (preact, signals, v1 components, the shell) is the main bundle's own copy, handed
- * over through the shared registry (src/ui/manga/shared-registry.ts serves both lazy scripts).
+ * over through the shared registry (src/ui/manga/shared-registry.ts serves both lazy scripts). Downloads, Settings ›
+ * Anime and the demo are scripts of their own below it (more-entry.ts, demo-entry.ts), which take this script's
+ * modules through chunk-registry.ts.
  */
+import './chunk-registry.ts';
 import './anime.css';
-import { AnimeBrowseScreen, AnimeSearchScreen, AnimeSourceScreen } from './browse.tsx';
+import { effect } from '@preact/signals';
+import { activeSection } from '../shell/sections.ts';
+import { AnimeSourceScreen } from './browse.tsx';
+import { AnimeBrowseScreen, AnimeGenreScreen, AnimeSearchScreen } from './discover.tsx';
 import { AnimeLibraryScreen } from './library.tsx';
 import { AnimeHistoryScreen, AnimeUpdatesScreen } from './lists.tsx';
-import { AnimeDownloadsScreen, AnimeForYouScreen, AnimeMoreScreen, AnimeSettingsScreen } from './more.tsx';
+import { startAnimeDownloads } from './downloads.ts';
+import { AnimeDownloadsScreen, AnimeMoreScreen, AnimeSettingsScreen, animeMoreScript } from './more.tsx';
 import { AnimeRoute } from './route.tsx';
 
 export const animeUi = {
   AnimeLibraryScreen,
   AnimeUpdatesScreen,
   AnimeBrowseScreen,
+  AnimeGenreScreen,
   AnimeHistoryScreen,
   AnimeMoreScreen,
-  AnimeForYouScreen,
   AnimeDownloadsScreen,
   AnimeSettingsScreen,
   AnimeSearchScreen,
@@ -27,3 +34,9 @@ export const animeUi = {
 export type AnimeUi = typeof animeUi;
 
 (globalThis as { __tnAnimeUi?: AnimeUi }).__tnAnimeUi = animeUi;
+// Downloads carry on (and a finished background transfer is filed) whenever the Anime script is loaded.
+startAnimeDownloads();
+// Downloads and Settings › Anime (ui-anime-more.js): fetched when the page is idle once Anime is open.
+effect(() => {
+  if (activeSection.value === 'anime') animeMoreScript.prefetch(1500);
+});

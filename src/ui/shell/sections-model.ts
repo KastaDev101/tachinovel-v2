@@ -3,7 +3,8 @@ import type { TabName } from '@v1/ui/state/nav.ts';
 
 export type SectionId = 'novels' | 'manhwa' | 'anime' | 'ero' | 'settings';
 export type MangaTab = 'library' | 'updates' | 'browse' | 'history' | 'more';
-export type AnimeTab = 'library' | 'updates' | 'browse' | 'history' | 'more';
+/** Anime's bar (owner, 2026-12-10): no Updates tab (new episodes show in Library); Downloads is a tab. */
+export type AnimeTab = 'library' | 'browse' | 'downloads' | 'history' | 'more';
 export type EroTab = 'home' | 'saved' | 'downloads' | 'recent' | 'watch';
 
 export interface SectionInfo {
@@ -40,7 +41,7 @@ export interface SavedSections {
 
 const NOVEL_TABS: readonly TabName[] = ['library', 'updates', 'browse', 'history', 'more'];
 const MANGA_TABS: readonly MangaTab[] = ['library', 'updates', 'browse', 'history', 'more'];
-const ANIME_TABS: readonly AnimeTab[] = ['library', 'updates', 'browse', 'history', 'more'];
+const ANIME_TABS: readonly AnimeTab[] = ['library', 'browse', 'downloads', 'history', 'more'];
 const ERO_TABS: readonly EroTab[] = ['home', 'saved', 'downloads', 'recent', 'watch'];
 
 /** What was saved, made safe (unknown values fall back to the defaults; a section this build lacks → Web Novels). */

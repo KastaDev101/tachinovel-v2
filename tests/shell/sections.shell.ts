@@ -68,24 +68,22 @@ describe('Main sections (PC shell)', () => {
     await expect.poll(() => visibleIds('section-'), { timeout: 3000 }).toEqual(['section-switcher']);
   });
 
-  it('Anime has its own bar with placeholder tabs; More holds For You and Downloads', async () => {
+  it('Anime has its own bar (Library · Browse · Downloads · History · More, no sources tab); More holds New Episodes and settings', async () => {
     await switchTo('anime');
-    expect(await visibleIds('anime-tab-')).toEqual(['anime-tab-library', 'anime-tab-updates', 'anime-tab-browse', 'anime-tab-history', 'anime-tab-more']);
+    expect(await visibleIds('anime-tab-')).toEqual(['anime-tab-library', 'anime-tab-browse', 'anime-tab-downloads', 'anime-tab-history', 'anime-tab-more']);
     await shell.page.getByTestId('screen-anime-library').waitFor({ timeout: 5000 });
     await snap('anime-library');
-    for (const t of ['updates', 'browse', 'history']) {
+    for (const t of ['browse', 'downloads', 'history']) {
       await shell.page.getByTestId(`anime-tab-${t}`).click();
       await shell.page.locator(`.section-pane.is-active .tab-pane.is-active ${tid(`screen-anime-${t}`)}`).waitFor({ timeout: 5000 });
     }
     await snap('anime-history');
     await shell.page.getByTestId('anime-tab-more').click();
-    await shell.page.getByTestId('anime-more-foryou').click();
-    await shell.page.getByTestId('screen-anime-foryou').waitFor({ timeout: 5000 });
-    await shell.page.waitForTimeout(450);
-    await snap('anime-foryou');
+    await shell.page.getByTestId('anime-more-new').click();
+    await shell.page.getByTestId('screen-anime-updates').waitFor({ timeout: 5000 });
     await shell.page.locator('.nav-root > .layer').last().getByTestId('nav-back').click();
-    await shell.page.getByTestId('anime-more-downloads').click();
-    await shell.page.getByTestId('screen-anime-downloads').waitFor({ timeout: 5000 });
+    await shell.page.getByTestId('anime-more-settings').click();
+    await shell.page.getByTestId('screen-settings-anime').waitFor({ timeout: 5000 });
     await shell.page.locator('.nav-root > .layer').last().getByTestId('nav-back').click();
     await expect.poll(() => shell.page.locator('.nav-root > .layer').count()).toBe(1);
   });

@@ -4,13 +4,13 @@ CI job **`ios-ui-tests (simulator)`** runs an XCUITest end to end against the re
 Simulator (`ci/ios-ui-tests.sh`, target `AppUITests`, scheme `AppUITests`):
 
 1. first launch, onboarding (**Skip**);
-2. More › Backup & Restore › the sample backup › **Restore…** (native action sheet) › **Merge** ›
+2. Settings section (section switcher › Settings) › Backup & Restore › the sample backup › **Restore…** (native action sheet) › **Merge** ›
    **Install** (native alert: reinstall the demo source) › "Restored 1 novel and 1 source";
-3. Settings (More › General);
+3. Settings › General (and back);
 4. Library › **Alpha Story** › **Resume** › chapter 1 text, the Reading Tips sheet (**Got It**);
 5. **Listen from here** › the mini player shows **Pause**: narration runs with the Apple (system) voice.
 
-On the Library, More, Settings, novel and reader screens, and with the mini player showing, every control
+On the Library, Settings, novel and reader screens, and with the mini player showing, every control
 in the app's accessibility tree (buttons, links, switches, sliders, tabs, text fields) must have a
 VoiceOver label. The findings of all screens are reported together at the end, with the accessibility
 tree attached. `tests/shell/a11y.shell.ts` checks the same on the PC for every PR and names the element.
@@ -18,7 +18,7 @@ tree attached. `tests/shell/a11y.shell.ts` checks the same on the PC for every P
 A second test, `testSystemSheetsAndListenControls` (runs after the first, which restores the sample
 backup it uses), taps the native-only surfaces for real (see also docs/qa.md):
 
-6. More › Backup & Restore › **Restore from Files…** › the system document picker's **Cancel**; then the
+6. Settings › Backup & Restore › **Restore from Files…** › the system document picker's **Cancel**; then the
    picker again, **swiped down** (UIKit calls no delegate method then): the next native popup (the backup's
    action sheet) must still appear, then it is dismissed (iOS 26 shows it as a menu without Cancel: a tap
    outside);

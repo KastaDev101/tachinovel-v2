@@ -1,4 +1,7 @@
-/** Anime › Updates (new episodes of library shows, by day) and History (episodes watched, with where you stopped). */
+/**
+ * New Episodes (every new episode of library shows, by day: Library's "See All"; there is no Updates tab) and
+ * Anime › History (episodes watched, with where you stopped).
+ */
 import type { VNode } from 'preact';
 import { useEffect, useMemo, useRef } from 'preact/hooks';
 import { BarButton } from '@v1/ui/components/controls.tsx';
@@ -10,8 +13,7 @@ import { errorToast } from '@v1/ui/state/toast.ts';
 import type { AnimeHistoryEntry, AnimeUpdateEntry } from '../../core/anime/contract.ts';
 import { clock } from '../../core/anime/playback.ts';
 import { pushV2 } from '../shell/routes.tsx';
-import { selectAnimeTab } from '../shell/sections.ts';
-import { DemoNote, nameOf, Poster, ProgressBar, relSeconds, useAnimeReselect, useAsync } from './common.tsx';
+import { animeImage, DemoNote, nameOf, Poster, ProgressBar, relSeconds, useAnimeReselect, useAsync } from './common.tsx';
 import { animeCall, animeChanged, animeNewEpisodes, animeVersion } from './data.ts';
 import { playEpisode } from './player.ts';
 
@@ -46,8 +48,6 @@ function useVersionReload(reload: () => Promise<void>): void {
 }
 
 export function AnimeUpdatesScreen(): VNode {
-  const scroller = useRef<HTMLDivElement>(null);
-  useAnimeReselect('updates', scroller);
   const r = useAsync(() => animeCall<AnimeUpdateEntry[]>('anime.updates.list'), []);
   useVersionReload(r.reload);
   useEffect(() => {
@@ -59,7 +59,7 @@ export function AnimeUpdatesScreen(): VNode {
   if (!r.data && r.error) body = <ErrorState error={r.error} onRetry={() => void r.reload()} />;
   else if (!r.data) body = <SkeletonRows count={6} thumb />;
   else if (r.data.length === 0)
-    body = <EmptyState icon="bolt.fill" title="No New Episodes" message="New episodes of the shows in your library show up here." action={{ label: 'Browse', onClick: () => selectAnimeTab('browse') }} testId="anime-updates-empty" />;
+    body = <EmptyState icon="bolt.fill" title="No New Episodes" message="New episodes of the shows in your library show up here." testId="anime-updates-empty" />;
   else
     body = (
       <div data-testid="anime-updates-list">
@@ -74,7 +74,7 @@ export function AnimeUpdatesScreen(): VNode {
                 onClick={() => void playEpisode({ sourceId: u.sourceId, key: u.key, episode: u.episode, name: u.name, cover: u.cover, mal: u.ids.mal })}
                 data-testid="anime-update-row"
               >
-                <Poster src={u.cover} class="is-thumb" />
+                <Poster src={animeImage(u.sourceId, u.cover)} class="is-thumb" />
                 <span class="an-lrow-main">
                   <span class="an-lrow-title ellipsis">{u.name || nameOf(u.title)}</span>
                   <span class="an-lrow-sub">
@@ -91,7 +91,7 @@ export function AnimeUpdatesScreen(): VNode {
     );
 
   return (
-    <Screen title="Updates" large scrollRef={scroller} testId="screen-anime-updates" onRefresh={async () => void (await animeCall('anime.updates.list', { refresh: true }).then(() => r.reload()))}>
+    <Screen title="New Episodes" back testId="screen-anime-updates" onRefresh={async () => void (await animeCall('anime.updates.list', { refresh: true }).then(() => r.reload()))}>
       <DemoNote />
       {body}
       <div class="list-bottom-pad" />
@@ -141,7 +141,7 @@ export function AnimeHistoryScreen(): VNode {
               return (
                 <div class="an-lrow-wrap" key={`${h.sourceId}:${h.key}:${h.episode}`}>
                   <button type="button" class="an-lrow tap tap-row" onClick={() => void playEpisode({ sourceId: h.sourceId, key: h.key, episode: h.episode, name: h.name, cover: h.cover })} data-testid="anime-history-row">
-                    <Poster src={h.image ?? h.cover} class="is-still-sm">
+                    <Poster src={animeImage(h.sourceId, h.image ?? h.cover)} class="is-still-sm">
                       <ProgressBar value={h.duration ? h.position / h.duration : undefined} class="is-cover" />
                     </Poster>
                     <span class="an-lrow-main">

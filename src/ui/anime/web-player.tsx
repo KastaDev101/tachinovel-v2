@@ -2,7 +2,8 @@
  * The page's own player, used where the native one isn't there (an older app, the PC test shell, the demo): the same
  * "mini Crunchyroll" controls as the native player. Skip Intro / Credits (auto-skip optional), the next-episode card
  * with a countdown, Sub / Dub, subtitles (track, off, size), quality, speed, ±10 s buttons and double-tap, a
- * scrubber with seek previews from the site's sprite, resume, and progress saved as it plays.
+ * scrubber with seek previews from the site's sprite, resume, and progress saved as it plays. The picture fills the
+ * screen by default (app-wide Fill / Fit, native/video-fit.ts): pinch in for Fit, out for Fill, or Playback › Picture.
  * Demo streams (demo.invalid) play on a clock with generated frames; a real stream plays in a <video> when it needs
  * no request headers (otherwise only the native player can send them, and the screen says so).
  */
@@ -17,9 +18,9 @@ import type { AnimeSubSize } from '../../core/anime/contract.ts';
 import { activeSkip, clock, nextCardAt, skipLabel, variantLabel } from '../../core/anime/playback.ts';
 import { cuesAt, cueSpans, thumbAt } from '../../core/anime/subtitles.ts';
 import { animeUiError } from './common.tsx';
-import { animeCall } from './data.ts';
-import { demoAsset, stillArt } from './demo.ts';
+import { animeCall, animeDemoScript } from './data.ts';
 import { sessionFor, type EpisodeState, type PlayerSession } from './player.ts';
+import { fitFromPinch, setVideoFit, VIDEO_FIT_CHANGED, type VideoFit, videoFit } from '../native/video-fit.ts';
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const SIZE_PX: Record<AnimeSubSize, number> = { small: 15, medium: 19, large: 24, xlarge: 30 };
@@ -118,6 +119,7 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
   const [nextCancelled, setNextCancelled] = useState(false);
   const [flash, setFlash] = useState<{ side: 'l' | 'r'; n: number } | null>(null);
   const [subSize, setSubSize] = useState<AnimeSubSize>(settings?.style.size ?? 'medium');
+  const [fit, setFit] = useState<VideoFit>(videoFit);
   const hideTimer = useRef(0);
   const skipped = useRef(new Set<string>());
 
@@ -213,6 +215,55 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
     return () => window.clearTimeout(hideTimer.current);
   }, []);
 
+  // ---- Fill / Fit (app-wide; another player or the ERO setting may change it) ----
+  useEffect(() => {
+    const sync = (): void => setFit(videoFit());
+    window.addEventListener(VIDEO_FIT_CHANGED, sync);
+    return () => window.removeEventListener(VIDEO_FIT_CHANGED, sync);
+  }, []);
+  const chooseFit = (v: VideoFit): void => {
+    setVideoFit(v);
+    setFit(v);
+  };
+  // A pinch on the picture: iOS gesture events carry the scale; elsewhere two-finger touches.
+  const pinch0 = useRef(0);
+  const pinch1 = useRef(0);
+  const touchDist = (t: TouchList): number => Math.hypot((t[0]?.clientX ?? 0) - (t[1]?.clientX ?? 0), (t[0]?.clientY ?? 0) - (t[1]?.clientY ?? 0));
+  const pinched = (scale: number): void => {
+    const v = fitFromPinch(scale);
+    if (v) chooseFit(v);
+  };
+  const gestureEnd = (e: Event): void => {
+    e.preventDefault();
+    pinched((e as Event & { scale?: number }).scale ?? 1);
+  };
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = surfaceRef.current;
+    if (!el) return;
+    const stop = (e: Event): void => e.preventDefault();
+    el.addEventListener('gesturestart', stop);
+    el.addEventListener('gesturechange', stop);
+    el.addEventListener('gestureend', gestureEnd);
+    return () => {
+      el.removeEventListener('gesturestart', stop);
+      el.removeEventListener('gesturechange', stop);
+      el.removeEventListener('gestureend', gestureEnd);
+    };
+  }, []);
+  function onTouchStart(e: TouchEvent): void {
+    if (e.touches.length === 2) pinch0.current = pinch1.current = touchDist(e.touches);
+  }
+  function onTouchMove(e: TouchEvent): void {
+    if (e.touches.length === 2 && pinch0.current) pinch1.current = touchDist(e.touches);
+  }
+  function onTouchEnd(e: TouchEvent): void {
+    if (!pinch0.current || e.touches.length > 1) return;
+    // iOS also sends gesture events for the same pinch: those decide there.
+    if (!('ongesturestart' in window)) pinched(pinch1.current / pinch0.current);
+    pinch0.current = pinch1.current = 0;
+  }
+
   // Double-tap the left / right third: ±10 s. A single tap toggles the controls.
   const lastTap = useRef<{ at: number; side: 'l' | 'r' | 'c' }>({ at: 0, side: 'c' });
   const singleTimer = useRef(0);
@@ -241,10 +292,12 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
   const cues = state.track ? cuesAt(state.cues, t) : [];
   const preview = scrub !== null ? thumbAt(state.thumbnails, scrub) : null;
   const style = settings?.style;
-  const frame = demo ? stillArt(session.name || session.key, state.episode, clk.duration ? t / clk.duration : 0) : undefined;
+  // Demo streams come only from the demo, so its script (stillArt, demoAsset) has run whenever one plays.
+  const art = animeDemoScript.loaded();
+  const frame = demo && art ? art.stillArt(session.name || session.key, state.episode, clk.duration ? t / clk.duration : 0) : undefined;
 
   return (
-    <div class={`an-pv${shown ? ' is-shown' : ''}`}>
+    <div class={`an-pv${shown ? ' is-shown' : ''}${fit === 'fill' ? ' is-fill' : ''}`} data-fit={fit}>
       <div class="an-stage">
         {demo ? <img class="an-frame" src={frame} alt="" data-testid="anime-demo-frame" /> : needsNative ? null : <video ref={video} class="an-video" src={stream.url} playsInline preload="auto" />}
         {needsNative && (
@@ -253,7 +306,7 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
             <p>This stream plays in the app’s own player. Update TachiNovel to watch it.</p>
           </div>
         )}
-        <div class="an-surface" onClick={onSurface} data-testid="anime-surface" />
+        <div ref={surfaceRef} class="an-surface" onClick={onSurface} onTouchStart={onTouchStart} onTouchMove={onTouchMove} onTouchEnd={onTouchEnd} data-testid="anime-surface" />
         {flash && (
           <span class={`an-flash is-${flash.side}`} key={flash.n} aria-hidden="true">
             <Glyph name={flash.side === 'l' ? 'back10' : 'fwd10'} size={22} />
@@ -326,7 +379,7 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
         <div class="an-scrub">
           {preview && scrub !== null && (
             <span class="an-preview" style={{ left: `${(scrub / (clk.duration || 1)) * 100}%` }} data-testid="anime-seek-preview">
-              <span class="an-preview-img" style={{ backgroundImage: `url("${demoAsset(preview.url)}")`, backgroundPosition: `-${preview.x * (160 / (preview.w || 160))}px -${preview.y * (90 / (preview.h || 90))}px`, backgroundSize: preview.w ? `${(1600 * 160) / preview.w}px auto` : 'cover' }} />
+              <span class="an-preview-img" style={{ backgroundImage: `url("${art ? art.demoAsset(preview.url) : preview.url}")`, backgroundPosition: `-${preview.x * (160 / (preview.w || 160))}px -${preview.y * (90 / (preview.h || 90))}px`, backgroundSize: preview.w ? `${(1600 * 160) / preview.w}px auto` : 'cover' }} />
               <span class="an-preview-time tabular">{clock(scrub)}</span>
             </span>
           )}
@@ -426,11 +479,15 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
 
       <Sheet open={sheet === 'quality'} onClose={() => setSheet(null)} title="Playback" detents={['fit']} testId="anime-quality-sheet">
         <Section header="Quality">
-          <CheckRow title="Auto" checked={quality === 'auto'} onClick={() => {
+          {state.saved ? (
+            <CheckRow title={state.saved} checked onClick={() => setSheet(null)} testId="anime-quality-saved" />
+          ) : (
+            <CheckRow title="Auto" checked={quality === 'auto'} onClick={() => {
               setQuality('auto');
               setSheet(null);
             }} testId="anime-quality-auto" />
-          {[...new Set(state.variant.servers.flatMap((sv) => sv.streams.map((x) => x.height).filter((h): h is number => !!h)))]
+          )}
+          {!state.saved && [...new Set(state.variant.servers.flatMap((sv) => sv.streams.map((x) => x.height).filter((h): h is number => !!h)))]
             .sort((a, b) => b - a)
             .map((h) => (
               <CheckRow key={h} title={`${h}p`} checked={quality === String(h)} onClick={() => {
@@ -438,6 +495,16 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
                   setSheet(null);
                 }} testId={`anime-quality-${h}`} />
             ))}
+        </Section>
+        <Section header="Picture">
+          <CheckRow title="Fill Screen" checked={fit === 'fill'} onClick={() => {
+              chooseFit('fill');
+              setSheet(null);
+            }} testId="anime-fit-fill" />
+          <CheckRow title="Fit Whole Picture" checked={fit === 'fit'} onClick={() => {
+              chooseFit('fit');
+              setSheet(null);
+            }} testId="anime-fit-fit" />
         </Section>
         {state.variants.length > 1 && (
           <Section header="Version">

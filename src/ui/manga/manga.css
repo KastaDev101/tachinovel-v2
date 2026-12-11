@@ -7,7 +7,7 @@
   gap: 6px;
   margin: 4px var(--gutter) 10px;
   font-size: 12.5px;
-  color: var(--label3, var(--label2));
+  color: var(--label-2);
 }
 
 .mg-srcicon {
@@ -26,6 +26,21 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+/* A picture icon: white plate under see-through logos, and a hairline edge so a white icon still reads on white. */
+.mg-srcicon.has-img {
+  position: relative;
+  background: #fff;
+}
+
+.mg-srcicon.has-img::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px var(--separator, rgba(128, 128, 128, 0.35));
+  pointer-events: none;
 }
 
 .mg-nsfw {
@@ -258,6 +273,11 @@ button.mg-transition {
   transform: translateX(-50%);
 }
 
+.mg-toast-action {
+  display: block;
+  margin: 8px auto 0;
+}
+
 .mg-bright {
   display: flex;
   align-items: center;
@@ -315,4 +335,77 @@ button.mg-transition {
   border-radius: 50%;
   background: var(--tint);
   vertical-align: 2px;
+}
+
+/* Manhwa › Downloads (chapter-downloads.tsx, downloads-screen.tsx) */
+.mg-dl-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 8px;
+  color: var(--label-3);
+}
+
+.mg-dl-mark.is-saved {
+  color: var(--green);
+}
+
+.mg-dl-mark.is-running {
+  color: var(--tint);
+}
+
+.mg-dl-mark.is-failed {
+  color: var(--red, #ff3b30);
+}
+
+.mg-dl-ring {
+  transform: rotate(-90deg);
+}
+
+.mg-dl-ring circle {
+  fill: none;
+  stroke-width: 2.5;
+}
+
+.mg-dl-ring-track {
+  stroke: var(--fill-3, rgba(120, 120, 128, 0.24));
+}
+
+.mg-dl-ring-fill {
+  stroke: currentColor;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 300ms linear;
+}
+
+.mg-select-bar {
+  position: absolute;
+  right: var(--gutter);
+  bottom: calc(var(--safe-bottom) + 14px);
+  left: var(--gutter);
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 58px;
+  padding: 0 8px;
+  border-radius: 18px;
+  background: var(--bg-elevated, var(--bg-2));
+  box-shadow: var(--shadow-float);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+}
+
+.mg-dl-cover {
+  flex: none;
+  width: 34px;
+  height: 51px;
+  border-radius: 6px;
+}
+
+.mg-dl-row.is-failed .row-subtitle {
+  color: var(--red, #ff3b30);
 }

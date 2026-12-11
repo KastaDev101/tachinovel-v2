@@ -54,19 +54,18 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "consumeRecovery", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "playVideo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "videoCaps", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setSmoothMotion", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setPrivacyCover", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadFiles", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "cancelDownload", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "deleteDownload", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadsUsage", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadsDir", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "enhanceVideo", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "cancelEnhance", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "videoInfo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "downloadStatus", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "activeDownloads", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "powerState", returnType: CAPPluginReturnPromise),
-        CAPPluginMethod(name: "enhanceCleanup", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "downloadsCleanup", returnType: CAPPluginReturnPromise),
     ]
 
     /// Navigation guard for the app's web view (defense in depth: chapter HTML is sanitized and the CSP
@@ -107,8 +106,8 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Browse › Galleries: plays an https stream that needs request headers in the native full-screen player
     /// (GalleryVideo.swift), or a saved download (a file:// inside GalleryDownloads, no headers). `retag`: an https
-    /// MP4 tagged 'hev1' is renamed to 'hvc1' on the way in (GalleryRetag.swift). Resolves with
-    /// { position, duration } in seconds when the player is closed.
+    /// MP4 tagged 'hev1' is renamed to 'hvc1' on the way in (GalleryRetag.swift). `fill`: the page's Fill / Fit
+    /// choice (VideoFit). Resolves with { position, duration, fill } (seconds; the choice at close) when it closes.
     @objc func playVideo(_ call: CAPPluginCall) {
         let url: URL
         switch TachiNativePlugin.videoURL(call.getString("url")) {
@@ -127,6 +126,7 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         let startAt = call.getDouble("startAt") ?? 0
         let upscale = call.getBool("upscale", true)
         let retag = !url.isFileURL && call.getBool("retag", false)
+        let fill = call.getBool("fill")
         let bridge = self.bridge
         let sentHeaders = headers
         let events = PluginEvents(self)
@@ -147,11 +147,12 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 let onProgress: (Double, Double) -> Void = { position, duration in
                     events.send("galleryVideoProgress", ["position": position, "duration": duration])
                 }
+                // fill: the Fill / Fit choice when it closed (a pinch in the player may have changed it).
                 let onClose: (Double, Double) -> Void = { position, duration in
-                    call.resolve(["position": position, "duration": duration])
+                    call.resolve(["position": position, "duration": duration, "fill": VideoFit.fill])
                 }
-                GalleryVideo.present(from: presenter, url: url, headers: sentHeaders, startAt: startAt,
-                                     upscale: upscale, retag: retag, onProgress: onProgress, onClose: onClose)
+                GalleryVideo.present(from: presenter, url: url, headers: sentHeaders, startAt: startAt, upscale: upscale,
+                                     retag: retag, fill: fill, onProgress: onProgress, onClose: onClose)
             }
         }
     }
@@ -184,7 +185,7 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
     /// calling it again resumes. Several ids may run at once (the page's queue picks how many). `cellular: false`:
     /// Wi-Fi only; `parallel`: HLS pieces fetched at once (1-4). Emits "galleryDownloadProgress"
     /// { id, done, total, fraction, bytes (received by this call so far) } at most ~4 times a
-    /// second; resolves { dir, files: [{ name, path, bytes, convert?, problem? }], skipped: [{ name, code, message }] }.
+    /// second; resolves { dir, files: [{ name, path, bytes, problem? }], skipped: [{ name, code, message }] }.
     /// `hls: true`: an .m3u8 stream saved as one MP4 (GalleryHLS.swift, else GalleryHLSFallback.swift); a protected,
     /// live or unreadable stream is skipped (listed in `skipped`) and the other files still download. Any other
     /// failure keeps what was saved and rejects; a second call for a running id rejects BUSY.
@@ -228,7 +229,6 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
             case .success(let saved):
                 let files = saved.files.map { file -> [String: Any] in
                     var out: [String: Any] = ["name": file.name, "path": file.path, "bytes": Int(file.bytes)]
-                    if file.convert { out["convert"] = true }
                     if let problem = file.problem { out["problem"] = problem }
                     return out
                 }
@@ -243,7 +243,7 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     /// Stops a running download (its downloadFiles call rejects CANCELLED). Its folder is deleted, unless `keep`
-    /// (files saved so far stay, for a later resume) or the enhancer is working on that post. Emits
+    /// (files saved so far stay, for a later resume). Emits
     /// "galleryDownloadCancelled" { id, keep, deleted } (the page's queue drops a waiting post on it).
     @objc func cancelDownload(_ call: CAPPluginCall) {
         guard let id = GalleryDownloadStore.cleanId(call.getString("id")) else {
@@ -252,59 +252,19 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
         let keep = call.getBool("keep", false)
         let events = PluginEvents(self)
-        GalleryDownloader.shared.cancel(id: id, keep: keep, force: false) { deleted in
+        GalleryDownloader.shared.cancel(id: id, keep: keep) { deleted in
             events.send("galleryDownloadCancelled", ["id": id, "keep": keep, "deleted": deleted])
             call.resolve()
         }
     }
 
-    /// Deletes a saved download's folder (a running download or enhance for that id is cancelled first).
+    /// Deletes a saved download's folder (a running download for that id is cancelled first).
     @objc func deleteDownload(_ call: CAPPluginCall) {
         guard let id = GalleryDownloadStore.cleanId(call.getString("id")) else {
             call.reject("A download id is required", "INVALID_ARGS")
             return
         }
-        GalleryEnhancer.shared.cancel(id: id)
-        GalleryDownloader.shared.cancel(id: id, keep: false, force: true) { _ in call.resolve() }
-    }
-
-    /// ERO › Downloads › Enhance (GalleryEnhance.swift): upscales a saved video to `target` ("4k" | "1440p") and makes
-    /// it `fps` (60 | 120) frames a second when it is slower, replacing the file only after the new one plays. Emits
-    /// "galleryEnhanceProgress" { id, name, fraction }; resolves { bytes, width, height, fps, method } (method "none":
-    /// already there, untouched). Rejects BUSY (another runs), CANCELLED, HOT, LOW_POWER, BACKGROUND (try again later),
-    /// UNSUPPORTED, NOT_FOUND, SAVE_FAILED or FAILED; the original is kept on every failure.
-    @objc func enhanceVideo(_ call: CAPPluginCall) {
-        guard let id = GalleryDownloadStore.cleanId(call.getString("id")), let name = call.getString("name"), GalleryDownloadStore.isPlainName(name) else {
-            call.reject("A download id and a plain file name are required", "INVALID_ARGS")
-            return
-        }
-        guard let target = EnhanceTarget(rawValue: call.getString("target") ?? "1440p") else {
-            call.reject("target must be 4k or 1440p", "INVALID_ARGS")
-            return
-        }
-        let fps = call.getInt("fps") == 120 ? 120 : 60
-        let events = PluginEvents(self)
-        let request = EnhanceRequest(id: id, name: name, target: target, fps: fps, convert: call.getBool("convert", false))
-        GalleryEnhancer.shared.start(request, progress: { fraction in
-            events.send("galleryEnhanceProgress", ["id": id, "name": name, "fraction": fraction])
-        }, completion: { result in
-            switch result {
-            case .success(let done):
-                call.resolve(["bytes": Int(done.bytes), "width": done.width, "height": done.height, "fps": done.fps, "method": done.method])
-            case .failure(let problem):
-                call.reject(problem.message, problem.code)
-            }
-        })
-    }
-
-    /// Stops a running enhanceVideo for download `id` (it rejects CANCELLED; the original stays).
-    @objc func cancelEnhance(_ call: CAPPluginCall) {
-        guard let id = GalleryDownloadStore.cleanId(call.getString("id")) else {
-            call.reject("A download id is required", "INVALID_ARGS")
-            return
-        }
-        GalleryEnhancer.shared.cancel(id: id)
-        call.resolve()
+        GalleryDownloader.shared.cancel(id: id, keep: false) { _ in call.resolve() }
     }
 
     /// A saved video's encoded size, length (s) and frame rate: { width, height, duration, fps }.
@@ -313,7 +273,7 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("A download id and a plain file name are required", "INVALID_ARGS")
             return
         }
-        GalleryEnhancer.shared.info(id: id, name: name) { result in
+        GalleryVideoFacts.read(id: id, name: name) { result in
             switch result {
             case .success(let facts):
                 call.resolve(["width": facts.width, "height": facts.height, "duration": facts.duration.isFinite ? facts.duration : 0, "fps": facts.fps])
@@ -340,16 +300,24 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
-    /// Browse › Galleries: what the native player can do here (upscale = SuperRes.swift runs on this phone; enhance =
-    /// an AI scaler for GalleryEnhance.swift; maxFps = the screen's top refresh rate, 120 on ProMotion screens).
+    /// Browse › Galleries: what the native players can do here (SuperRes.swift): upscale = live sharpening; smooth =
+    /// live frame smoothing to 60 fps; smoothOn = the Smooth Motion setting (VideoSmooth, default on); maxFps = the
+    /// screen's top refresh rate, 120 on ProMotion screens.
     @objc func videoCaps(_ call: CAPPluginCall) {
         let bridge = self.bridge
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 let fps = bridge?.viewController?.view.window?.windowScene?.screen.maximumFramesPerSecond ?? 60
-                call.resolve(["upscale": SuperRes.isAvailable, "enhance": EnhanceScalers.aiAvailable, "maxFps": fps])
+                call.resolve(["upscale": SuperRes.isAvailable, "smooth": VideoSmooth.isAvailable, "smoothOn": VideoSmooth.isOn, "maxFps": fps])
             }
         }
+    }
+
+    /// ERO › Smooth Motion (60 fps): turns live frame smoothing on or off in every native player (stored natively,
+    /// shared with the anime player's Picture menu). Resolves { on }.
+    @objc func setSmoothMotion(_ call: CAPPluginCall) {
+        VideoSmooth.isOn = call.getBool("on", true)
+        call.resolve(["on": VideoSmooth.isOn])
     }
 
     /// Browse › Galleries: blur the app in the app switcher while a gallery screen is open (PrivacyShield.swift).

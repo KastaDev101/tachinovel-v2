@@ -14,6 +14,9 @@
 import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
 import type { MediaHostDeps } from '../media/host.ts';
 import { RateGroup, type RateTimer } from '../media/rate.ts';
+import { bundledIdMatches, installBundled, readRetired } from '../bundled-install.ts';
+import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } from '../bundled-icons.ts';
+import { AnimeDownloads } from './downloads.ts';
 import { isAnimeSourceError } from './errors.ts';
 import { cleanSkips, displayTitle, isWatched } from './playback.ts';
 import { parseSubtitle, parseThumbnails, toWebVtt, type SubtitleFormat } from './subtitles.ts';
@@ -95,7 +98,9 @@ export const DEFAULT_SETTINGS: AnimeSettings = {
   countdown: 5,
   qualityWifi: 'auto',
   qualityCellular: '720',
-  adult: false,
+  adult: true,
+  downloadQuality: '1080',
+  downloadWifiOnly: true,
 };
 
 export class AnimeError extends Error {
@@ -139,6 +144,13 @@ class JsonFile<T extends { schemaVersion: 1 }> {
       return v;
     })();
     return this.loading;
+  }
+
+  /** Forget the copy in memory (a backup restore rewrote the file). */
+  async reset(): Promise<void> {
+    await this.writing?.catch(() => undefined);
+    this.value = null;
+    this.loading = null;
   }
 
   async save(): Promise<void> {
@@ -202,6 +214,8 @@ export class AnimeService {
   private readonly sourcesById = new Map<string, Promise<AnimeSource>>();
   private readonly rates = new Map<string, RateGroup>();
   private bundledSync: Promise<number> | null = null;
+  /** Packed source icons (public/anime-sources/icons.json), read once. */
+  private bundledIcons: BundledIconMap | null = null;
   private readonly library: JsonFile<{ schemaVersion: 1; entries: Record<AnimeRef, AnimeLibraryEntry> }>;
   private readonly progress: JsonFile<{ schemaVersion: 1; series: Record<AnimeRef, AnimeSeriesProgress> }>;
   private readonly history: JsonFile<{ schemaVersion: 1; entries: AnimeHistoryEntry[] }>;
@@ -211,9 +225,25 @@ export class AnimeService {
   private readonly thumbs = new Lru<Promise<AnimeThumb[]>>(12);
   private readonly aniskip = new Lru<Promise<AnimeSkip[]>>(60);
   private readonly recentCache = new Map<string, { at: number; list: Promise<AnimeAiring[]> }>();
+  /** Saved episodes and the download queue (downloads.ts). */
+  readonly downloads: AnimeDownloads;
+
+  /** A backup restore rewrote the files: read them again. */
+  async reloadState(): Promise<void> {
+    for (const f of [this.library, this.progress, this.history, this.prefs, this.settingsFile]) await f.reset();
+  }
 
   constructor(d: AnimeServiceDeps) {
     this.d = d;
+    this.downloads = new AnimeDownloads({
+      local: d.local,
+      now: () => d.now(),
+      log: (level, message) => d.log(level, message),
+      settings: () => this.settings(),
+      prefsGet: (sourceId, key) => this.prefsGet(sourceId, key),
+      streams: (args) => this.streams(args),
+      subtitle: (sourceId, url, headers) => this.subtitle(sourceId, url, headers),
+    });
     this.library = new JsonFile(d.synced, LIBRARY, () => ({ schemaVersion: 1, entries: {} }));
     this.progress = new JsonFile(d.synced, PROGRESS, () => ({ schemaVersion: 1, series: {} }));
     this.history = new JsonFile(d.synced, HISTORY, () => ({ schemaVersion: 1, entries: [] }));
@@ -245,8 +275,17 @@ export class AnimeService {
 
   async sources(): Promise<AnimeSourceInfo[]> {
     await this.syncBundled();
-    return (await this.index()).map(({ file: _file, ...info }) => info);
+    return (await this.index()).map(({ file: _file, ...info }) => markBundledIcon(info, this.packedIcons()));
   }
+  private packedIcons(): BundledIconMap {
+    return (this.bundledIcons ??= readBundledIcons(this.d.readBundled?.bind(this.d)));
+  }
+
+  /** The packed source pictures (anime.icons): asked once per page load; the source list only marks who has one. */
+  icons(): { icons: Record<string, string> } {
+    return iconsReply(this.packedIcons());
+  }
+
 
   private build(code: string, label: string): AnimeSource {
     let group: RateGroup | null = null;
@@ -349,24 +388,33 @@ export class AnimeService {
       }
       const files = (Array.isArray(names) ? names : []).filter((n): n is string => typeof n === 'string' && /^[A-Za-z0-9._-]{1,80}\.js$/.test(n)).slice(0, 50);
       const items = files.map((f) => [f, read(f)] as const).filter((x): x is readonly [string, string] => typeof x[1] === 'string');
-      const fingerprint = this.d.sha256Hex ? this.d.sha256Hex(items.map(([f, c]) => `${f}\n${c}`).join('\n\u0000')) : `${items.length}:${items.reduce((n, [, c]) => n + c.length, 0)}`;
       const stored = await this.d.local.readText(BUNDLED).catch(() => null);
-      try {
-        if (stored && (JSON.parse(stored) as { fingerprint?: string }).fingerprint === fingerprint) return 0;
-      } catch {
-        // a damaged marker: install again
-      }
-      let installed = 0;
-      for (const [f, content] of items) {
-        try {
-          if (await this.add({ code: content }, { silent: true })) installed++;
-        } catch (err) {
-          this.d.log('warn', `anime: bundled source ${f} not installed: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
+      const { installed, failed, removed, marker } = await installBundled({
+        items,
+        listed: files,
+        retired: readRetired(read),
+        stored,
+        ...(this.d.sha256Hex ? { hash: (t: string) => this.d.sha256Hex?.(t) ?? '' } : {}),
+        install: async (_f, content) => (await this.add({ code: content }, { silent: true }))?.id ?? false,
+        // A source parked out of the app file is uninstalled (a copy the user replaced by hand stays); the watch list,
+        // progress and history are kept.
+        uninstall: async (f, info) => {
+          const rows = (await this.index()).filter((r) => (info.sourceId ? r.id === info.sourceId : info.legacy && bundledIdMatches(f, r.id)));
+          for (const row of rows) {
+            const stored = await this.d.local.readText(row.file).catch(() => null);
+            if (stored !== null && info.matches(stored) === false) continue;
+            await this.remove(row.id);
+            this.d.log('info', `anime: ${row.id} left the app file: uninstalled`);
+          }
+          return true;
+        },
+        onError: (f, err) => this.d.log('warn', `anime: bundled source ${f} not installed: ${err instanceof Error ? err.message : String(err)}`),
+        now: this.d.now(),
+      });
+      if (!marker) return 0;
       this.d.local.mkdirp('anime');
-      await this.d.local.writeText(BUNDLED, JSON.stringify({ fingerprint, at: this.d.now(), files }));
-      this.d.log('info', `anime: ${installed} bundled source(s) installed or updated`);
+      await this.d.local.writeText(BUNDLED, JSON.stringify(marker));
+      this.d.log('info', `anime: ${installed} bundled source(s) installed or updated${removed ? `, ${removed} removed` : ''}${failed ? `, ${failed} failed (tried again next launch)` : ''}`);
       return installed;
     })().catch((err: unknown) => {
       this.d.log('warn', `anime: bundled sources failed: ${String(err)}`);
@@ -691,7 +739,7 @@ export class AnimeService {
 
   async progressMark(sourceId: string, key: string, episodes: unknown, watched: boolean): Promise<{ changed: number }> {
     const ref = animeRef(needString(sourceId, 'sourceId'), needString(key, 'key'));
-    const nums = (Array.isArray(episodes) ? episodes : []).filter((n): n is number => typeof n === 'number' && Number.isFinite(n)).slice(0, 5000);
+    const nums = (Array.isArray(episodes) ? episodes : []).filter((n): n is number => typeof n === 'number' && Number.isFinite(n)).slice(0, 20_000);
     const all = await this.progress.get();
     const series = (all.series[ref] ??= { episodes: {} });
     let changed = 0;
@@ -799,11 +847,12 @@ export class AnimeService {
     const p = isObj(patch) ? patch : {};
     const q = (v: unknown): v is AnimeSettings['qualityWifi'] => v === 'auto' || v === '1080' || v === '720' || v === '480';
     if (p.audio === 'sub' || p.audio === 'dub') s.audio = p.audio;
-    for (const k of ['subtitles', 'autoSkipIntro', 'autoSkipOutro', 'autoNext', 'adult'] as const) if (typeof p[k] === 'boolean') s[k] = p[k];
+    for (const k of ['subtitles', 'autoSkipIntro', 'autoSkipOutro', 'autoNext', 'adult', 'downloadWifiOnly'] as const) if (typeof p[k] === 'boolean') s[k] = p[k];
     if (typeof p.subLang === 'string' && p.subLang.length <= 20) s.subLang = p.subLang;
     if (typeof p.countdown === 'number' && Number.isFinite(p.countdown)) s.countdown = Math.max(3, Math.min(15, Math.round(p.countdown)));
     if (q(p.qualityWifi)) s.qualityWifi = p.qualityWifi;
     if (q(p.qualityCellular)) s.qualityCellular = p.qualityCellular;
+    if (q(p.downloadQuality)) s.downloadQuality = p.downloadQuality;
     if (isObj(p.style)) {
       const st = { ...DEFAULT_SETTINGS.style, ...(isObj(s.style) ? s.style : {}) };
       const v = p.style;

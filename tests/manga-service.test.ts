@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { FileStore } from '@v1/shared/contracts/platform.ts';
 import * as lib from '../src/core/lazy/manga-host.ts';
 import { MangaService, mangaWireError, type MangaServiceDeps } from '../src/core/manga/service.ts';
-import { demoAix, fakeSite } from './helpers/aidoku-demo-source.ts';
+import { DEMO_FILTERS, DEMO_SOURCE_JSON, demoAix, demoSourceWasm, fakeSite, makeZip } from './helpers/aidoku-demo-source.ts';
 
 function store(): FileStore & { files: Map<string, string> } {
   const files = new Map<string, string>();
@@ -241,5 +241,164 @@ describe('MangaService', () => {
     const next = setup({ bundled, local: first.local });
     expect(await next.svc.syncBundled()).toBe(0);
     expect((await next.svc.sources()).map((s) => s.id).sort()).toEqual(['test.demo', 'test.js']);
+  });
+
+  it('a packed icon (icons.json) is marked in the list and sent once by manga.icons; others keep their own (audit M4)', async () => {
+    const icon = 'data:image/png;base64,iVBORw0KGgoAAAA=';
+    const bundled: Record<string, string> = {
+      'index.json': JSON.stringify(['demo.aix.b64', 'js-demo.js']),
+      'demo.aix.b64': Buffer.from(demoAix()).toString('base64'),
+      'js-demo.js': JS_SOURCE,
+      'icons.json': JSON.stringify({ version: 1, icons: { 'test.js': icon, 'test.svg': 'data:image/svg+xml;base64,PHN2Zz4=' } }),
+    };
+    const { svc, local } = setup({ bundled });
+    const list = await svc.sources();
+    expect(list.find((s) => s.id === 'test.js')?.bundledIcon).toBe(true);
+    expect(JSON.stringify(list)).not.toContain(icon); // every list reply stays small
+    expect(list.find((s) => s.id === 'test.demo')?.bundledIcon).toBeUndefined();
+    expect(svc.icons()).toEqual({ icons: { 'test.js': icon } }); // the SVG one is never packed
+    // Only the answer carries it: the stored index stays small.
+    expect(local.files.get('manga/sources/index.json')).not.toContain(JSON.stringify(icon));
+    // No icons.json (or a broken one): no packed icon.
+    expect((await setup({ bundled: { ...bundled, 'icons.json': '{nope' } }).svc.sources()).find((s) => s.id === 'test.js')?.bundledIcon).toBeUndefined();
+  });
+
+  it('a bundled source that failed is tried again next launch; one removed by hand stays removed; a damaged marker reinstalls', async () => {
+    const bundled: Record<string, string> = {
+      'index.json': JSON.stringify(['demo.aix.b64', 'js-demo.js']),
+      'demo.aix.b64': Buffer.from(demoAix()).toString('base64'),
+      'js-demo.js': JS_SOURCE,
+    };
+    const local = store();
+    const write = local.writeText.bind(local);
+    let failJs = true;
+    local.writeText = (p, t) => (failJs && p === 'manga/sources/test.js.js' ? Promise.reject(new Error('disk full')) : write(p, t));
+    const first = setup({ bundled, local });
+    expect((await first.svc.sources()).map((s) => s.id)).toEqual(['test.demo']);
+    expect(await first.svc.remove('test.demo')).toEqual({ removed: true });
+    failJs = false;
+    const next = setup({ bundled, local });
+    expect(await next.svc.syncBundled()).toBe(1);
+    expect((await next.svc.sources()).map((s) => s.id)).toEqual(['test.js']);
+    expect(await setup({ bundled, local }).svc.syncBundled()).toBe(0);
+    // A damaged marker (the old code's JSON.parse threw and failed the whole sync): install again.
+    local.files.set('manga/bundled.json', '{not json');
+    expect(await setup({ bundled, local }).svc.syncBundled()).toBe(2);
+  });
+});
+
+describe('MangaService: sources that leave the app file (owner parks them)', () => {
+  const JS_TWO = JS_SOURCE.replace("id: 'test.js', name: 'JS Demo'", "id: 'test.two', name: 'JS Two'");
+  const USER_JS = JS_SOURCE.replace("id: 'test.js', name: 'JS Demo'", "id: 'user.own', name: 'Added By Hand'");
+  const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
+  it('uninstalls a bundled source whose file left; user-added sources and the library series (with progress) stay', async () => {
+    const bundled: Record<string, string> = { 'index.json': JSON.stringify(['js-demo.js', 'js-two.js']), 'js-demo.js': JS_SOURCE, 'js-two.js': JS_TWO };
+    const first = setup({ bundled });
+    expect((await first.svc.sources()).map((s) => s.id).sort()).toEqual(['test.js', 'test.two']);
+    await first.svc.add({ code: USER_JS });
+    await first.svc.libraryAdd('test.two', { key: 'k1', title: 'Parked Series' });
+    await first.svc.progressSet({ sourceId: 'test.two', key: 'k1', chapter: { key: 'j1', number: 1 }, page: 4, pages: 10 });
+    await flush();
+    // The next app file no longer carries js-two.js.
+    const next = setup({ bundled: { 'index.json': JSON.stringify(['js-demo.js']), 'js-demo.js': JS_SOURCE }, local: first.local, synced: first.synced });
+    expect((await next.svc.sources()).map((s) => s.id).sort()).toEqual(['test.js', 'user.own']);
+    expect(next.local.files.has('manga/sources/test.two.js')).toBe(false);
+    const lib = await next.svc.libraryGet();
+    expect(lib.entries.find((e) => e.sourceId === 'test.two')).toMatchObject({ key: 'k1', title: 'Parked Series' });
+    expect((await next.svc.progressGet('test.two', 'k1')).chapters['j1']).toMatchObject({ page: 4 });
+    // The launch after: nothing left to do, the user's own source is still there.
+    const again = setup({ bundled: { 'index.json': JSON.stringify(['js-demo.js']), 'js-demo.js': JS_SOURCE }, local: first.local, synced: first.synced });
+    expect(await again.svc.syncBundled()).toBe(0);
+    expect((await again.svc.sources()).map((s) => s.id).sort()).toEqual(['test.js', 'user.own']);
+  });
+
+  it('keeps a bundled source the user replaced by hand when its file leaves', async () => {
+    const bundled: Record<string, string> = { 'index.json': JSON.stringify(['js-demo.js', 'js-two.js']), 'js-demo.js': JS_SOURCE, 'js-two.js': JS_TWO };
+    const first = setup({ bundled });
+    await first.svc.sources();
+    await first.svc.add({ code: JS_TWO.replace("version: '1.0'", "version: '2.0'") });
+    const next = setup({ bundled: { 'index.json': JSON.stringify(['js-demo.js']), 'js-demo.js': JS_SOURCE }, local: first.local });
+    expect((await next.svc.sources()).find((s) => s.id === 'test.two')?.version).toBe('2.0');
+  });
+
+  it('Aidoku packages too: a parked one is uninstalled (wrapped base64 compares by bytes); one replaced by hand stays (audit L2)', async () => {
+    const b64 = Buffer.from(demoAix()).toString('base64');
+    const wrapped = `${b64.replace(/.{76}/g, '$&\n')}\n`; // line breaks in the packed text, as some tools write it
+    const parkedApp = { 'index.json': JSON.stringify(['js-demo.js']), 'js-demo.js': JS_SOURCE };
+    const first = setup({ bundled: { 'index.json': JSON.stringify(['demo.aix.b64', 'js-demo.js']), 'demo.aix.b64': wrapped, 'js-demo.js': JS_SOURCE } });
+    expect((await first.svc.sources()).map((s) => s.id).sort()).toEqual(['test.demo', 'test.js']);
+    const next = setup({ bundled: parkedApp, local: first.local });
+    expect((await next.svc.sources()).map((s) => s.id)).toEqual(['test.js']);
+    // Replaced by hand with another package (same id): kept when the packed one leaves.
+    const own = makeZip({
+      'Payload/source.json': JSON.stringify(DEMO_SOURCE_JSON),
+      'Payload/filters.json': JSON.stringify(DEMO_FILTERS),
+      'Payload/main.wasm': demoSourceWasm(),
+      'Payload/notes.txt': 'my own build',
+    });
+    const mine = setup({ bundled: { 'index.json': JSON.stringify(['demo.aix.b64', 'js-demo.js']), 'demo.aix.b64': b64, 'js-demo.js': JS_SOURCE } });
+    await mine.svc.sources();
+    await mine.svc.add({ aixBase64: Buffer.from(own).toString('base64') }, { silent: true });
+    const later = setup({ bundled: parkedApp, local: mine.local });
+    expect((await later.svc.sources()).map((s) => s.id).sort()).toEqual(['test.demo', 'test.js']);
+  });
+
+  it('an older marker (no ids): the parked file maps to its source by name; other sources stay', async () => {
+    const local = store();
+    const first = setup({ local });
+    const parked = JS_SOURCE.replace("id: 'test.js', name: 'JS Demo'", "id: 'msite99-manga', name: 'Parked'");
+    await first.svc.add({ code: parked });
+    await first.svc.add({ code: USER_JS });
+    await first.svc.add({ code: JS_SOURCE });
+    // What builds up to 415 wrote: a fingerprint and the file list only.
+    local.files.set('manga/bundled.json', JSON.stringify({ fingerprint: 'old', at: 1, files: ['js-demo.js', 'msite99.js'] }));
+    const next = setup({ local, bundled: { 'index.json': JSON.stringify(['js-demo.js']), 'js-demo.js': JS_SOURCE } });
+    expect((await next.svc.sources()).map((s) => s.id).sort()).toEqual(['test.js', 'user.own']);
+    expect(JSON.parse(local.files.get('manga/bundled.json') ?? '{}')).toMatchObject({ v: 2, ids: { 'js-demo.js': 'test.js' } });
+  });
+
+  it('an adapter marked trial passes trial / trialRank into the source info (Candidates); others carry neither', async () => {
+    const { svc } = setup();
+    await svc.add({ code: JS_SOURCE.replace("id: 'test.js', name: 'JS Demo'", "id: 'msite97-manga', name: 'Cand', trial: true, trialRank: 3") });
+    await svc.add({ code: JS_SOURCE.replace("id: 'test.js', name: 'JS Demo'", "id: 'msite96-manga', name: 'NoRank', trial: true, trialRank: 'x'") });
+    await svc.add({ code: JS_SOURCE });
+    const list = await svc.sources();
+    expect(list.find((s) => s.id === 'msite97-manga')).toMatchObject({ trial: true, trialRank: 3 });
+    expect(list.find((s) => s.id === 'msite96-manga')).toMatchObject({ trial: true });
+    expect(list.find((s) => s.id === 'msite96-manga')?.trialRank).toBeUndefined();
+    expect(list.find((s) => s.id === 'test.js')?.trial).toBeUndefined();
+  });
+
+  it('retired.json: a source parked before the marker knew it is uninstalled once; a copy added by hand later stays', async () => {
+    const local = store();
+    const first = setup({ local });
+    const parked = JS_SOURCE.replace("id: 'test.js', name: 'JS Demo'", "id: 'msite98-manga', name: 'Parked Early'");
+    await first.svc.add({ code: parked });
+    await first.svc.add({ code: USER_JS });
+    await first.svc.add({ code: JS_SOURCE });
+    await first.svc.libraryAdd('msite98-manga', { key: 'k9', title: 'Kept Series' });
+    await flush();
+    // Build 415 wrote a marker for an app file that already lacked msite98.js (it never lists it).
+    local.files.set('manga/bundled.json', JSON.stringify({ fingerprint: 'same-app-file', at: 1, files: ['js-demo.js'] }));
+    const app = { 'index.json': JSON.stringify(['js-demo.js']), 'retired.json': JSON.stringify(['msite98.js', '../bad.js']), 'js-demo.js': JS_SOURCE };
+    const next = setup({ local, synced: first.synced, bundled: app });
+    expect((await next.svc.sources()).map((s) => s.id).sort()).toEqual(['test.js', 'user.own']);
+    expect((await next.svc.libraryGet()).entries.find((e) => e.sourceId === 'msite98-manga')).toMatchObject({ key: 'k9', title: 'Kept Series' });
+    expect(JSON.parse(local.files.get('manga/bundled.json') ?? '{}')).toMatchObject({ v: 2, retired: ['msite98.js'] });
+    // The owner adds it again by hand: the next launches (same or a new app file) leave it alone.
+    const hand = setup({ local, synced: first.synced, bundled: app });
+    await hand.svc.add({ code: parked });
+    expect(await setup({ local, bundled: app }).svc.syncBundled()).toBe(0);
+    const newer = { ...app, 'index.json': JSON.stringify(['js-demo.js', 'js-two.js']), 'js-two.js': JS_TWO };
+    expect((await setup({ local, bundled: newer }).svc.sources()).map((s) => s.id).sort()).toEqual(['msite98-manga', 'test.js', 'test.two', 'user.own']);
+  });
+
+  it('an unreadable file that is still listed is not uninstalled', async () => {
+    const bundled: Record<string, string> = { 'index.json': JSON.stringify(['js-demo.js', 'js-two.js']), 'js-demo.js': JS_SOURCE, 'js-two.js': JS_TWO };
+    const first = setup({ bundled });
+    await first.svc.sources();
+    const next = setup({ bundled: { 'index.json': bundled['index.json'] ?? '', 'js-demo.js': JS_SOURCE }, local: first.local });
+    expect((await next.svc.sources()).map((s) => s.id).sort()).toEqual(['test.js', 'test.two']);
   });
 });

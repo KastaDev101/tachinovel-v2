@@ -185,11 +185,70 @@ describe('anime sources', () => {
     const b = setup({ bundled, local });
     expect(await b.svc.sources()).toEqual([]);
   });
+
+  it('a packed source that leaves the app file is uninstalled; a user-added one and the library show (with progress) stay', async () => {
+    const local = store();
+    const synced = store();
+    const a = setup({ bundled: { 'index.json': JSON.stringify(['demo-site.js']), 'demo-site.js': ADAPTER }, local, synced });
+    expect((await a.svc.sources()).map((s) => s.id)).toEqual(['demo-site']);
+    await a.svc.add({ code: ADAPTER.replace(/id: 'demo-site'/g, "id: 'own-site'") });
+    await a.svc.libraryAdd('demo-site', { key: 'k', title: { english: 'Kept Show' }, ids: {}, status: 'FINISHED', episodes: 3 });
+    await a.svc.progressSet({ sourceId: 'demo-site', key: 'k', episode: 1, position: 600, duration: 1440 });
+    const b = setup({ bundled: { 'index.json': '[]', 'retired.json': JSON.stringify(['demo-site.js']) }, local, synced });
+    expect((await b.svc.sources()).map((s) => s.id)).toEqual(['own-site']);
+    expect((await b.svc.libraryGet()).entries.find((e) => e.sourceId === 'demo-site')).toMatchObject({ key: 'k', name: 'Kept Show' });
+    expect((await b.svc.progressGet('demo-site', 'k')).episodes['1']?.position).toBe(600);
+  });
+
+  it('a packed icon (icons.json) is marked in the list and sent once by anime.icons, read once per launch (audit M4)', async () => {
+    const icon = 'data:image/png;base64,iVBORw0KGgoAAAA=';
+    let reads = 0;
+    const bundled = { 'index.json': JSON.stringify(['demo-site.js']), 'demo-site.js': ADAPTER, 'icons.json': JSON.stringify({ version: 1, icons: { 'demo-site': icon } }) };
+    const counted = new Proxy(bundled, { get: (t, k: string) => (k === 'icons.json' && (reads += 1), t[k as keyof typeof t]) });
+    const { svc } = setup({ bundled: counted });
+    const first = (await svc.sources())[0];
+    expect(first?.bundledIcon).toBe(true);
+    expect(JSON.stringify(first)).not.toContain('base64'); // the list stays small
+    expect(svc.icons()).toEqual({ icons: { 'demo-site': icon } });
+    await svc.sources();
+    expect(reads).toBe(1);
+    // Without a packed icon the source has none (the letter badge shows).
+    const plain = await setup({ bundled: { 'index.json': bundled['index.json'], 'demo-site.js': ADAPTER } }).svc.sources();
+    expect(plain[0]?.icon).toBeUndefined();
+    expect(plain[0]?.bundledIcon).toBeUndefined();
+  });
+
+  it('a packed source that failed to install is tried again next launch; one removed by hand stays removed', async () => {
+    const local = store();
+    const write = local.writeText.bind(local);
+    let failTwo = true;
+    local.writeText = (p, t) => (failTwo && p === 'anime/sources/demo-two.js' ? Promise.reject(new Error('disk full')) : write(p, t));
+    const bundled = { 'index.json': JSON.stringify(['demo-site.js', 'demo-two.js']), 'demo-site.js': ADAPTER, 'demo-two.js': ADAPTER.replace("id: 'demo-site'", "id: 'demo-two'") };
+    const a = setup({ bundled, local });
+    expect((await a.svc.sources()).map((s) => s.id)).toEqual(['demo-site']);
+    expect(JSON.parse(local.files.get('anime/bundled.json') ?? '{}')).not.toHaveProperty('fingerprint');
+    expect(await a.svc.remove('demo-site')).toEqual({ removed: true });
+    failTwo = false;
+    const b = setup({ bundled, local });
+    expect(await b.svc.syncBundled()).toBe(1);
+    expect((await b.svc.sources()).map((s) => s.id)).toEqual(['demo-two']);
+    expect(JSON.parse(local.files.get('anime/bundled.json') ?? '{}')).toHaveProperty('fingerprint');
+    const c = setup({ bundled, local });
+    expect(await c.svc.syncBundled()).toBe(0);
+  });
+
+  it('a damaged packed-sources marker installs again', async () => {
+    const local = store();
+    local.files.set('anime/bundled.json', '{not json');
+    const a = setup({ bundled: { 'index.json': JSON.stringify(['demo-site.js']), 'demo-site.js': ADAPTER }, local });
+    expect(await a.svc.syncBundled()).toBe(1);
+  });
 });
 
 describe('anime browse', () => {
   it('pages the catalogue by cursor, drops duplicates and broken rows, cleans URLs and ids', async () => {
     const { svc } = await installed();
+    await svc.setSettings({ adult: false });
     const p1 = await svc.list({ sourceId: 'demo-site' });
     expect(p1.items).toHaveLength(10); // the site's page of 10 (adult hidden by the sent filter), duplicate and keyless row dropped
     expect(p1).toMatchObject({ hasNext: true, next: '10' });
@@ -204,6 +263,7 @@ describe('anime browse', () => {
 
   it('passes only declared filters, in their shape; adult titles only with the setting on', async () => {
     const { svc, log } = await installed();
+    await svc.setSettings({ adult: false });
     await svc.list({ sourceId: 'demo-site', filters: { genres: ['Action'], year: [2026, 2021], nope: 'x', sort: 'score' } as never });
     const f = JSON.parse(new URL(log[log.length - 1] as string).searchParams.get('f') ?? '{}') as Record<string, unknown>;
     expect(f).toEqual({ sort: 'score', genres: ['Action'], year: [2021, 2026], adult: 'false' });
@@ -373,8 +433,11 @@ describe('anime library, progress, history', () => {
     expect(await svc.prefsSet('demo-site', 'a', { audio: 'dub', subLang: 'es', junk: 1 })).toEqual({ audio: 'dub', subLang: 'es' });
     expect(await svc.prefsSet('demo-site', 'a', { audio: 'nope' })).toEqual({ audio: 'dub', subLang: 'es' });
     const s0 = await svc.settings();
-    expect(s0).toMatchObject({ audio: 'sub', subtitles: true, autoNext: true, countdown: 5, adult: false });
-    const s1 = await svc.setSettings({ countdown: 99, qualityWifi: '4k', style: { size: 'large', color: 'red' } });
+    // 18+ titles on by default (Settings › Anime › Show 18+ Titles), downloads at 1080p over Wi-Fi only.
+    expect(s0).toMatchObject({ audio: 'sub', subtitles: true, autoNext: true, countdown: 5, adult: true, downloadQuality: '1080', downloadWifiOnly: true });
+    const s1 = await svc.setSettings({ countdown: 99, qualityWifi: '4k', style: { size: 'large', color: 'red' }, downloadQuality: '8k', downloadWifiOnly: 'yes' });
+    expect(s1).toMatchObject({ downloadQuality: '1080', downloadWifiOnly: true });
+    expect(await svc.setSettings({ downloadQuality: '720', downloadWifiOnly: false })).toMatchObject({ downloadQuality: '720', downloadWifiOnly: false });
     expect(s1.countdown).toBe(15);
     expect(s1.qualityWifi).toBe('auto');
     expect(s1.style).toMatchObject({ size: 'large', color: '#ffffff' });
@@ -399,5 +462,18 @@ describe('anime library, progress, history', () => {
     expect([...synced.files.keys()]).toContain('anime/library.json');
     const b = setup({ synced });
     expect((await b.svc.libraryGet()).entries.map((e) => `${e.key}:${e.list}`)).toEqual(['z:paused']);
+  });
+});
+
+describe('AnimeService: a packed source that leaves the app file', () => {
+  it('is uninstalled on the next launch; a source added by hand stays', async () => {
+    const local = store();
+    const two = ADAPTER.replace("id: 'demo-site'", "id: 'demo-two'");
+    const own = ADAPTER.replace("id: 'demo-site'", "id: 'demo-own'");
+    const a = setup({ bundled: { 'index.json': JSON.stringify(['demo-site.js', 'demo-two.js']), 'demo-site.js': ADAPTER, 'demo-two.js': two }, local });
+    expect((await a.svc.sources()).map((s) => s.id).sort()).toEqual(['demo-site', 'demo-two']);
+    await a.svc.add({ code: own });
+    const b = setup({ bundled: { 'index.json': JSON.stringify(['demo-site.js']), 'demo-site.js': ADAPTER }, local });
+    expect((await b.svc.sources()).map((s) => s.id).sort()).toEqual(['demo-own', 'demo-site']);
   });
 });

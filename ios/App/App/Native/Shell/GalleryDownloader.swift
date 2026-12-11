@@ -8,8 +8,7 @@
 //      time to finish when the app is sent to the background. A stream the in-app route can't read is tried once more
 //      with AVFoundation's own downloader (GalleryHLSFallback.swift) before it is skipped.
 //    - Resume, never wipe: the post's folder is kept; files already saved whole are skipped (a video only when it is
-//      playable); a failure keeps what was saved. Only cancel without `keep` deletes the folder, and never while the
-//      enhancer works on that post.
+//      playable); a failure keeps what was saved. Only cancel without `keep` deletes the folder.
 //    - After the last file, each saved video's format is checked (GalleryNormalize.swift).
 //  All state and every URLSession callback is on `queue`.
 //
@@ -68,6 +67,10 @@ enum GalleryBackgroundEvents {
         case GalleryAssetDownloads.sessionId:
             pending[identifier] = completion
             _ = GalleryAssetDownloads.shared
+            return true
+        case AnimeAssetDownloads.sessionId:
+            pending[identifier] = completion
+            _ = AnimeAssetDownloads.shared
             return true
         default:
             return false
@@ -178,9 +181,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
             jobs[id] = job
             GalleryDownloadHold.set(true)
             emit(job, fileFraction: 0, force: true)
-            let busyName = GalleryEnhancer.shared.busyName(for: id)
             Task { [self] in
-                let found = await GalleryDownloadFolder.check(specs, in: dir, busyName: busyName)
+                let found = await GalleryDownloadFolder.check(specs, in: dir)
                 self.queue.async { [self] in
                     guard jobs[id] === job else { return }
                     job.complete = found.complete
@@ -192,17 +194,16 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         }
     }
 
-    /// Stops a running download for `id` (its call fails with CANCELLED). Without `keep` the folder is deleted, unless
-    /// the enhancer works on that post (`force`: deleted anyway, the post is being removed); with `keep` only
-    /// unfinished leftovers go. `done(deleted)`.
-    func cancel(id: String, keep: Bool, force: Bool, then done: @escaping @Sendable (Bool) -> Void) {
+    /// Stops a running download for `id` (its call fails with CANCELLED). Without `keep` the folder is deleted; with
+    /// `keep` only unfinished leftovers go. `done(deleted)`.
+    func cancel(id: String, keep: Bool, then done: @escaping @Sendable (Bool) -> Void) {
         queue.async { [self] in
             if let job = jobs.removeValue(forKey: id) {
                 stopWork(job)
                 job.completion(.failure(GalleryDownloadFailure(message: "Download cancelled", code: "CANCELLED")))
             }
             if jobs.isEmpty { GalleryDownloadHold.set(false) }
-            let delete = !keep && (force || GalleryEnhancer.shared.busyName(for: id) == nil)
+            let delete = !keep
             if delete {
                 GalleryDownloadStore.removeFolder(for: id)
             } else if let dir = try? GalleryDownloadStore.folder(for: id) {
@@ -223,6 +224,15 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     /// Ids downloading right now.
     func activeIds(then done: @escaping @Sendable ([String]) -> Void) {
         queue.async { [self] in done(Array(jobs.keys).sorted()) }
+    }
+
+    /// Deletes the hidden half-written files cut-off runs left in every download folder but the running ones
+    /// (GalleryDownloadFolder.sweepHalfWritten): `done(removed, bytes)`.
+    func sweepLeftovers(then done: @escaping @Sendable (Int, Int64) -> Void) {
+        queue.async { [self] in
+            let swept = GalleryDownloadFolder.sweepHalfWritten(skip: Set(jobs.keys))
+            done(swept.removed, swept.bytes)
+        }
     }
 
     // MARK: On `queue`
@@ -289,10 +299,9 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     /// Every file saved or skipped: the formats are checked, the manifest marked complete, the call answered.
     private func finishJob(_ job: GalleryDownloadJob) {
         let files = job.done
-        let busyName = GalleryEnhancer.shared.busyName(for: job.id)
         job.progress(job.specs.count, job.specs.count, 0.99, job.doneBytes)
         Task { [self] in
-            let checked = await GalleryNormalize.run(files, busyName: busyName)
+            let checked = await GalleryNormalize.run(files)
             queue.async { [self] in
                 guard jobs[job.id] === job else { return }
                 jobs.removeValue(forKey: job.id)

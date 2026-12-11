@@ -65,14 +65,13 @@ enum GalleryDownloadFolder {
         ["mp4", "m4v", "mov"].contains((name as NSString).pathExtension.lowercased())
     }
 
-    /// Which wanted files are already there. A video that AVFoundation can't load as playable is downloaded again;
-    /// `busyName` (the file the enhancer is working on right now) is never touched.
-    static func check(_ specs: [GalleryDownloadSpec], in dir: URL, busyName: String?) async -> GalleryFolderCheck {
+    /// Which wanted files are already there. A video that AVFoundation can't load as playable is downloaded again.
+    static func check(_ specs: [GalleryDownloadSpec], in dir: URL) async -> GalleryFolderCheck {
         var complete: [String: GalleryDownloadedFile] = [:]
         var redo = Set<String>()
         for spec in specs {
             guard let file = savedFile(dir, spec.name) else { continue }
-            if spec.name == busyName || !isAVVideo(spec.name) {
+            if !isAVVideo(spec.name) {
                 complete[spec.name] = file
                 continue
             }
@@ -89,6 +88,34 @@ enum GalleryDownloadFolder {
         for name in names where name.hasSuffix(".part") {
             try? fm.removeItem(at: dir.appendingPathComponent(name, isDirectory: false))
         }
+    }
+
+    /// A hidden half-written file a cut-off run left: ".<name>.remux.*" / ".<name>.convert.*" (GalleryNormalize.swift)
+    /// or ".<name>.enhancing.*" (the offline Enhance of older builds, removed). Saved files are never hidden
+    /// (savedFile refuses names starting with "."), so this never matches a download itself.
+    static func isHalfWritten(_ name: String) -> Bool {
+        name.hasPrefix(".") && (name.contains(".enhancing.") || name.contains(".remux.") || name.contains(".convert."))
+    }
+
+    /// Deletes the half-written files (isHalfWritten) of every download folder except `skip` (ids running now).
+    /// Returns how many went and their bytes.
+    static func sweepHalfWritten(skip: Set<String>) -> (removed: Int, bytes: Int64) {
+        guard let root = try? GalleryDownloadStore.root() else { return (0, 0) }
+        let fm = FileManager.default
+        var removed = 0
+        var bytes: Int64 = 0
+        for folder in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where !skip.contains(folder) {
+            let dir = root.appendingPathComponent(folder, isDirectory: true)
+            for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where isHalfWritten(name) {
+                let url = dir.appendingPathComponent(name, isDirectory: false)
+                let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+                if (try? fm.removeItem(at: url)) != nil {
+                    removed += 1
+                    bytes += size
+                }
+            }
+        }
+        return (removed, bytes)
     }
 
     /// The whole saved files of a folder (no hidden files, no leftovers).

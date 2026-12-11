@@ -1,5 +1,5 @@
 /**
- * Manhwa reader settings, kept on this device. The reading mode defaults to the series' own way (webtoon strip for
+ * Manhwa reader settings and Show 18+ Titles, kept on this device. The reading mode defaults to the series' own way (webtoon strip for
  * manhwa, right-to-left for manga) unless the user picked one for that series or changed the default.
  */
 import { signal } from '@preact/signals';
@@ -17,12 +17,14 @@ export interface MangaPrefs {
   preload: number;
   tapZones: TapZones;
   keepAwake: boolean;
+  /** Settings › Manhwa › Show 18+ Titles: adult titles and genres on the Browse home and in the recommendations. */
+  adult: boolean;
   /** Per-series mode picked in the reader ("sourceId:key" → mode). */
   perSeries: Record<string, ReaderMode>;
 }
 
 const KEY = 'tachinovel.v2.manga.prefs';
-const DEFAULTS: MangaPrefs = { mode: 'auto', gap: false, preload: 3, tapZones: 'edges', keepAwake: true, perSeries: {} };
+const DEFAULTS: MangaPrefs = { mode: 'auto', gap: false, preload: 3, tapZones: 'edges', keepAwake: true, adult: true, perSeries: {} };
 const MODES: readonly string[] = ['webtoon', 'ltr', 'rtl', 'double'];
 
 export function parsePrefs(raw: string | null): MangaPrefs {
@@ -40,6 +42,7 @@ export function parsePrefs(raw: string | null): MangaPrefs {
     preload: typeof v.preload === 'number' && v.preload >= 1 && v.preload <= 10 ? Math.round(v.preload) : DEFAULTS.preload,
     tapZones: v.tapZones === 'lr' || v.tapZones === 'off' || v.tapZones === 'edges' ? v.tapZones : DEFAULTS.tapZones,
     keepAwake: typeof v.keepAwake === 'boolean' ? v.keepAwake : DEFAULTS.keepAwake,
+    adult: typeof v.adult === 'boolean' ? v.adult : DEFAULTS.adult,
     perSeries: per,
   };
 }

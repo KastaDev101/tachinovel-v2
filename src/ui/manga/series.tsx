@@ -23,6 +23,8 @@ import { NsfwMark, useAsync } from './common.tsx';
 import { mangaCall, mangaChanged, mangaLibrary, mangaLibraryKeys, mangaSources, mangaVersion } from './data.ts';
 import { MODE_LABEL, modeFor, setSeriesMode, type ReaderMode } from './prefs.ts';
 import type { MangaChapter, MangaDetails, MangaLibrary, MangaStatus, MangaSummary } from './types.ts';
+import { verifyThen } from './verify.ts';
+import { ChapterDlMark, chapterDlActions, DownloadSheet, queueSeriesChapters, SelectBar, useChapterSelect, useSeriesDownloads } from './chapter-downloads.tsx';
 
 const ROW_H = 60;
 const STATUS_LABEL: Record<MangaStatus, string> = { ongoing: 'Ongoing', completed: 'Completed', hiatus: 'On Hiatus', cancelled: 'Cancelled', unknown: 'Unknown status' };
@@ -35,6 +37,8 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
   const [expanded, setExpanded] = useState(false);
   const [desc, setDesc] = useState(true);
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [savedOnly, setSavedOnly] = useState(false);
+  const [dlOpen, setDlOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const listWrap = useRef<HTMLDivElement>(null);
@@ -44,10 +48,12 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
   const inLib = mangaLibraryKeys.value.has(id);
   const list = chapters.data ?? [];
   const resume = useMemo(() => resumeChapter(list), [list]);
+  const dl = useSeriesDownloads(props.sourceId, props.mangaKey, list);
+  const sel = useChapterSelect();
   const order = useMemo(() => {
-    const l = unreadOnly ? list.filter((c) => !c.read) : list;
+    const l = list.filter((c) => (!unreadOnly || !c.read) && (!savedOnly || dl.saved.has(c.key)));
     return desc ? l : [...l].reverse();
-  }, [list, desc, unreadOnly]);
+  }, [list, desc, unreadOnly, savedOnly, dl]);
   const readCount = list.filter((c) => c.read).length;
   const mode = modeFor(id, d.viewer);
   const now = Date.now();
@@ -64,12 +70,16 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
   listRef.current = list;
   const menuRef = useRef(chapterMenu);
   menuRef.current = chapterMenu;
+  const selRef = useRef({ sel, order });
+  selRef.current = { sel, order };
   useEffect(() => {
     const el = listWrap.current;
     if (!el) return;
     return attachLongPress(el, '[data-key]', (t) => {
       const c = listRef.current.find((x) => x.key === t.dataset['key']);
-      if (c) void menuRef.current(c);
+      // Selecting: a long-press picks every chapter from the last pick to this one.
+      if (c && selRef.current.sel.active) selRef.current.sel.range(c.key, selRef.current.order);
+      else if (c) void menuRef.current(c);
     });
   }, []);
 
@@ -104,6 +114,11 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
   }
 
   const open = (c: MangaChapter): void => {
+    if (sel.active) {
+      if (c.locked) showToast('Locked chapters can’t be downloaded');
+      else sel.toggle(c.key);
+      return;
+    }
     if (c.locked) {
       showToast('This chapter is locked on the site');
       return;
@@ -112,9 +127,15 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
   };
 
   async function chapterMenu(c: MangaChapter): Promise<void> {
-    const actions = [{ title: c.read ? 'Mark as Unread' : 'Mark as Read' }, { title: 'Mark Previous as Read' }];
+    const extra = chapterDlActions(c, dl, series);
+    const actions = [{ title: c.read ? 'Mark as Unread' : 'Mark as Read' }, { title: 'Mark Previous as Read' }, ...extra.map((x) => ({ title: x.title, ...(x.destructive ? { destructive: true } : {}) }))];
     const i = await actionSheet({ title: c.title, actions });
     if (i < 0) return;
+    const more = extra[i - 2];
+    if (more) {
+      await more.run().catch(() => errorToast('Couldn’t change the download'));
+      return;
+    }
     const idx = list.indexOf(c);
     const targets = i === 0 ? [c] : list.slice(idx + 1);
     try {
@@ -126,14 +147,15 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
     }
   }
 
+  const series = { sourceId: props.sourceId, key: props.mangaKey, title: d.title || props.mangaKey, ...(d.cover ? { cover: d.cover } : {}) };
   const loading = !details.data && details.status === 'loading';
   const summary = (d.description ?? '').split(/\n+/).filter(Boolean);
   const stats = [...(list.length ? [`${formatCount(list.length)} ${list.length === 1 ? 'chapter' : 'chapters'}`] : []), ...(readCount > 0 ? [readCount === list.length ? 'All read' : `${Math.min(99, Math.floor((readCount / list.length) * 100))}% read`] : [])];
 
   let chapterBody: VNode;
-  if (!chapters.data && chapters.status === 'error' && chapters.error) chapterBody = <ErrorState error={chapters.error} onRetry={() => void chapters.reload()} compact />;
+  if (!chapters.data && chapters.status === 'error' && chapters.error) chapterBody = <ErrorState error={chapters.error} onRetry={() => void chapters.reload()} onSolve={verifyThen(props.sourceId, () => void chapters.reload())} compact />;
   else if (!chapters.data) chapterBody = <SkeletonRows count={10} height={ROW_H} />;
-  else if (order.length === 0) chapterBody = <p class="list-footnote">{list.length === 0 ? 'No chapters yet.' : 'No unread chapters.'}</p>;
+  else if (order.length === 0) chapterBody = <p class="list-footnote">{list.length === 0 ? 'No chapters yet.' : savedOnly ? 'No downloaded chapters.' : 'No unread chapters.'}</p>;
   else
     chapterBody = (
       <div class="chapter-list">
@@ -150,7 +172,8 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
             return (
               <button
                 type="button"
-                class={`chapter-row tap tap-row${c.read ? ' is-read' : ''}${c.locked ? ' is-locked' : ''}${current ? ' is-current' : ''}`}
+                class={`chapter-row tap tap-row${c.read ? ' is-read' : ''}${c.locked ? ' is-locked' : ''}${current ? ' is-current' : ''}${sel.picked.has(c.key) ? ' is-selected' : ''}`}
+                aria-pressed={sel.active ? sel.picked.has(c.key) : undefined}
                 aria-current={current ? 'step' : undefined}
                 data-testid="manga-chapter-row"
                 data-key={c.key}
@@ -161,6 +184,7 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
                   {sub && <span class="chapter-sub ellipsis">{sub}</span>}
                 </span>
                 {c.locked && <Icon name="lock.fill" size={15} class="chapter-lock" />}
+                <ChapterDlMark chapterKey={c.key} dl={dl} />
               </button>
             );
           }}
@@ -168,8 +192,19 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
       </div>
     );
 
-  const fab =
-    resume.chapter && chapters.data ? (
+  const fab = sel.active ? (
+    <SelectBar
+      count={sel.picked.size}
+      total={list.filter((c) => !c.locked).length}
+      onCancel={sel.stop}
+      onAll={() => sel.setAll(sel.picked.size === list.filter((c) => !c.locked).length ? [] : list.filter((c) => !c.locked).map((c) => c.key))}
+      onDownload={() => {
+        const picked = list.filter((c) => sel.picked.has(c.key));
+        sel.stop();
+        void queueSeriesChapters(series, picked);
+      }}
+    />
+  ) : resume.chapter && chapters.data ? (
       <button type="button" class="fab tap tap-fill" onClick={() => resume.chapter && open(resume.chapter)} data-testid="manga-resume">
         <Icon name="play.fill" size={15} />
         <span class="fab-text">
@@ -209,7 +244,7 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
           </div>
         </div>
       </div>
-      {details.status === 'error' && details.error && !details.data && <ErrorState error={details.error} onRetry={() => void details.reload()} compact />}
+      {details.status === 'error' && details.error && !details.data && <ErrorState error={details.error} onRetry={() => void details.reload()} onSolve={verifyThen(props.sourceId, () => void details.reload())} compact />}
       <div class="novel-actions">
         <button type="button" class={`novel-action tap tap-dim${inLib ? ' is-on' : ''}`} onClick={() => void toggleLibrary()} disabled={!d.title} data-testid="manga-library-toggle" aria-pressed={inLib}>
           <Icon name={inLib ? 'heart.fill' : 'heart'} size={24} />
@@ -254,10 +289,11 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
       <div class="chapters-header">
         <h2 class="chapters-count" data-testid="manga-chapter-count">
           {chapters.data ? `${formatCount(list.length)} ${list.length === 1 ? 'Chapter' : 'Chapters'}` : 'Chapters'}
-          {unreadOnly && <span class="chapters-filtered"> · {formatCount(order.length)} shown</span>}
+          {(unreadOnly || savedOnly) && <span class="chapters-filtered"> · {formatCount(order.length)} shown</span>}
         </h2>
         <div class="chapter-tools">
-          <BarButton icon="line.3.horizontal.decrease" label="Filter and sort chapters" active={unreadOnly} onClick={() => setSheetOpen(true)} testId="manga-chapter-filter" />
+          {chapters.data && list.length > 0 && <BarButton icon="arrow.down.circle" label="Download chapters" onClick={() => setDlOpen(true)} testId="manga-download" />}
+          <BarButton icon="line.3.horizontal.decrease" label="Filter and sort chapters" active={unreadOnly || savedOnly} onClick={() => setSheetOpen(true)} testId="manga-chapter-filter" />
         </div>
       </div>
       <div ref={listWrap}>{chapterBody}</div>
@@ -265,12 +301,14 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
       <Sheet open={sheetOpen} onClose={() => setSheetOpen(false)} title="Chapters" detents={['fit']} testId="manga-chapter-sheet">
         <Section header="Filter">
           <CheckRow variant="checkbox" title="Unread" checked={unreadOnly} onClick={() => setUnreadOnly(!unreadOnly)} testId="manga-cf-unread" />
+          <CheckRow variant="checkbox" title="Downloaded" checked={savedOnly} onClick={() => setSavedOnly(!savedOnly)} testId="manga-cf-downloaded" />
         </Section>
         <Section header="Sort">
           <CheckRow title="Newest first" checked={desc} onClick={() => setDesc(true)} testId="manga-sort-desc" />
           <CheckRow title="Oldest first" checked={!desc} onClick={() => setDesc(false)} testId="manga-sort-asc" />
         </Section>
       </Sheet>
+      <DownloadSheet open={dlOpen} onClose={() => setDlOpen(false)} series={series} chapters={list} {...(resume.chapter ? { resumeKey: resume.chapter.key } : {})} dl={dl} onSelect={sel.start} />
     </Screen>
   );
 }

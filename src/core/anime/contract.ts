@@ -257,7 +257,10 @@ export interface AnimeSourceInfo {
   version: string;
   lang: string;
   site: string;
+  /** The source's own https icon URL (a packed picture comes once from anime.icons, see bundledIcon). */
   icon?: string;
+  /** A picture is packed into the app file: the page gets it once from anime.icons (bundled-icons.ts). */
+  bundledIcon?: true;
   /** The site lists adult titles (shown only with the adult setting on). */
   adult: boolean;
   filters: AnimeFilterDef[];
@@ -421,8 +424,79 @@ export interface AnimeSettings {
   countdown: number;
   qualityWifi: AnimeQuality;
   qualityCellular: AnimeQuality;
-  /** Adult titles in Browse (sources that list them). */
+  /** Adult titles in Browse (sources that list them) and mature genres in the recommendations. On by default. */
   adult: boolean;
+  /** Picture height saved episodes are downloaded at ('auto' = the best the stream has). */
+  downloadQuality: AnimeQuality;
+  /** Downloads wait for Wi-Fi (never use cellular). On by default. */
+  downloadWifiOnly: boolean;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Downloads (anime/downloads.ts): episodes saved on the phone for offline watching. The queue and its state live in
+// the core (device-only store); the native downloader (AnimeDownloads plugin, ios/App/App/Native/Anime) fetches one
+// episode at a time into app storage excluded from backup; the subtitle (converted) and skip times are kept with it.
+// ---------------------------------------------------------------------------------------------------------------
+
+export type AnimeDownloadStatus = 'queued' | 'running' | 'paused' | 'failed' | 'done';
+
+export interface AnimeDownload {
+  /** Folder-safe ([A-Za-z0-9_-], at most 100 characters): the native folder's name. */
+  id: string;
+  sourceId: string;
+  key: string;
+  /** Series name and cover, so the Downloads tab works offline. */
+  name: string;
+  cover?: string;
+  episode: number;
+  episodeTitle?: string;
+  image?: string;
+  /** Seconds (the episode list's length when known). */
+  duration?: number;
+  mal?: number;
+  /** The audio and quality it is saved in (the show's sub/dub, the download quality setting). */
+  audio: AnimeAudio;
+  quality: AnimeQuality;
+  status: AnimeDownloadStatus;
+  /** 0..1 while it downloads. */
+  progress: number;
+  bytes: number;
+  addedAt: number;
+  doneAt?: number;
+  /** Failed tries so far (a retryable failure goes back in the queue, at most 3 tries). */
+  tries: number;
+  /** Not started again before this time (epoch ms; a retry's pause). */
+  retryAt?: number;
+  error?: string;
+  /** Saved: the file to play (a file:// URL from the native downloader). */
+  file?: string;
+  /** The subtitle saved with it: its label and language; forced = signs only. */
+  sub?: { label: string; lang?: string; forced?: boolean };
+  /** The stream's burned-in or soft subtitles kind (a hard-sub episode keeps its picture subtitles). */
+  subs?: AnimeSubKind;
+  skips?: AnimeSkip[];
+  skipsFrom?: 'site' | 'aniskip';
+}
+
+/** What the native downloader fetches for one episode (anime.downloads.start). */
+export interface AnimeDownloadPlan {
+  id: string;
+  /** The HLS master (the variant's first https stream). */
+  url: string;
+  /** Referer / Origin / User-Agent only. */
+  headers: Record<string, string>;
+  audio: AnimeAudio;
+  /** Highest picture height wanted; null = the best the stream has. */
+  maxHeight: number | null;
+  /** Shown by iOS for the transfer. */
+  title: string;
+}
+
+export interface AnimeDownloadsState {
+  items: AnimeDownload[];
+  /** Bytes of every saved episode (and the ones downloading). */
+  bytes: number;
+  wifiOnly: boolean;
 }
 
 export interface AnimeEpisodeWithState extends AnimeEpisode {
@@ -442,6 +516,8 @@ export interface AnimeDetailsResult extends AnimeDetails {
 export interface AnimeMethods {
   /** Installed sources (installs the ones packed into the app file first). */
   'anime.sources': { args: void; result: AnimeSourceInfo[] };
+  /** The packed source pictures by source id (data: URLs), asked once per page load (sources carry `bundledIcon`). */
+  'anime.icons': { args: void; result: { icons: Record<string, string> } };
   /** Add a source: `code` (adapter text) or nothing = Files. */
   'anime.add': { args: { code?: string } | undefined; result: AnimeSourceInfo | null };
   'anime.remove': { args: { sourceId: string }; result: { removed: boolean } };
@@ -491,4 +567,40 @@ export interface AnimeMethods {
   'anime.prefs.set': { args: { sourceId: string; key: string; prefs: AnimeSeriesPrefs }; result: AnimeSeriesPrefs };
   'anime.settings.get': { args: void; result: AnimeSettings };
   'anime.settings.set': { args: Partial<AnimeSettings>; result: AnimeSettings };
+  /** Sources turned off in Settings › Anime (kept installed; Browse skips them). Synced, and in backups. */
+  'anime.sources.disabled': { args: void; result: string[] };
+  'anime.sources.setEnabled': { args: { sourceId: string; on: boolean }; result: string[] };
+  /** Downloads: the queue and the saved episodes, newest first. */
+  'anime.downloads.list': { args: void; result: AnimeDownloadsState };
+  /** Queue episodes of one show (already queued or saved ones are skipped); audio = the show's sub/dub. */
+  'anime.downloads.add': {
+    args: {
+      sourceId: string;
+      key: string;
+      name: string;
+      cover?: string;
+      mal?: number;
+      audio?: AnimeAudio;
+      /** Default: the download quality setting. */
+      quality?: AnimeQuality;
+      episodes: { number: number; title?: string; image?: string; duration?: number }[];
+    };
+    result: { added: number; items: AnimeDownload[] };
+  };
+  /**
+   * The next episode to fetch (or `id`): marked running, its stream picked (audio, quality), subtitle and skip times
+   * saved. null when nothing waits. A failure to find a stream marks it failed (or queued again) and throws.
+   */
+  'anime.downloads.start': { args: { id?: string } | undefined; result: { item: AnimeDownload; plan: AnimeDownloadPlan } | null };
+  /** Progress of the running download (kept in memory, written every few seconds). */
+  'anime.downloads.progress': { args: { id: string; progress: number; bytes?: number }; result: { quiet: true } };
+  /** The native downloader's answer: saved (file, bytes) or failed (error, code: retryable ones go back in the queue). */
+  'anime.downloads.finish': { args: { id: string; ok: boolean; file?: string; bytes?: number; error?: string; code?: string }; result: AnimeDownload | null };
+  'anime.downloads.pause': { args: { ids: string[] }; result: { changed: number } };
+  /** Back in the queue; `running` = ids whose paused native transfer carried on (they stay running). */
+  'anime.downloads.resume': { args: { ids: string[]; running?: string[] }; result: { changed: number } };
+  /** Forget downloads (queued, failed or saved) and their subtitles; the UI deletes the native files. */
+  'anime.downloads.remove': { args: { ids: string[] }; result: { removed: string[] } };
+  /** A saved episode to play offline (its file, subtitle cues and skip times), or null. */
+  'anime.downloads.local': { args: { sourceId: string; key: string; episode: number }; result: { item: AnimeDownload; cues: AnimeCue[] } | null };
 }

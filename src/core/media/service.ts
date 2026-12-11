@@ -5,7 +5,7 @@
  * Files:
  *   local  media/sources/index.json   [{ id, name, site, version, icon, groupLabels, file, addedAt }]
  *   local  media/sources/<id>.js      the adapter file as added (device only, never synced or bundled)
- *   local  media/state.json           v2: follows + the enhance queue (device only: never synced to iCloud; an older
+ *   local  media/state.json           v2: follows (device only: never synced to iCloud; an older
  *                                     synced copy is moved here once and removed from iCloud). A v1 file (everything
  *                                     in one) is split once into the files below; the original is kept as
  *                                     media/state.v1.bak.json.
@@ -20,6 +20,8 @@ import type { GroupKind, MediaAdapter, MediaFilterSupport, MediaFilters, MediaGr
 import { probeLength } from './probe.ts';
 import { mediaUrl } from './blocklist.ts';
 import { RateGroup } from './rate.ts';
+import { bundledIdMatches, installBundled, readRetired } from '../bundled-install.ts';
+import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } from '../bundled-icons.ts';
 import { APP_SORTS, DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN, type MediaSortEntry } from './contract.ts';
 import type { MediaHttpResponse } from './contract.ts';
 import { isAiMade, isAiTag } from './ai-filter.ts';
@@ -29,7 +31,10 @@ export interface MediaSourceInfo {
   name: string;
   site: string;
   version: string;
+  /** The source's own https icon URL (a packed picture comes once from media.icons, see bundledIcon). */
   icon?: string;
+  /** A picture is packed into the app file: the page gets it once from media.icons (bundled-icons.ts). */
+  bundledIcon?: true;
   groupLabels: Record<GroupKind, string>;
   /** The group kinds it lists, in tab order. */
   kinds: GroupKind[];
@@ -150,20 +155,16 @@ export interface MediaPrefs {
   searchOrder: 'popular' | 'match';
   /** People/series I never want to see (by source + id) and genres (by name, every source). */
   hidden: HiddenEntry[];
-  /** Downloaded videos are enhanced (AI upscale) to this size; 'off' keeps the original. */
-  enhanceTarget: EnhanceTarget;
-  /** Enhanced videos slower than this are made this smooth (in-between frames): 60, or 120 on 120 Hz screens. */
-  enhanceFps: 60 | 120;
 }
 
-export type EnhanceTarget = '4k' | '1440p' | 'off';
-
-/** One video waiting to be enhanced (ERO › Downloads; the queue survives a relaunch). */
-export interface EnhanceJob {
-  /** Download folder id and the file's name in it. */
-  id: string;
-  name: string;
-  target: '4k' | '1440p';
+/** What clearEnhanceState found and cleared (the offline Enhance feature was removed, owner decision 2026-12-10). */
+export interface EnhanceCleanup {
+  /** Jobs that were still waiting in the old enhance queue. */
+  jobs: number;
+  /** Downloaded files that carried an "enhanced" / "fps kept" mark. */
+  marks: number;
+  /** The old Enhance To / Smoothness settings were stored. */
+  prefs: boolean;
 }
 
 export interface HiddenEntry {
@@ -268,11 +269,9 @@ export interface MediaState {
   /** Per source: post ids already copied from the user's account bookmarks into Saved (never copied twice, so a
    *  post removed from Saved stays removed). */
   accountSynced?: Record<string, string[]>;
-  /** Videos waiting to be enhanced, in order. */
-  enhanceQueue?: EnhanceJob[];
 }
 
-/** A downloaded file. width/height/fps: the video as saved (read from the file); enhanced: the size it was enhanced to. */
+/** A downloaded file. width/height/fps: the video as saved (read from the file, for the Downloads quality pill). */
 export interface DownloadFile {
   name: string;
   kind: 'photo' | 'video';
@@ -280,9 +279,6 @@ export interface DownloadFile {
   width?: number;
   height?: number;
   fps?: number;
-  enhanced?: '4k' | '1440p';
-  /** Enhanced, but the phone couldn't make in-between frames: the frame rate is the source's (not asked again). */
-  fpsKept?: boolean;
 }
 
 export interface DownloadEntry {
@@ -931,6 +927,8 @@ export class MediaService {
   private adapters = new Map<string, Promise<MediaAdapter>>();
   private lib: Promise<MediaHostLib> | null = null;
   private bundledSync: Promise<number> | null = null;
+  /** Packed source icons (public/media-sources/icons.json), read once. */
+  private bundledIcons: BundledIconMap | null = null;
   private durations: Map<string, number> | null = null;
   private durationsDirty = false;
   private photoCounts: Map<string, number> | null = null;
@@ -1142,20 +1140,41 @@ export class MediaService {
       }
       const files = (Array.isArray(names) ? names : []).filter((n): n is string => typeof n === 'string' && /^[A-Za-z0-9._-]{1,80}\.js$/.test(n)).slice(0, 100);
       const codes = files.map((f) => [f, read(f)] as const).filter((x): x is readonly [string, string] => typeof x[1] === 'string');
-      const fingerprint = this.d.sha256Hex ? this.d.sha256Hex(codes.map(([f, c]) => `${f}\n${c}`).join('\n\u0000')) : `${codes.length}:${codes.reduce((n, [, c]) => n + c.length, 0)}`;
-      const stored = await this.readJson<{ fingerprint?: string }>(this.d.local, BUNDLED, {});
-      if (stored.fingerprint === fingerprint) return 0;
-      let installed = 0;
-      for (const [f, code] of codes) {
-        try {
-          if (await this.add({ code }, { silent: true })) installed++;
-        } catch (err) {
-          this.d.log('warn', `media: bundled source ${f} not installed: ${String(err)}`);
-        }
-      }
+      const stored = await this.d.local.readText(BUNDLED).catch(() => null);
+      const { installed, failed, removed, marker } = await installBundled({
+        items: codes,
+        listed: files,
+        retired: readRetired(read),
+        stored,
+        ...(this.d.sha256Hex ? { hash: (t: string) => this.d.sha256Hex?.(t) ?? '' } : {}),
+        install: async (_f, code) => (await this.add({ code }, { silent: true }))?.id ?? false,
+        // A source parked out of the app file is uninstalled (a copy the user replaced by hand stays). Unlike
+        // remove(), follows, history and saved posts are kept.
+        uninstall: async (f, info) => {
+          const list = await this.index();
+          const gone = new Set<string>();
+          for (const e of list.filter((r) => (info.sourceId ? r.id === info.sourceId : info.legacy && bundledIdMatches(f, r.id)))) {
+            const stored = await this.d.local.readText(e.file).catch(() => null);
+            if (stored !== null && info.matches(stored) === false) continue;
+            gone.add(e.id);
+            try {
+              this.d.local.remove(e.file);
+            } catch {
+              // already gone
+            }
+            this.adapters.delete(e.id);
+            this.d.log('info', `media: ${e.id} left the app file: uninstalled`);
+          }
+          if (gone.size) await this.d.local.writeText(INDEX, JSON.stringify(list.filter((e) => !gone.has(e.id)), null, 1));
+          return true;
+        },
+        onError: (f, err) => this.d.log('warn', `media: bundled source ${f} not installed: ${String(err)}`),
+        now: this.d.now(),
+      });
+      if (!marker) return 0;
       this.d.local.mkdirp('media');
-      await this.d.local.writeText(BUNDLED, JSON.stringify({ fingerprint, at: this.d.now(), files }));
-      this.d.log('info', `media: ${installed} bundled gallery source(s) installed or updated`);
+      await this.d.local.writeText(BUNDLED, JSON.stringify(marker));
+      this.d.log('info', `media: ${installed} bundled gallery source(s) installed or updated${removed ? `, ${removed} removed` : ''}${failed ? `, ${failed} failed (tried again next launch)` : ''}`);
       return installed;
     })().catch((err: unknown) => {
       this.d.log('warn', `media: bundled sources failed: ${String(err)}`);
@@ -1166,12 +1185,22 @@ export class MediaService {
 
   async sources(): Promise<MediaSourceInfo[]> {
     await this.syncBundled();
+    const icons = this.packedIcons();
     return (await this.index()).map(({ file: _file, ...info }) => ({
-      ...info,
+      ...markBundledIcon(info, icons),
       kinds: kindsOf(info.kinds),
       groupLabels: { ...info.groupLabels, genre: (info.groupLabels as Partial<Record<GroupKind, string>>).genre ?? 'Genres' },
       ...(info.signIn ? { signedIn: this.signedIn(info.signIn) } : {}),
     }));
+  }
+
+  private packedIcons(): BundledIconMap {
+    return (this.bundledIcons ??= readBundledIcons(this.d.readBundled?.bind(this.d)));
+  }
+
+  /** The packed source pictures (media.icons): asked once per page load; the source list only marks who has one. */
+  icons(): { icons: Record<string, string> } {
+    return iconsReply(this.packedIcons());
   }
 
   private signedIn(s: { url: string; cookie: string }): boolean {
@@ -1929,9 +1958,6 @@ export class MediaService {
         feedEnd: raw?.feedEnd === 'loop' || raw?.feedEnd === 'shuffle' ? raw.feedEnd : 'next',
         searchOrder: raw?.searchOrder === 'match' ? 'match' : 'popular',
         hidden: Array.isArray(raw?.hidden) ? raw.hidden.filter((h) => h && typeof h.name === 'string' && GROUP_KINDS.includes(h.kind)).slice(0, 2000) : [],
-        // 1440p at 60 fps by default (4K and 120 fps are heavier options the owner picks by hand).
-        enhanceTarget: raw?.enhanceTarget === '4k' || raw?.enhanceTarget === 'off' ? raw.enhanceTarget : '1440p',
-        enhanceFps: raw?.enhanceFps === 120 ? 120 : 60,
       };
     }
     return this.prefsCache;
@@ -1943,8 +1969,6 @@ export class MediaService {
     if (typeof o.upscale === 'boolean') p.upscale = o.upscale;
     if (o.feedEnd === 'loop' || o.feedEnd === 'next' || o.feedEnd === 'shuffle') p.feedEnd = o.feedEnd;
     if (o.searchOrder === 'popular' || o.searchOrder === 'match') p.searchOrder = o.searchOrder;
-    if (o.enhanceTarget === '4k' || o.enhanceTarget === '1440p' || o.enhanceTarget === 'off') p.enhanceTarget = o.enhanceTarget;
-    if (o.enhanceFps === 60 || o.enhanceFps === 120) p.enhanceFps = o.enhanceFps;
     this.prefsCache = p;
     this.d.local.mkdirp('media');
     await this.d.local.writeText(PREFS, JSON.stringify(p));
@@ -2751,14 +2775,13 @@ export class MediaService {
     const s = await this.loadState();
     const before = (s.downloads ?? []).length;
     s.downloads = (s.downloads ?? []).filter((x) => x.id !== id);
-    s.enhanceQueue = (s.enhanceQueue ?? []).filter((x) => x.id !== id);
-    await this.saveState('downloads', 'state');
+    await this.saveState('downloads');
     return { removed: s.downloads.length < before };
   }
 
   /**
-   * Updates one downloaded file after it was measured or enhanced: bytes, width, height, fps (positive numbers) and
-   * enhanced ('4k' | '1440p', or null to clear), fpsKept (boolean). Unknown download or file: { updated: false }.
+   * Updates one downloaded file after it was measured: bytes, width, height, fps (positive numbers). Unknown download
+   * or file: { updated: false }.
    */
   async downloadUpdate(id: unknown, name: unknown, patch: unknown): Promise<{ updated: boolean; entry?: DownloadEntry }> {
     if (typeof id !== 'string' || typeof name !== 'string') throw invalid('id and name are required');
@@ -2776,10 +2799,6 @@ export class MediaService {
     if (height !== undefined) file.height = Math.round(height);
     const fps = num(o.fps, 1000);
     if (fps !== undefined) file.fps = Math.round(fps * 100) / 100;
-    if (o.enhanced === '4k' || o.enhanced === '1440p') file.enhanced = o.enhanced;
-    else if (o.enhanced === null) delete file.enhanced;
-    if (o.fpsKept === true) file.fpsKept = true;
-    else if (o.fpsKept === false) delete file.fpsKept;
     await this.saveState('downloads');
     return { updated: true, entry };
   }
@@ -2794,32 +2813,38 @@ export class MediaService {
     return out;
   }
 
-  /** Videos waiting to be enhanced, in order (jobs whose download is gone are left out). */
-  async enhanceQueue(): Promise<EnhanceJob[]> {
+  /**
+   * One time, after the offline Enhance feature was removed: drops the old enhance queue (state.json), the
+   * "enhanced" / "fps kept" marks on downloaded files and the Enhance To / Smoothness settings. The downloads and their
+   * files stay as they are (an enhanced video had replaced its original in place, so it is the download now).
+   * REMOVE AFTER 2027-03-01 (added 2026-12-10): by then every install has run it once. Remove together: this method and EnhanceCleanup, the
+   * 'media.clearEnhanceState' handler and type in core.ts, ENHANCE_GONE_KEY / OLD_ENHANCE_KEYS and the start-up call in
+   * src/ui/media/download-measure.ts, and their tests.
+   */
+  async clearEnhanceState(): Promise<EnhanceCleanup> {
+    const head = await this.readJson<Record<string, unknown>>(this.d.local, STATE, {});
+    const jobs = Array.isArray(head?.enhanceQueue) ? head.enhanceQueue.length : 0;
     const s = await this.loadState();
-    const ids = new Set((s.downloads ?? []).map((d) => d.id));
-    return (s.enhanceQueue ?? []).filter((j) => ids.has(j.id));
-  }
-
-  /** Replaces the enhance queue (bad or duplicate jobs dropped; at most 500). */
-  async setEnhanceQueue(jobs: unknown): Promise<EnhanceJob[]> {
-    const seen = new Set<string>();
-    const list: EnhanceJob[] = [];
-    for (const raw of Array.isArray(jobs) ? jobs : []) {
-      const j = raw as { id?: unknown; name?: unknown; target?: unknown };
-      if (typeof j.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(j.id)) continue;
-      if (typeof j.name !== 'string' || !/^[^/\\]{1,120}$/.test(j.name) || j.name === '..') continue;
-      if (j.target !== '4k' && j.target !== '1440p') continue;
-      const key = `${j.id}/${j.name}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      list.push({ id: j.id, name: j.name, target: j.target });
-      if (list.length >= 500) break;
+    let marks = 0;
+    for (const d of s.downloads ?? []) {
+      for (const f of d.files as (DownloadFile & { enhanced?: unknown; fpsKept?: unknown })[]) {
+        if (!('enhanced' in f) && !('fpsKept' in f)) continue;
+        delete f.enhanced;
+        delete f.fpsKept;
+        marks++;
+      }
     }
-    const s = await this.loadState();
-    s.enhanceQueue = list;
-    await this.saveState('state');
-    return list;
+    // state.json is written from the in-memory state, which no longer carries the queue.
+    if (head && 'enhanceQueue' in head) await this.saveState('state');
+    if (marks) await this.saveState('downloads');
+    const raw = await this.readJson<Record<string, unknown>>(this.d.local, PREFS, {});
+    const prefs = !!raw && ('enhanceTarget' in raw || 'enhanceFps' in raw);
+    if (prefs) {
+      // setPrefs writes only the settings that still exist.
+      this.prefsCache = null;
+      await this.setPrefs({});
+    }
+    return { jobs, marks, prefs };
   }
 
   /** My Saved list, newest first (sources since removed are left out, their entries kept). */
@@ -3102,6 +3127,13 @@ export class MediaService {
     }
   }
 
+  /** A backup restore rewrote the files: pending writes go first, then the state is read again on next use. */
+  async reloadState(): Promise<void> {
+    await this.flush().catch(() => undefined);
+    this.state = null;
+    this.prefsCache = null;
+  }
+
   /** Writes everything waiting for a timer now (media.flush; the app going to the background). */
   async flush(): Promise<void> {
     await this.writeBatch();
@@ -3131,7 +3163,7 @@ export class MediaService {
   }
 }
 
-/** The parts of the gallery state and their files (state.json holds follows + the enhance queue). */
+/** The parts of the gallery state and their files (state.json holds the follows). */
 type StatePart = 'state' | 'saved' | 'downloads' | 'history' | 'progress' | 'synced';
 const SPLIT_PARTS: readonly StatePart[] = ['saved', 'downloads', 'history', 'progress', 'synced'];
 const PART_FILES: Record<StatePart, string> = {
@@ -3145,7 +3177,8 @@ const PART_FILES: Record<StatePart, string> = {
 /** The old single state.json, kept as it was when it was split (never read back by the app; a safety copy). */
 const STATE_BACKUP = 'media/state.v1.bak.json';
 
-/** state.json as older builds wrote it (everything in one file), or the v2 head (follows + enhance queue). */
+/** state.json as older builds wrote it (everything in one file), or the v2 head (follows; older builds also kept the
+ *  removed enhance queue there, dropped by clearEnhanceState). */
 interface LegacyState {
   schemaVersion: number;
   follows: FollowEntry[];
@@ -3153,7 +3186,6 @@ interface LegacyState {
   saved: SavedEntry[];
   downloads: DownloadEntry[];
   accountSynced: Record<string, string[]>;
-  enhanceQueue: EnhanceJob[];
 }
 
 /** One position: [seconds in, length, when]. */
@@ -3188,7 +3220,6 @@ function stateFrom(head: Partial<LegacyState>, parts: Partial<Record<StatePart, 
     history,
     saved: arr<SavedEntry>('saved', head.saved),
     downloads: arr<DownloadEntry>('downloads', head.downloads),
-    ...(Array.isArray(head.enhanceQueue) ? { enhanceQueue: head.enhanceQueue } : {}),
     // Kept across launches: without it every launch looked like a first sync (25 pages) and re-added posts the
     // user had removed from Saved.
     ...(synced && typeof synced === 'object' && !Array.isArray(synced) ? { accountSynced: synced as Record<string, string[]> } : {}),
@@ -3198,7 +3229,7 @@ function stateFrom(head: Partial<LegacyState>, parts: Partial<Record<StatePart, 
 function serializePart(s: MediaState, part: StatePart): string {
   switch (part) {
     case 'state':
-      return JSON.stringify({ schemaVersion: 2, follows: s.follows, ...(s.enhanceQueue ? { enhanceQueue: s.enhanceQueue } : {}) });
+      return JSON.stringify({ schemaVersion: 2, follows: s.follows });
     case 'saved':
       return JSON.stringify({ schemaVersion: 1, items: s.saved ?? [] });
     case 'downloads':

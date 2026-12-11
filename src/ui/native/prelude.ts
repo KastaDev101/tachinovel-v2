@@ -24,10 +24,13 @@ interface TachiNativePlugin {
   /**
    * Browse › Galleries: a stream that needs request headers, in the native full-screen player (GalleryVideo.swift).
    * url: https, or a file:// URL of a saved download (must be an existing file inside downloadsDir(); played with no
-   * headers). upscale (default true): sharpen 720p-and-below videos on iOS 26+ (SuperRes.swift). retag (default
+   * headers). upscale (default true): sharpen 720p-and-below videos on iOS 26+ (SuperRes.swift); 30 fps-and-below
+   * videos are also smoothed to 60 live while Smooth Motion is on (setSmoothMotion; native setting). retag (default
    * false, https MP4 only): an HEVC file tagged 'hev1' is renamed to 'hvc1' on the way in (GalleryRetag.swift).
+   * fill: the app-wide Fill / Fit choice (native/video-fit.ts; omitted = the player's own last one); the answer's
+   * fill is the choice when it closed (a pinch there changes it; older builds leave it out).
    */
-  playVideo(opts: { url: string; headers: Record<string, string>; startAt?: number; upscale?: boolean; retag?: boolean }): Promise<{ position: number; duration: number }>;
+  playVideo(opts: { url: string; headers: Record<string, string>; startAt?: number; upscale?: boolean; retag?: boolean; fill?: boolean }): Promise<{ position: number; duration: number; fill?: boolean }>;
   /**
    * Browse › Galleries: saves files inside the app only (Library/Application Support/GalleryDownloads/<id>/; never in
    * Photos, Files, Spotlight or backups), one after another (GalleryDownloads.swift). id is reduced to [A-Za-z0-9_-]
@@ -44,37 +47,54 @@ interface TachiNativePlugin {
   }): Promise<{ dir: string; files: { name: string; path: string; bytes: number }[]; skipped?: { name: string; code: string; message: string }[] }>;
   /** Stops a running download (its downloadFiles call rejects CANCELLED) and deletes its folder. */
   cancelDownload(opts: { id: string }): Promise<void>;
-  /** Deletes a saved download's folder (a running download or enhance for that id is cancelled first). */
+  /** Deletes a saved download's folder (a running download for that id is cancelled first). */
   deleteDownload(opts: { id: string }): Promise<void>;
-  /**
-   * ERO › Downloads: makes a saved video sharper and bigger (AI super-resolution to target: 4K = short side 2160,
-   * 1440p = 1440) and smoother (in-between frames to fps, 60 or 120, when it is slower) in one pass, then replaces the
-   * file (same name) once the new one plays (GalleryEnhance.swift, iOS 26 VideoToolbox). One at a time. method "none":
-   * already there, untouched. Rejects BUSY, CANCELLED, HOT / LOW_POWER / BACKGROUND (paused: try again later),
-   * UNSUPPORTED, NOT_FOUND, SAVE_FAILED, FAILED; the original is kept on every failure. Off the phone: unimplemented.
-   */
-  enhanceVideo(opts: { id: string; name: string; target: '4k' | '1440p'; fps?: 60 | 120 }): Promise<{ bytes: number; width: number; height: number; fps: number; method: string }>;
-  /** Stops a running enhanceVideo for download id (it rejects CANCELLED; the original stays). */
-  cancelEnhance(opts: { id: string }): Promise<void>;
-  /** A saved video's encoded size, length (s) and frame rate. */
+  /** A saved video's encoded size, length (s) and frame rate (GalleryNormalize.swift GalleryVideoFacts). */
   videoInfo(opts: { id: string; name: string }): Promise<{ width: number; height: number; duration: number; fps: number }>;
   /** Total size of every saved download, in bytes. */
   downloadsUsage(): Promise<{ bytes: number }>;
   /** Absolute path of the GalleryDownloads folder (created when missing). */
   downloadsDir(): Promise<{ dir: string }>;
   /**
-   * What the native player can do on this phone (GalleryVideo.swift / SuperRes.swift). enhance: an AI scaler for
-   * enhanceVideo runs here; maxFps: the screen's top refresh rate (120 on ProMotion). Older builds: upscale only.
+   * What the native players can do on this phone (GalleryVideo.swift / SuperRes.swift). upscale: live sharpening;
+   * smooth: live frame smoothing to 60 fps (iOS 26 low-latency frame interpolation); smoothOn: the Smooth Motion
+   * setting (stored natively, shared with the anime player's Picture menu; default on); maxFps: the screen's top
+   * refresh rate (120 on ProMotion). Older builds: upscale only.
    */
-  videoCaps(): Promise<{ upscale: boolean; enhance?: boolean; maxFps?: number }>;
+  videoCaps(): Promise<{ upscale: boolean; smooth?: boolean; smoothOn?: boolean; maxFps?: number }>;
+  /** ERO › Smooth Motion (60 fps): turns live frame smoothing on or off in every native player (stored natively). */
+  setSmoothMotion(opts: { on: boolean }): Promise<{ on: boolean }>;
+  /**
+   * Phone power, heat and network (GalleryPower.swift); starts "galleryPowerState" pushes. cellular: online through
+   * cellular only; networkKnown: the network has been reported once (older builds leave it out).
+   */
+  powerState(): Promise<GalleryPowerState>;
+  /** A download's progress and saved files (CorePluginGallery.swift; typed where it is used: download-queue.ts). */
+  downloadStatus(opts: { id: string }): Promise<Record<string, unknown>>;
+  /** Ids of downloads running natively right now. */
+  activeDownloads(): Promise<{ ids: string[] }>;
+  /**
+   * Deletes the hidden half-written files cut-off runs left in the download folders (a remux or convert, or the
+   * offline Enhance of older builds); saved files and folders downloading now are never touched: { removed, bytes }.
+   */
+  downloadsCleanup(): Promise<{ removed: number; bytes: number }>;
   /** The app icon's quick action ("Voice Speed Test", DeveloperOptions.swift), kept natively until listened to. */
   addListener(event: 'launchAction', fn: (e: { action?: string }) => void): Promise<PluginListenerHandle>;
   /** Browse › Galleries: the native player's position every few seconds while it plays (GalleryVideo.swift). */
   addListener(event: 'galleryVideoProgress', fn: (e: { position: number; duration: number }) => void): Promise<PluginListenerHandle>;
   /** Browse › Galleries: a running downloadFiles call (fraction 0-1 over all its files), at most ~4 times a second. */
   addListener(event: 'galleryDownloadProgress', fn: (e: { id: string; done: number; total: number; fraction: number }) => void): Promise<PluginListenerHandle>;
-  /** ERO › Downloads: a running enhanceVideo call (fraction 0-1 of the video), at most ~4 times a second. */
-  addListener(event: 'galleryEnhanceProgress', fn: (e: { id: string; name: string; fraction: number }) => void): Promise<PluginListenerHandle>;
+  /** powerState's answer again whenever heat, Low Power Mode or the network changes. */
+  addListener(event: 'galleryPowerState', fn: (e: GalleryPowerState) => void): Promise<PluginListenerHandle>;
+}
+
+export interface GalleryPowerState {
+  /** Only builds with the offline Enhance feature (removed 2026-12-10) sent it; nothing reads it. */
+  charging?: boolean;
+  thermal: 'nominal' | 'fair' | 'serious' | 'critical';
+  lowPower: boolean;
+  cellular?: boolean;
+  networkKnown?: boolean;
 }
 
 export const TachiNative = registerPlugin<TachiNativePlugin>('TachiNative');

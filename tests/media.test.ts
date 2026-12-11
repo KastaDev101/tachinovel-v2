@@ -493,40 +493,28 @@ describe('Galleries inside the personal core', () => {
     expect(best.items[0]?.id).toBe('3');
   });
 
-  it('enhances downloads to 1440p at 60 fps by default; file sizes, frame rates and the enhance queue are kept', async () => {
-    type Prefs = { enhanceTarget: string; enhanceFps: number };
-    const prefs = await core.call<Prefs>('media.prefs');
-    expect(prefs.enhanceTarget).toBe('1440p');
-    expect(prefs.enhanceFps).toBe(60);
-    expect((await core.call<Prefs>('media.setPrefs', { enhanceTarget: '1440p' })).enhanceTarget).toBe('1440p');
-    expect((await core.call<Prefs>('media.setPrefs', { enhanceTarget: 'off' })).enhanceTarget).toBe('off');
-    expect((await core.call<Prefs>('media.setPrefs', { enhanceTarget: '8k' })).enhanceTarget).toBe('off');
-    expect((await core.call<Prefs>('media.setPrefs', { enhanceFps: 120 })).enhanceFps).toBe(120);
-    expect((await core.call<Prefs>('media.setPrefs', { enhanceFps: 90 })).enhanceFps).toBe(120);
-    await core.call('media.setPrefs', { enhanceTarget: '4k', enhanceFps: 60 });
+  it('has no offline Enhance (removed): no settings, no queue; file sizes and frame rates are kept', async () => {
+    const prefs = await core.call<Record<string, unknown>>('media.prefs');
+    expect(prefs).not.toHaveProperty('enhanceTarget');
+    expect(prefs).not.toHaveProperty('enhanceFps');
+    const after = await core.call<Record<string, unknown>>('media.setPrefs', { enhanceTarget: '4k', enhanceFps: 120 });
+    expect(after).not.toHaveProperty('enhanceTarget');
+    expect(after).not.toHaveProperty('enhanceFps');
+    for (const gone of ['media.enhanceQueue', 'media.setEnhanceQueue']) expect((await core.callRaw(gone, {})).error, gone).toBeTruthy();
 
     const files = [{ name: 'v01.mp4', kind: 'video', bytes: 1000 }, { name: 'p01.jpg', kind: 'photo', bytes: 10 }];
     await core.call('media.downloadAdd', { sourceId: 'test-media', post: { id: '7', title: 'Seven', hasVideo: true }, id: 'test-media_7', files });
-    type Up = { updated: boolean; entry?: { files: { name: string; bytes: number; width?: number; height?: number; fps?: number; enhanced?: string }[] } };
+    type Up = { updated: boolean; entry?: { files: Record<string, unknown>[] } };
     const up = await core.call<Up>('media.downloadUpdate', { id: 'test-media_7', name: 'v01.mp4', bytes: 5000, width: 3840, height: 2160, fps: 59.94, enhanced: '4k' });
     expect(up.updated).toBe(true);
-    expect(up.entry?.files[0]).toEqual({ name: 'v01.mp4', kind: 'video', bytes: 5000, width: 3840, height: 2160, fps: 59.94, enhanced: '4k' });
-    expect((await core.call<Up>('media.downloadUpdate', { id: 'test-media_7', name: 'v01.mp4', width: -5, enhanced: null })).entry?.files[0]?.width).toBe(3840);
-    expect((await core.call<Up>('media.downloadUpdate', { id: 'test-media_7', name: 'v01.mp4' })).entry?.files[0]?.enhanced).toBeUndefined();
+    // An "enhanced" mark is not stored any more.
+    expect(up.entry?.files[0]).toEqual({ name: 'v01.mp4', kind: 'video', bytes: 5000, width: 3840, height: 2160, fps: 59.94 });
+    expect((await core.call<Up>('media.downloadUpdate', { id: 'test-media_7', name: 'v01.mp4', width: -5 })).entry?.files[0]?.width).toBe(3840);
     expect((await core.call<Up>('media.downloadUpdate', { id: 'test-media_7', name: 'nope.mp4', width: 10 })).updated).toBe(false);
-
-    type Job = { id: string; name: string; target: string };
-    const jobs = [
-      { id: 'test-media_7', name: 'v01.mp4', target: '4k' },
-      { id: 'test-media_7', name: 'v01.mp4', target: '1440p' },
-      { id: 'test-media_7', name: '../x', target: '4k' },
-      { id: 'test-media_7', name: 'p01.jpg', target: '8k' },
-      { id: 'gone_1', name: 'v.mp4', target: '4k' },
-    ];
-    expect((await core.call<Job[]>('media.setEnhanceQueue', { jobs })).length).toBe(2);
-    expect(await core.call<Job[]>('media.enhanceQueue')).toEqual([{ id: 'test-media_7', name: 'v01.mp4', target: '4k' }]);
+    // The one-time clean-up has nothing to clear here and never touches the download.
+    expect(await core.call('media.clearEnhanceState')).toEqual({ jobs: 0, marks: 0, prefs: false });
+    expect((await core.call<{ id: string }[]>('media.downloads')).map((d) => d.id)).toEqual(['test-media_7']);
     await core.call('media.downloadRemove', { id: 'test-media_7' });
-    expect(await core.call<Job[]>('media.enhanceQueue')).toEqual([]);
   });
 
   it('searches default to most popular first (views, then rating; unknowns keep their place)', async () => {
@@ -621,26 +609,52 @@ describe('Galleries inside the personal core', () => {
 
 describe('gallery sources baked into the app file', () => {
   let core: CoreHarness;
+  const PACKED_ICON = 'data:image/png;base64,iVBORw0KGgoAAAA=';
   let www: string;
   beforeAll(async () => {
     www = path.join(root, '.cache', 'test-www-personal-bundled');
     await buildAll({ flavor: 'personal', ads: false, dev: false, outDir: www });
-    const dir = path.join(www, 'core', 'media-sources');
+    // Packed sources sit at the app file's public/media-sources/ (NativeHostAPI.swift bundled()), not under core/.
+    const dir = path.join(www, 'media-sources');
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'index.json'), JSON.stringify(['test-media.js', '../escape.js', 'broken.js']));
     writeFileSync(path.join(dir, 'test-media.js'), ADAPTER);
     writeFileSync(path.join(dir, 'broken.js'), 'module.exports = 1;');
+    writeFileSync(path.join(dir, 'icons.json'), JSON.stringify({ version: 1, icons: { 'test-media': PACKED_ICON } }));
     core = startCoreInVm({ wwwDir: www, router: () => undefined });
   });
   afterAll(() => core?.dispose());
 
   it('installs them on first use without asking, once per app file', async () => {
-    const list = await core.call<{ id: string }[]>('media.sources');
+    const list = await core.call<{ id: string; icon?: string; bundledIcon?: true }[]>('media.sources');
     expect(list.map((s) => s.id)).toEqual(['test-media']);
+    // The icon packed next to it (public/media-sources/icons.json) is its picture: no network. The list only marks it;
+    // the picture comes once from media.icons.
+    expect(list[0]?.bundledIcon).toBe(true);
+    expect(list[0]?.icon).not.toBe(PACKED_ICON);
+    expect(await core.call('media.icons')).toEqual({ icons: { 'test-media': PACKED_ICON } });
     expect(await core.call('media.remove', { sourceId: 'test-media' })).toEqual({ removed: true });
     // Same app file: a source removed by hand stays removed.
     expect(await core.call('media.sources')).toEqual([]);
+  });
+
+  it('a packed source that failed to install is tried again on the next launch', async () => {
+    const dir = path.join(www, 'media-sources');
+    writeFileSync(path.join(dir, 'index.json'), JSON.stringify(['test-media.js', 'second-media.js']));
+    writeFileSync(path.join(dir, 'second-media.js'), ADAPTER.replace("id: 'test-media'", "id: 'second-media'"));
+    const dataDir = mkdtempSync(path.join(tmpdir(), 'tn2-bundled-retry-'));
+    try {
+      const failing = startCoreInVm({ wwwDir: www, router: () => undefined, dataDir, fsFault: (op, p) => op === 'writeText' && p.split('\\').join('/').includes('/media/sources/second-media') });
+      expect((await failing.call<{ id: string }[]>('media.sources')).map((s) => s.id)).toEqual(['test-media']);
+      failing.dispose();
+      const next = startCoreInVm({ wwwDir: www, router: () => undefined, dataDir });
+      expect((await next.call<{ id: string }[]>('media.sources')).map((s) => s.id).sort()).toEqual(['second-media', 'test-media']);
+      next.dispose();
+    } finally {
+      writeFileSync(path.join(dir, 'index.json'), JSON.stringify(['test-media.js', '../escape.js', 'broken.js']));
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -658,7 +672,8 @@ describe('genre categories from the bundled genre map', () => {
   beforeAll(async () => {
     const www = path.join(root, '.cache', 'test-www-personal-genremap');
     await buildAll({ flavor: 'personal', ads: false, dev: false, outDir: www });
-    const dir = path.join(www, 'core', 'media-sources');
+    // Packed sources sit at the app file's public/media-sources/ (NativeHostAPI.swift bundled()), not under core/.
+    const dir = path.join(www, 'media-sources');
     rmSync(dir, { recursive: true, force: true });
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, 'index.json'), JSON.stringify(['ga.js', 'gb.js']));

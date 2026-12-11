@@ -69,9 +69,12 @@ export function variantLabel(v: Pick<AnimeVariant, 'audio' | 'subs'>): string {
   return v.subs === 'hard' ? 'Japanese · Burned-in subtitles' : v.subs === 'soft' ? 'Japanese · Subtitles' : 'Japanese';
 }
 
-/** A variant playable by the app (an HLS or MP4 stream on some server). */
+/** Addresses the player opens: https streams, and episodes saved on the phone (file:///, Anime › Downloads). */
+const STREAM_URL = /^(?:https:\/\/|file:\/\/\/)/i;
+
+/** A variant playable by the app (an HLS or MP4 stream on some server, or a saved episode). */
 export function playable(v: AnimeVariant): boolean {
-  return v.servers.some((s) => s.streams.some((st) => /^https:\/\//i.test(st.url)));
+  return v.servers.some((s) => s.streams.some((st) => STREAM_URL.test(st.url)));
 }
 
 /**
@@ -98,7 +101,7 @@ export function audioChoices(variants: readonly AnimeVariant[]): AnimeVariant[] 
 
 /** The first stream of the variant (first server), or null. */
 export function firstStream(v: AnimeVariant): { url: string; type: 'hls' | 'mp4'; headers: Record<string, string> } | null {
-  for (const s of v.servers) for (const st of s.streams) if (/^https:\/\//i.test(st.url)) return { url: st.url, type: st.type, headers: st.headers ?? {} };
+  for (const s of v.servers) for (const st of s.streams) if (STREAM_URL.test(st.url)) return { url: st.url, type: st.type, headers: st.headers ?? {} };
   return null;
 }
 
@@ -146,6 +149,20 @@ export function resumeEpisode(episodes: readonly AnimeEpisodeWithState[], last?:
 /** The quality cap for the connection: 'auto' = no cap; else the height. */
 export function qualityCap(q: AnimeQuality): number | null {
   return q === 'auto' ? null : Number(q);
+}
+
+/**
+ * The cap for the network the phone is on: Settings › Anime › On Wi-Fi / On Cellular. `cellular` null = not known
+ * yet (an older app, or before the first network report): the lower of the two caps ('auto' = no cap).
+ */
+export function qualityCapFor(s: { qualityWifi: AnimeQuality; qualityCellular: AnimeQuality }, cellular: boolean | null): number | null {
+  const wifi = qualityCap(s.qualityWifi);
+  const cell = qualityCap(s.qualityCellular);
+  if (cellular === true) return cell;
+  if (cellular === false) return wifi;
+  if (wifi === null) return cell;
+  if (cell === null) return wifi;
+  return Math.min(wifi, cell);
 }
 
 /** "1:02:03" / "4:05". */

@@ -184,7 +184,8 @@ export function cleanDetails(raw: unknown, key: string): AnimeDetails {
 export function cleanEpisodes(raw: unknown): AnimeEpisode[] {
   const seen = new Set<number>();
   const out: AnimeEpisode[] = [];
-  for (const r of Array.isArray(raw) ? raw.slice(0, 5000) : []) {
+  // Long-running series pass 1,800+ episodes; the cap only guards against a runaway adapter.
+  for (const r of Array.isArray(raw) ? raw.slice(0, 20_000) : []) {
     if (!isObj(r)) continue;
     const n = num(r.number, 0, 100000);
     if (n === undefined || seen.has(n)) continue;

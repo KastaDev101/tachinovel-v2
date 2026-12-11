@@ -1,10 +1,12 @@
 //
-//  GalleryPower.swift — the phone's charging, heat and Low Power Mode for ERO › Downloads › Enhance: the page's
-//  enhance queue runs by default only while the phone charges and stays cool (src/ui/media/enhance-queue.ts). Read
-//  once with powerState, then pushed as "galleryPowerState" { charging, thermal, lowPower, cellular } whenever one
-//  changes (battery state, ProcessInfo thermal state and power state notifications, NWPathMonitor), so the page never
-//  polls. `cellular` (online through cellular only, no Wi-Fi or wire) lets the download queue hold new downloads
-//  ("Wi-Fi only") and run fewer at once; `thermal` serious drops it to 2 at once (src/ui/media/download-queue.ts).
+//  GalleryPower.swift — the phone's heat, Low Power Mode and network for the ERO download queue and the anime player.
+//  Read once with powerState, then pushed as "galleryPowerState" { thermal, lowPower, cellular, networkKnown } whenever
+//  one changes (ProcessInfo thermal state and power state notifications, NWPathMonitor), so the page never polls.
+//  `cellular` (online through cellular only, no Wi-Fi or wire) lets the download queue hold new downloads ("Wi-Fi
+//  only") and run fewer at once; `thermal` serious drops it to 2 at once (src/ui/media/download-queue.ts).
+//  `networkKnown` is false until the monitor's first report (the anime player then uses the lower of its Wi-Fi and
+//  Cellular quality caps: src/ui/anime/player.ts).
+//  (The charging flag went with the offline Enhance feature, removed 2026-12-10: it was its only reader.)
 //
 
 import Foundation
@@ -19,6 +21,8 @@ final class GalleryPower {
     private var watching = false
     private var monitor: NWPathMonitor?
     private var cellular = false
+    /// The monitor has reported the network once (until then `cellular` is only a guess).
+    private var networkKnown = false
 
     private init() {}
 
@@ -32,15 +36,14 @@ final class GalleryPower {
         }
     }
 
-    /// { charging, thermal, lowPower } now.
+    /// { thermal, lowPower, cellular, networkKnown } now.
     func snapshot() -> [String: Any] {
-        let battery = UIDevice.current.batteryState
         let info = ProcessInfo.processInfo
         return [
-            "charging": battery == .charging || battery == .full,
             "thermal": Self.thermalName(info.thermalState),
             "lowPower": info.isLowPowerModeEnabled,
             "cellular": cellular,
+            "networkKnown": networkKnown,
         ]
     }
 
@@ -49,10 +52,8 @@ final class GalleryPower {
         self.events = events
         guard !watching else { return }
         watching = true
-        UIDevice.current.isBatteryMonitoringEnabled = true
         let nc = NotificationCenter.default
         let names: [Notification.Name] = [
-            UIDevice.batteryStateDidChangeNotification,
             ProcessInfo.thermalStateDidChangeNotification,
             .NSProcessInfoPowerStateDidChange,
         ]
@@ -73,7 +74,9 @@ final class GalleryPower {
     }
 
     private func setCellular(_ on: Bool) {
-        guard cellular != on else { return }
+        let first = !networkKnown
+        networkKnown = true
+        guard cellular != on || first else { return }
         cellular = on
         send()
     }

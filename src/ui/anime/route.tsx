@@ -1,7 +1,9 @@
 /** The pushed Anime screens (route { name: 'anime', to }, route-types.ts), rendered by the lazy script. */
 import type { VNode } from 'preact';
 import type { AnimeTo } from '../shell/route-types.ts';
-import { AnimeSearchScreen, AnimeSourceScreen } from './browse.tsx';
+import { AnimeSourceScreen } from './browse.tsx';
+import { AnimeGenreScreen, AnimeSearchScreen } from './discover.tsx';
+import { AnimeUpdatesScreen } from './lists.tsx';
 import { AnimeSeriesScreen } from './series.tsx';
 import { AnimePlayerScreen } from './web-player.tsx';
 
@@ -13,6 +15,10 @@ export function AnimeRoute({ to }: { to: AnimeTo }): VNode {
       return <AnimeSeriesScreen sourceId={to.sourceId} animeKey={to.key} {...(to.preview ? { preview: to.preview } : {})} />;
     case 'search':
       return <AnimeSearchScreen {...(to.query !== undefined ? { query: to.query } : {})} />;
+    case 'genre':
+      return <AnimeGenreScreen genre={to.genre} />;
+    case 'updates':
+      return <AnimeUpdatesScreen />;
     case 'player':
       return <AnimePlayerScreen sourceId={to.sourceId} animeKey={to.key} episode={to.episode} />;
   }

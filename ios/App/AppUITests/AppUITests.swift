@@ -1,8 +1,12 @@
 // swiftlint:disable file_length
 //
 //  AppUITests.swift — end-to-end UI test on the iOS Simulator (run by ci/ios-ui-tests.sh, job
-//  "ios-ui-tests"): first launch → onboarding → restore the synthetic sample backup from Settings ›
-//  Backup & Restore → Settings → open the novel → read chapter 1 → Listen with the Apple voice.
+//  "ios-ui-tests"): first launch → onboarding → restore the synthetic sample backup from the Settings
+//  section › Backup & Restore → Settings › General → open the novel → read chapter 1 → Listen with the Apple voice.
+//
+//  The app has five sections (Web Novels · Manhwa · Anime · ERO · Settings), each with its own tab bar: the
+//  switcher button ("Sections (now …)") opens a row with the sections. App-wide pages (General, Backup & Restore)
+//  are in the Settings section; Library is a tab of Web Novels (tapSection / toSettingsRoot / toLibrary).
 //
 //  The web UI is reached through accessibility (visible labels and aria-labels), native sheets and
 //  alerts directly. Fixtures (tools/ui-fixtures.ts) are synthetic: the demo site at
@@ -34,6 +38,9 @@ final class AppUITests: XCTestCase {
     /// Set once the page has shown content: before that, a blank web view is just the first load.
     private var pageSeen = false
     private var currentStep = "launch"
+    /// The back button of a v1 settings sub-page (vendor/v1 Screen back="More": aria-label "Back to More"),
+    /// also under the Settings section's root.
+    private let settingsBackLabel = "Back to Settings"
 
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -61,11 +68,11 @@ final class AppUITests: XCTestCase {
         shot("01-library-first-launch")
         checkControlsLabeled("Library")
 
-        // 2. Restore the sample backup like a user: More › Backup & Restore › the backup › Restore… › Merge.
+        // 2. Restore the sample backup like a user: Settings section › Backup & Restore › the backup › Restore… › Merge.
         try step("restore") {
             let backupRow = element(containing: "tachinovel-backup-2026-10-01-0900")
-            try tapTab("More", until: element(label: "Backup & Restore"))
-            checkControlsLabeled("More")
+            try tapSection("Settings", until: element(label: "Backup & Restore"))
+            checkControlsLabeled("Settings section")
             try tap(element(label: "Backup & Restore"), "\"Backup & Restore\"", until: backupRow)
             // A tap that lands while the action sheet is still animating can close it without choosing Restore…
             // (CI, 2026-10-07): reopen it from the backup row rather than waiting for a sheet that's gone.
@@ -91,11 +98,11 @@ final class AppUITests: XCTestCase {
 
         // 3. Settings.
         try step("settings") {
-            try toMoreRoot()
-            try tap(element(label: "General"), "\"General\"", until: element(label: "Back to More"))
+            try toSettingsRoot()
+            try tap(element(label: "General"), "\"General\"", until: element(label: settingsBackLabel))
             shot("04-settings")
-            checkControlsLabeled("Settings")
-            try tap(element(label: "Back to More"), "\"Back to More\"", untilGone: true)
+            checkControlsLabeled("Settings › General")
+            try tap(element(label: settingsBackLabel), "\"\(settingsBackLabel)\"", untilGone: true)
         }
 
         // 4. Open the novel from the library, read chapter 1 where the backup left off, and listen (Kokoro, or
@@ -209,7 +216,9 @@ final class AppUITests: XCTestCase {
     private func backToTabs() throws {
         let screen = app.frame
         let back = web.descendants(matching: .any).matching(NSPredicate(format: "label == 'Back' OR label BEGINSWITH 'Back to '")).firstMatch
-        let tabBar = web.descendants(matching: .any).matching(NSPredicate(format: "label == 'Library'"))
+        // The tab bar shows as: the Library tab, the switcher (other sections), or the sections row (Settings).
+        let barFormat = "label == 'Library' OR label == 'Settings' OR label BEGINSWITH 'Sections (now'"
+        let tabBar = web.descendants(matching: .any).matching(NSPredicate(format: barFormat))
         for _ in 0..<8 {
             let tabShows = tabBar.allElementsBoundByIndex.contains { (try? $0.snapshot().frame.midY).map { $0 > screen.height * 0.7 } ?? false }
             if tabShows, !back.exists { return }
@@ -353,28 +362,47 @@ final class AppUITests: XCTestCase {
         XCTFail("Tapping \(what) 3 times had no effect")
     }
 
-    /// A tab bar item: the lowest element with that label in the bottom of the screen ("Library" is also
-    /// a More row).
-    private func tapTab(_ name: String, until next: XCUIElement) throws {
+    /// The lowest element with that label in the bottom of the screen (the tab bar; "Library" is also a More
+    /// row, "Web Novels" a row of the Settings root), or nil.
+    private func barElement(label name: String) -> XCUIElement? {
         let matches = web.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name))
-        try require(matches.firstMatch, "the \(name) tab", timeout: 20)
         let screen = app.frame
-        let tabs = matches.allElementsBoundByIndex.compactMap { el -> (XCUIElement, CGRect)? in
+        let bar = matches.allElementsBoundByIndex.compactMap { el -> (XCUIElement, CGRect)? in
             guard let f = try? el.snapshot().frame, f.midY > screen.height * 0.7 else { return nil }
             return (el, f)
         }
-        let tab = tabs.max { $0.1.minY < $1.1.minY }?.0 ?? matches.firstMatch
-        try tap(tab, "the \(name) tab", until: next)
+        return bar.max { $0.1.minY < $1.1.minY }?.0
     }
 
-    /// To the More screen: back from one of its sub-screens, or through the tab bar.
-    private func toMoreRoot() throws {
-        let back = element(label: "Back to More")
-        if back.waitForExistence(timeout: 2) {
-            try tap(back, "\"Back to More\"", untilGone: true)
-        } else {
-            try tapTab("More", until: element(label: "General"))
+    /// An in-section tab bar item (Library, More, ...).
+    private func tapTab(_ name: String, until next: XCUIElement) throws {
+        try require(element(label: name), "the \(name) tab", timeout: 20)
+        try tap(barElement(label: name) ?? element(label: name), "the \(name) tab", until: next)
+    }
+
+    /// A section tab (Web Novels, Manhwa, Anime, ERO, Settings). Their row is hidden (not in the accessibility
+    /// tree) until the switcher opens it, except in Settings, which always shows it.
+    private func tapSection(_ name: String, until next: XCUIElement) throws {
+        if barElement(label: name) == nil {
+            let switcher = element(beginning: "Sections (now")
+            try tap(switcher, "the section switcher", until: element(label: name))
         }
+        try tap(barElement(label: name) ?? element(label: name), "the \(name) section", until: next)
+    }
+
+    /// To the Settings section's root: back from one of its sub-pages, or through the section row.
+    private func toSettingsRoot() throws {
+        let general = element(label: "General")
+        let back = element(label: settingsBackLabel)
+        if back.waitForExistence(timeout: 2) { try tap(back, "\"\(settingsBackLabel)\"", untilGone: true) }
+        // Not on the root yet (another section, or a back that led to Web Novels › More): through the section row.
+        if try !appears(general, timeout: 3) { try tapSection("Settings", until: general) }
+    }
+
+    /// To Web Novels › Library (the Library tab), whatever section or screen is showing.
+    private func toLibrary(until next: XCUIElement) throws {
+        if barElement(label: "Library") == nil { try tapSection("Web Novels", until: element(label: "Library")) }
+        try tapTab("Library", until: next)
     }
 
     /// A button in a native action sheet or alert (UIAlertController).
@@ -453,8 +481,7 @@ extension AppUITests {
         }
         try documentPicker()
         try step("no share button") {
-            try toMoreRoot()
-            try tapTab("Library", until: novel)
+            try toLibrary(until: novel)
             try tap(novel, "\"Alpha Story…\"", timeout: 30, until: element(beginning: "Resume"))
             try noShareButton()
         }
@@ -463,7 +490,7 @@ extension AppUITests {
         XCTAssertEqual(app.state, .runningForeground, "the app should still be running")
     }
 
-    /// More › Backup & Restore › Restore from Files…: the picker's Cancel, then the picker swiped down.
+    /// Settings › Backup & Restore › Restore from Files…: the picker's Cancel, then the picker swiped down.
     private func documentPicker() throws {
         let restoreFromFiles = element(label: "Restore from Files…")
         let pickerCancel = app.buttons["Cancel"]
@@ -517,7 +544,7 @@ extension AppUITests {
         let resume = element(beginning: "Resume")
         if !resume.exists {
             let novel = element(beginning: "Alpha Story")
-            try tapTab("Library", until: novel)
+            try toLibrary(until: novel)
             try tap(novel, "\"Alpha Story…\"", timeout: 30, until: resume)
         }
         try tap(resume, "\"Resume…\"", until: text)
@@ -606,7 +633,7 @@ extension AppUITests {
 
     private func toBackupAndRestore(until row: XCUIElement) throws {
         if row.exists { return }
-        try toMoreRoot()
+        try toSettingsRoot()
         try tap(element(label: "Backup & Restore"), "\"Backup & Restore\"", until: row)
     }
 

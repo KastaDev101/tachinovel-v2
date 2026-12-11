@@ -30,9 +30,6 @@ struct GalleryDownloadedFile: Sendable {
     let name: String
     let path: String
     var bytes: Int64
-    /// The format check after saving (GalleryNormalize.swift) says it should be re-encoded for the iPhone (heavy:
-    /// done later by the page's enhance queue as a convert job).
-    var convert = false
     /// A format the iPhone can't decode at all (e.g. VP9): kept as it is, the reason goes to Diagnostics.
     var problem: String?
 }
@@ -105,12 +102,19 @@ enum GalleryDownloadStore {
         if FileManager.default.fileExists(atPath: dir.path) { try? FileManager.default.removeItem(at: dir) }
     }
 
-    /// Total size of every saved file.
+    /// Folders of Manhwa chapter downloads (src/core/manga/downloads.ts MANGA_DL_PREFIX): counted in Manhwa › Downloads.
+    static let mangaPrefix = "mg-"
+
+    /// Total size of every saved gallery file (ERO › Downloads; Manhwa chapter folders are left out).
     static func usage() -> Int64 {
         guard let dir = try? root(),
               let walker = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return 0 }
         var total: Int64 = 0
         for case let file as URL in walker {
+            if walker.level == 1, file.lastPathComponent.hasPrefix(mangaPrefix) {
+                walker.skipDescendants()
+                continue
+            }
             guard let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]), values.isRegularFile == true else { continue }
             total += Int64(values.fileSize ?? 0)
         }

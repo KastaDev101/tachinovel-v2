@@ -29,8 +29,14 @@ final class GalleryAssetDownloads: NSObject, AVAssetDownloadDelegate, @unchecked
         session = AVAssetDownloadURLSession(configuration: cfg, assetDownloadDelegate: self, delegateQueue: OperationQueue())
     }
 
+    /// Asks for a bitrate no stream has: AVFoundation then takes the highest-bitrate version the stream offers
+    /// (AVAssetDownloadTaskMinimumRequiredMediaBitrateKey: "if no media bitrate satisfies it, the highest is selected").
+    /// Computed (not a stored static): a `[String: Any]` isn't Sendable, so a stored static warns under strict concurrency.
+    static var topQuality: [String: Any] { [AVAssetDownloadTaskMinimumRequiredMediaBitrateKey: 2_000_000_000] }
+
     func download(_ asset: AVURLAsset, title: String, owner: GalleryHLSFallback) -> AVAssetDownloadTask? {
-        guard let task = session?.makeAssetDownloadTask(asset: asset, assetTitle: title, assetArtworkData: nil, options: nil) else { return nil }
+        guard let task = session?.makeAssetDownloadTask(asset: asset, assetTitle: title, assetArtworkData: nil, options: Self.topQuality)
+        else { return nil }
         lock.withLock { owners[task.taskIdentifier] = owner }
         task.resume()
         return task
@@ -149,7 +155,7 @@ final class GalleryHLSFallback: @unchecked Sendable {
         let part = dir.appendingPathComponent(spec.name + ".part", isDirectory: false)
         var ok = await GalleryExport.passthrough(asset, to: part, type: .mp4)
         if !ok { ok = await GalleryExport.hevc(asset, to: part) }
-        guard ok, await EnhanceSource.playable(part, duration: length) else {
+        guard ok, await GalleryPlayable.check(part, duration: length) else {
             try? FileManager.default.removeItem(at: part)
             return .failure(GalleryDownloadFailure(message: "This video's format can't be saved yet (it couldn't be copied to MP4).", code: "UNSUPPORTED"))
         }

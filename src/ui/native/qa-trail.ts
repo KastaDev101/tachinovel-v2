@@ -4,7 +4,7 @@
  * and source ids, never chapter text, library lists or search terms.
  */
 import type { Route } from '@v1/ui/state/nav.ts';
-import type { V2Route } from '../shell/route-types.ts';
+import type { AnimeTo, V2Route } from '../shell/route-types.ts';
 
 export const TRAIL_KEY = 'tachinovel.v2.trail';
 export const TRAIL_MAX = 60;
@@ -14,6 +14,22 @@ export interface TrailEntry {
   t: string;
   e: 'screen' | 'tab' | 'error';
   d: string;
+}
+
+function describeAnime(to: AnimeTo): string {
+  switch (to.screen) {
+    case 'search':
+    case 'updates':
+      return `anime: ${to.screen}`;
+    case 'genre':
+      return `anime: genre ${to.genre}`;
+    case 'series':
+      return `anime: series ${to.preview?.title.english ?? to.preview?.title.romaji ?? to.key} (${to.sourceId})`;
+    case 'player':
+      return `anime: player ${to.key} ep ${to.episode} (${to.sourceId})`;
+    case 'source':
+      return `anime: source ${to.sourceId}`;
+  }
 }
 
 /** One line per screen, readable in a log: "reader: Shadow Slave › novel/x/12". */
@@ -26,6 +42,7 @@ export function describeRoute(r: Route | V2Route): string {
     case 'mangaReader':
       return `mangaReader: ${r.title ?? r.key} › ${r.chapterKey} (${r.sourceId})`;
     case 'mangaSearch': // no query text
+    case 'mangaGenre':
     case 'mangaDownloads':
     case 'mangaForYou':
     case 'mangaCategories':
@@ -34,11 +51,9 @@ export function describeRoute(r: Route | V2Route): string {
     case 'settingsAnime':
     case 'settingsEro':
     case 'settingsSync':
-    case 'animeForYou':
-    case 'animeDownloads':
       return r.name;
     case 'anime': // no search text
-      return r.to.screen === 'search' ? 'anime: search' : r.to.screen === 'series' ? `anime: series ${r.to.preview?.title.english ?? r.to.preview?.title.romaji ?? r.to.key} (${r.to.sourceId})` : r.to.screen === 'player' ? `anime: player ${r.to.key} ep ${r.to.episode} (${r.to.sourceId})` : `anime: source ${r.to.sourceId}`;
+      return describeAnime(r.to);
     case 'novel':
       return `novel: ${r.preview?.name ?? r.path} (${r.pluginId})`;
     case 'reader':

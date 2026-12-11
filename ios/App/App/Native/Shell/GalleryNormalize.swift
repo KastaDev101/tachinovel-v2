@@ -4,11 +4,15 @@
 //      kept; an HEVC file tagged 'hev1' is renamed to 'hvc1' in place (GalleryRetag.swift); a fragmented MP4 or one
 //      with its index (moov) after the data is rewritten with the index first (a passthrough copy, nothing re-encoded),
 //      kept only when the copy plays with the same length;
-//    - plays but with another codec (MPEG-4 Part 2, Motion JPEG...): marked `convert`, the page's enhance queue
-//      re-encodes it to HEVC later (heavy work: charging and heat rules apply);
+//    - plays but with another codec (MPEG-4 Part 2, Motion JPEG...): re-encoded to HEVC right here, at the same size
+//      (AVAssetExportSession, the system's highest-quality HEVC preset), into a hidden ".<name>.convert.*" file that
+//      replaces the original only once it plays with the same length; when that fails the original stays (it plays)
+//      and the reason goes to `problem`;
 //    - what iOS can't decode at all (VP9 / VP8 in WebM, AV1 without a hardware decoder): kept as it is (the web
 //      view may still play it) with the exact reason in `problem` (Diagnostics), never a silent failure.
-//  GalleryExport is the passthrough copy, also used by GalleryHLSFallback.swift.
+//  GalleryExport is the passthrough copy, also used by GalleryHLSFallback.swift; GalleryPlayable is the "it plays,
+//  same length" check every rewrite passes before it replaces a file; GalleryVideoFacts reads a saved video's size,
+//  length and frame rate (videoInfo, for the Downloads quality pill).
 //
 
 import AVFoundation
@@ -26,11 +30,11 @@ enum GalleryExport {
     }
 
     /// Re-encodes `asset` to HEVC (the system's highest-quality HEVC preset) when a passthrough copy isn't possible.
-    static func hevc(_ asset: AVAsset, to out: URL) async -> Bool {
+    static func hevc(_ asset: AVAsset, to out: URL, type: AVFileType = .mp4) async -> Bool {
         try? FileManager.default.removeItem(at: out)
         guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHEVCHighestQuality) else { return false }
         session.shouldOptimizeForNetworkUse = true
-        return await run(session, to: out, type: .mp4)
+        return await run(session, to: out, type: type)
     }
 
     private static func run(_ session: AVAssetExportSession, to out: URL, type: AVFileType) async -> Bool {
@@ -62,6 +66,51 @@ private final class ExportBox: @unchecked Sendable {
 
     init(_ session: AVAssetExportSession) {
         self.session = session
+    }
+}
+
+enum GalleryPlayable {
+    /// The file loads as playable, has a picture and (when the original's length is known) the same length.
+    static func check(_ url: URL, duration: Double) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        guard let loaded = try? await asset.load(.isPlayable, .duration), loaded.0 else { return false }
+        guard let tracks = try? await asset.loadTracks(withMediaType: .video), !tracks.isEmpty else { return false }
+        guard duration.isFinite, duration > 0 else { return true }
+        return abs(loaded.1.seconds - duration) <= max(1.0, duration * 0.02)
+    }
+}
+
+/// A saved video's encoded size, length and frame rate.
+struct GalleryVideoFacts: Sendable {
+    let width: Int
+    let height: Int
+    let duration: Double
+    let fps: Double
+
+    /// Reads GalleryDownloads/<id>/<name> (same address rules as the player's file addresses).
+    static func read(id: String, name: String, completion: @escaping @Sendable (Result<GalleryVideoFacts, GalleryDownloadFailure>) -> Void) {
+        guard let dir = try? GalleryDownloadStore.folder(for: id) else {
+            return completion(.failure(GalleryDownloadFailure(message: "The downloads folder is unavailable", code: "UNAVAILABLE")))
+        }
+        let url: URL
+        switch GalleryDownloadStore.playableFile(dir.appendingPathComponent(name, isDirectory: false)) {
+        case .success(let found): url = found
+        case .failure(let problem): return completion(.failure(problem))
+        }
+        Task {
+            let asset = AVURLAsset(url: url)
+            do {
+                guard let video = try await asset.loadTracks(withMediaType: .video).first else {
+                    return completion(.failure(GalleryDownloadFailure(message: "This file has no picture", code: "UNSUPPORTED")))
+                }
+                let (size, rate) = try await video.load(.naturalSize, .nominalFrameRate)
+                let length = try await asset.load(.duration).seconds
+                completion(.success(GalleryVideoFacts(width: Int(abs(size.width).rounded()), height: Int(abs(size.height).rounded()),
+                                                      duration: length, fps: Double(rate))))
+            } catch {
+                completion(.failure(GalleryDownloadFailure(message: "This video can't be read (\(error.localizedDescription))", code: "UNSUPPORTED")))
+            }
+        }
     }
 }
 
@@ -115,12 +164,12 @@ enum GalleryNormalize {
         kAudioFormatMPEGLayer3, kAudioFormatAppleLossless, kAudioFormatLinearPCM,
     ]
 
-    /// Checks each saved video (never `busyName`, the file the enhancer works on); returns the files updated.
-    static func run(_ files: [GalleryDownloadedFile], busyName: String?) async -> [GalleryDownloadedFile] {
+    /// Checks each saved video; returns the files updated.
+    static func run(_ files: [GalleryDownloadedFile]) async -> [GalleryDownloadedFile] {
         var out = files
         for index in out.indices {
             let file = out[index]
-            guard file.name != busyName, videoExtensions.contains((file.name as NSString).pathExtension.lowercased()) else { continue }
+            guard videoExtensions.contains((file.name as NSString).pathExtension.lowercased()) else { continue }
             out[index] = await check(file)
         }
         return out
@@ -154,11 +203,9 @@ enum GalleryNormalize {
         let videoOK = videoCodec.map { goodVideo.contains($0) || $0 == av1 } ?? false
         let audioOK = audioCodec.map { goodAudio.contains($0) } ?? true
         if !videoOK || !audioOK {
-            result.convert = true
             let picture = videoCodec.map(fourCC) ?? "unknown"
             let sound = audioCodec.map(fourCC) ?? "none"
-            result.problem = "Converting to HEVC for the iPhone (picture \(picture), sound \(sound))"
-            return result
+            return await convert(result, asset: asset, codecs: "picture \(picture), sound \(sound)")
         }
         guard let layout = MP4Layout.read(url), layout.fragmented || !layout.moovFirst else { return result }
         return await indexFirst(result, asset: asset)
@@ -176,7 +223,7 @@ enum GalleryNormalize {
         let type: AVFileType = (file.name as NSString).pathExtension.lowercased() == "mov" ? .mov : .mp4
         let temp = url.deletingLastPathComponent().appendingPathComponent(".\(file.name).remux.\(type == .mov ? "mov" : "mp4")", isDirectory: false)
         let length = (try? await asset.load(.duration))?.seconds ?? 0
-        guard await GalleryExport.passthrough(asset, to: temp, type: type), await EnhanceSource.playable(temp, duration: length) else {
+        guard await GalleryExport.passthrough(asset, to: temp, type: type), await GalleryPlayable.check(temp, duration: length) else {
             try? FileManager.default.removeItem(at: temp)
             return result
         }
@@ -185,6 +232,27 @@ enum GalleryNormalize {
             _ = try fm.replaceItemAt(url, withItemAt: temp)
         } catch {
             try? fm.removeItem(at: temp)
+            return result
+        }
+        try? fm.setAttributes(GalleryDownloadStore.protection, ofItemAtPath: url.path)
+        result.bytes = ((try? fm.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? file.bytes
+        return result
+    }
+
+    /// Re-encodes a video in a codec the iPhone plays badly to HEVC at the same size; swapped in only once it plays with
+    /// the same length (else the original stays, with the reason in `problem`).
+    private static func convert(_ file: GalleryDownloadedFile, asset: AVURLAsset, codecs: String) async -> GalleryDownloadedFile {
+        var result = file
+        let url = URL(fileURLWithPath: file.path)
+        let type: AVFileType = (file.name as NSString).pathExtension.lowercased() == "mov" ? .mov : .mp4
+        let temp = url.deletingLastPathComponent().appendingPathComponent(".\(file.name).convert.\(type == .mov ? "mov" : "mp4")", isDirectory: false)
+        let length = (try? await asset.load(.duration))?.seconds ?? 0
+        let fm = FileManager.default
+        guard await GalleryExport.hevc(asset, to: temp, type: type), await GalleryPlayable.check(temp, duration: length),
+              (try? fm.replaceItemAt(url, withItemAt: temp)) != nil
+        else {
+            try? fm.removeItem(at: temp)
+            result.problem = "Plays in its own format (\(codecs)): converting to HEVC failed"
             return result
         }
         try? fm.setAttributes(GalleryDownloadStore.protection, ofItemAtPath: url.path)

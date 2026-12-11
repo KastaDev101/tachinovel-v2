@@ -1,6 +1,8 @@
 /**
  * Manhwa › Library: cover grid with unread badges, categories as tabs (Default + the user's), sort and filter in a
  * sheet, search, Continue on each cover, long-press for Move to Category / Remove.
+ * A series whose source is no longer installed (removed by hand, or parked out of the app file) stays with its progress,
+ * labelled "Source removed": tapping it offers Find in Other Sources (a search by its title) or Remove from Library.
  */
 import type { VNode } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -16,11 +18,12 @@ import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { selectMangaTab } from '../shell/sections.ts';
 import { DemoNote, useMangaReselect } from './common.tsx';
-import { loadMangaLibrary, mangaCall, mangaChanged, mangaLibrary } from './data.ts';
+import { loadMangaLibrary, loadMangaSources, mangaCall, mangaChanged, mangaLibrary, mangaSources } from './data.ts';
 import type { MangaLibrary, MangaLibraryEntry } from './types.ts';
+import { mangaDownloads } from './downloads.ts';
 
 type Sort = 'lastRead' | 'updated' | 'alpha' | 'unread' | 'added';
-type Filter = 'unread' | 'completed';
+type Filter = 'unread' | 'completed' | 'downloaded';
 
 const SORT_LABEL: Record<Sort, string> = { lastRead: 'Last Read', updated: 'Last Updated', alpha: 'Alphabetical', unread: 'Unread Count', added: 'Date Added' };
 const VIEW_KEY = 'tachinovel.v2.manga.libraryView';
@@ -36,7 +39,7 @@ function readView(): View {
     const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}') as Partial<View>;
     return {
       sort: v.sort && v.sort in SORT_LABEL ? v.sort : 'lastRead',
-      filters: Array.isArray(v.filters) ? v.filters.filter((f): f is Filter => f === 'unread' || f === 'completed') : [],
+      filters: Array.isArray(v.filters) ? v.filters.filter((f): f is Filter => f === 'unread' || f === 'completed' || f === 'downloaded') : [],
       category: typeof v.category === 'string' ? v.category : '',
     };
   } catch {
@@ -44,7 +47,14 @@ function readView(): View {
   }
 }
 
-type Item = GridNovel & { entry: MangaLibraryEntry };
+type Item = GridNovel & { entry: MangaLibraryEntry; gone: boolean };
+
+export const SOURCE_REMOVED = 'Source removed';
+
+/** Library series whose source is not installed (`installed` null = the source list has not loaded: none). */
+export function goneEntries(list: readonly MangaLibraryEntry[], installed: ReadonlySet<string> | null): Set<string> {
+  return new Set(installed ? list.filter((e) => !installed.has(e.sourceId)).map((e) => `${e.sourceId}:${e.key}`) : []);
+}
 
 export function sortEntries(list: readonly MangaLibraryEntry[], sort: Sort): MangaLibraryEntry[] {
   const out = [...list];
@@ -62,6 +72,8 @@ export function MangaLibraryScreen(): VNode {
   const lib = mangaLibrary.value;
   const [error, setError] = useState<ReturnType<typeof toUiError> | null>(null);
   const [view, setViewState] = useState<View>(readView);
+  // Settings › Manhwa › Downloads › Downloaded Count on Covers (on by default).
+  const dlBadges = mangaDownloads.value?.settings.badges ?? true;
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
@@ -82,6 +94,7 @@ export function MangaLibraryScreen(): VNode {
     }
   };
   useEffect(() => {
+    if (!mangaSources.peek()) void loadMangaSources().catch(() => undefined);
     if (!mangaLibrary.peek())
       void loadMangaLibrary()
         .then(() => setError(null))
@@ -100,28 +113,71 @@ export function MangaLibraryScreen(): VNode {
 
   const cats = lib?.categories ?? [];
   const category = cats.some((c) => c.id === view.category) ? view.category : '';
+  // Sort and filter's Filter rows; the category counts follow them (what each tab would show).
+  const f = view.filters;
+  const passes = (e: MangaLibraryEntry): boolean => (!f.includes('unread') || e.unread > 0) && (!f.includes('completed') || e.status === 'completed') && (!f.includes('downloaded') || (e.downloaded ?? 0) > 0);
   const counts = useMemo(() => {
     const m = new Map<string, number>();
     for (const e of lib?.entries ?? []) {
+      if (!passes(e)) continue;
       if (e.categoryIds.length === 0) m.set('', (m.get('') ?? 0) + 1);
       for (const c of e.categoryIds) m.set(c, (m.get(c) ?? 0) + 1);
     }
     return m;
-  }, [lib]);
+  }, [lib, f]);
 
+  const srcList = mangaSources.value;
+  const gone = useMemo(() => goneEntries(lib?.entries ?? [], srcList ? new Set(srcList.map((s) => s.id)) : null), [lib, srcList]);
   const q = search.trim().toLowerCase();
   const items: Item[] = useMemo(() => {
     let list = (lib?.entries ?? []).filter((e) => (q ? true : cats.length === 0 || (category === '' ? e.categoryIds.length === 0 : e.categoryIds.includes(category))));
     if (q) list = list.filter((e) => e.title.toLowerCase().includes(q) || (e.author ?? '').toLowerCase().includes(q));
-    if (view.filters.includes('unread')) list = list.filter((e) => e.unread > 0);
-    if (view.filters.includes('completed')) list = list.filter((e) => e.status === 'completed');
-    return sortEntries(list, view.sort).map((e) => ({ key: `${e.sourceId}:${e.key}`, name: e.title, cover: e.cover, ...(e.lastChapterTitle ? { subtitle: e.lastChapterTitle } : {}), entry: e }));
-  }, [lib, category, view, q, cats.length]);
+    list = list.filter(passes);
+    return sortEntries(list, view.sort).map((e) => {
+      const k = `${e.sourceId}:${e.key}`;
+      const g = gone.has(k);
+      // tm-…: brought in from a Tachimanga backup with no source here (manga.import.tachimanga)
+      const subtitle = g ? (e.sourceId.startsWith('tm-') ? 'Source missing' : SOURCE_REMOVED) : e.lastChapterTitle;
+      return { key: k, name: e.title, cover: e.cover, ...(subtitle ? { subtitle } : {}), entry: e, gone: g };
+    });
+  }, [lib, category, view, q, cats.length, gone]);
 
-  const open = (it: Item): void => pushV2({ name: 'mangaSeries', sourceId: it.entry.sourceId, key: it.entry.key, preview: it.entry });
+  const open = (it: Item): void => {
+    if (it.gone) void sourceRemoved(it);
+    else pushV2({ name: 'mangaSeries', sourceId: it.entry.sourceId, key: it.entry.key, preview: it.entry });
+  };
+
+  /** A series from a source that's gone: find it elsewhere (a search by title), or remove it. Progress is kept. */
+  async function sourceRemoved(it: Item): Promise<void> {
+    const e = it.entry;
+    const i = await actionSheet({ title: e.title, message: `${e.sourceId.startsWith('tm-') ? 'Its Tachimanga source isn’t here' : 'Its source was removed'}. The series stays here with your progress.`, actions: [{ title: 'Find in Other Sources' }, { title: 'Remove from Library', destructive: true }] });
+    if (i === 0) pushV2({ name: 'mangaSearch', query: e.title });
+    else if (i === 1) await removeEntry(e);
+  }
+
+  async function removeEntry(e: MangaLibraryEntry): Promise<void> {
+    try {
+      mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.remove', { sourceId: e.sourceId, key: e.key });
+      showToast('Removed from library', {
+        undo: () => {
+          void mangaCall<MangaLibrary>('manga.library.add', { sourceId: e.sourceId, key: e.key, title: e.title, cover: e.cover, categoryIds: e.categoryIds }).then((l) => {
+            mangaLibrary.value = l;
+            mangaChanged();
+          });
+        },
+      });
+      mangaChanged();
+    } catch {
+      errorToast('Couldn’t change the library');
+    }
+  }
   /** Continue: the chapter last read (asked when tapped: the library rows don't carry it). */
   const cont = async (it: Item): Promise<void> => {
     const e = it.entry;
+    if (it.gone) {
+      void sourceRemoved(it);
+      return;
+    }
     let chapterKey = e.lastChapterKey;
     if (!chapterKey) chapterKey = (await mangaCall<{ chapterKey?: string }>('manga.progress.last', { sourceId: e.sourceId, key: e.key }).catch(() => ({ chapterKey: undefined }))).chapterKey;
     if (chapterKey) pushV2({ name: 'mangaReader', sourceId: e.sourceId, key: e.key, chapterKey, title: e.title });
@@ -130,26 +186,24 @@ export function MangaLibraryScreen(): VNode {
 
   async function longPress(it: Item): Promise<void> {
     const e = it.entry;
-    const actions = [...(cats.length ? [{ title: 'Move to Category' }] : []), { title: 'Remove from Library', destructive: true }];
+    const actions = [...(it.gone ? [{ title: 'Find in Other Sources' }] : []), ...(cats.length ? [{ title: 'Move to Category' }] : []), { title: 'Remove from Library', destructive: true }];
     const i = await actionSheet({ title: e.title, actions });
     if (i < 0) return;
     const picked = actions[i]?.title;
+    if (picked === 'Find in Other Sources') {
+      pushV2({ name: 'mangaSearch', query: e.title });
+      return;
+    }
+    if (picked === 'Remove from Library') {
+      await removeEntry(e);
+      return;
+    }
     try {
       if (picked === 'Move to Category') {
         const j = await actionSheet({ title: 'Move to', actions: [{ title: 'Default' }, ...cats.map((c) => ({ title: c.name }))] });
         if (j < 0) return;
         const cat = cats[j - 1];
         mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.setCategory', { sourceId: e.sourceId, key: e.key, categoryIds: cat ? [cat.id] : [] });
-      } else if (picked === 'Remove from Library') {
-        mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.remove', { sourceId: e.sourceId, key: e.key });
-        showToast('Removed from library', {
-          undo: () => {
-            void mangaCall<MangaLibrary>('manga.library.add', { sourceId: e.sourceId, key: e.key, title: e.title, cover: e.cover, categoryIds: e.categoryIds }).then((l) => {
-              mangaLibrary.value = l;
-              mangaChanged();
-            });
-          },
-        });
       }
       mangaChanged();
     } catch {
@@ -212,7 +266,7 @@ export function MangaLibraryScreen(): VNode {
         onContinue={(it) => void cont(it)}
         canContinue={(it) => it.entry.lastChapterKey !== undefined || it.entry.lastReadAt !== undefined}
         onLongPress={(it) => void longPress(it)}
-        badges={(it) => ({ unread: it.entry.unread })}
+        badges={(it) => ({ unread: it.entry.unread, ...(dlBadges && it.entry.downloaded ? { downloaded: it.entry.downloaded } : {}) })}
         testId="manga-library-grid"
       />
     );
@@ -226,6 +280,7 @@ export function MangaLibraryScreen(): VNode {
           <Section header="Filter">
             <CheckRow variant="checkbox" title="Unread" checked={view.filters.includes('unread')} onClick={() => setView({ filters: toggle(view.filters, 'unread') })} testId="manga-filter-unread" />
             <CheckRow variant="checkbox" title="Completed" checked={view.filters.includes('completed')} onClick={() => setView({ filters: toggle(view.filters, 'completed') })} testId="manga-filter-completed" />
+            <CheckRow variant="checkbox" title="Downloaded" checked={view.filters.includes('downloaded')} onClick={() => setView({ filters: toggle(view.filters, 'downloaded') })} testId="manga-filter-downloaded" />
           </Section>
           <Section header="Sort">
             {(Object.keys(SORT_LABEL) as Sort[]).map((s) => (

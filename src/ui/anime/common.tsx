@@ -1,4 +1,5 @@
 /** Small pieces the Anime screens share: async loading, tiles, the cover grid, the progress bar, the demo note. */
+import { Capacitor } from '@capacitor/core';
 import type { ComponentChildren, VNode } from 'preact';
 import { useCallback, useEffect, useRef, useState, type Inputs } from 'preact/hooks';
 import { toUiError, type UiError } from '@v1/ui/bridge/client.ts';
@@ -7,7 +8,7 @@ import { attachLongPress } from '@v1/ui/lib/gestures.ts';
 import type { AnimeEntry, AnimeFormat, AnimeStatus, AnimeTitle } from '../../core/anime/contract.ts';
 import { displayTitle } from '../../core/anime/playback.ts';
 import { animeReselect, type AnimeTab } from '../shell/sections.ts';
-import { animeDemo, animeLibraryKeys } from './data.ts';
+import { animeDemo, animeLibraryKeys, animeSources } from './data.ts';
 
 export interface Async<T> {
   status: 'loading' | 'ready' | 'error';
@@ -36,13 +37,18 @@ export function useAsync<T>(load: () => Promise<T>, deps: Inputs): Async<T> {
   return { ...state, reload };
 }
 
+const REMOVED_MESSAGE = 'The site removed this title.';
+
 /** A title the site took down reads as removed (no retry, nothing routed around it). */
 export function animeUiError(err: unknown): UiError {
   const e = toUiError(err);
   const reason = (err as { reason?: unknown } | null)?.reason;
-  if (reason === 'removed') return { ...e, message: 'The site removed this title.', retryable: false };
+  if (reason === 'removed') return { ...e, message: REMOVED_MESSAGE, retryable: false };
   return e;
 }
+
+/** The error is a takedown (animeUiError): the series page shows its Removed state instead. */
+export const isRemovedTitle = (e: UiError | null | undefined): boolean => e?.message === REMOVED_MESSAGE;
 
 /** Scrolls `scroller` to the top when the Anime tab `tab` is tapped again. */
 export function useAnimeReselect(tab: AnimeTab, scroller: { current: HTMLElement | null }): void {
@@ -84,6 +90,18 @@ export function ProgressBar({ value, class: cls }: { value: number | undefined; 
   );
 }
 
+/**
+ * A source's picture address for an <img>: when the source says its images need headers (a Referer: imageHeaders,
+ * src/core/anime/js/host.ts), they load through the app's relay (tnvid://, GalleryVideoProxy.swift, which sends
+ * them and passes the image's own type through); elsewhere (the PC shell, the web build) the plain address.
+ */
+export function animeImage(sourceId: string | undefined, url: string | undefined): string | undefined {
+  if (!url || !sourceId || !/^https:\/\//i.test(url)) return url;
+  const h = animeSources.value?.find((s) => s.id === sourceId)?.imageHeaders;
+  if (!h || Object.keys(h).length === 0 || !Capacitor.isNativePlatform()) return url;
+  return `tnvid://v?u=${encodeURIComponent(url)}&h=${encodeURIComponent(btoa(JSON.stringify(h)))}`;
+}
+
 /** A cover picture with a placeholder (fixed 2:3 box, fades in, no layout shift). */
 export function Poster(props: { src?: string | undefined; alt?: string; eager?: boolean; class?: string; children?: ComponentChildren }): VNode {
   const [failed, setFailed] = useState(false);
@@ -113,6 +131,8 @@ export function Poster(props: { src?: string | undefined; alt?: string; eager?: 
 
 export interface TileItem {
   id: string;
+  /** Its source (its images may need that source's headers). */
+  sourceId?: string;
   entry: Pick<AnimeEntry, 'key' | 'title' | 'cover' | 'format' | 'year' | 'episodes' | 'counts' | 'status'>;
   sub?: string;
   badge?: string;
@@ -126,7 +146,7 @@ export function AnimeTile(props: { item: TileItem; onOpen: () => void; libraryKe
   const inLib = props.libraryKey ? animeLibraryKeys.value.has(props.libraryKey) : false;
   return (
     <button type="button" class="an-tile tap tap-dim" onClick={props.onOpen} data-testid={props.testId ?? 'anime-tile'} data-id={item.id} aria-label={name}>
-      <Poster src={item.entry.cover} alt="">
+      <Poster src={animeImage(item.sourceId, item.entry.cover)} alt="">
         {item.badge && <span class="an-badge tabular">{item.badge}</span>}
         {inLib && (
           <span class="an-inlib" aria-label="In library">

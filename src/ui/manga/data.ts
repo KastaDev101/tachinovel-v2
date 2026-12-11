@@ -1,13 +1,20 @@
 /**
  * The Manhwa section's data. Calls go to the core's manga engine (core-adapter.ts turns them into its shapes), or to
- * the demo provider (demo.ts: fake sources, generated pages, no network) when:
+ * the demo provider (demo.ts: fake sources, generated pages, no network; its own script, ui-manga-demo.js, loaded on
+ * the first call it answers) when:
  *   - Demo Sources is on (Settings › Manhwa; tests and sweeps turn it on so they never reach a real site), or
  *   - the core has no manga engine (an older core answers UNKNOWN_METHOD).
  * The screens show a "Demo" note while the demo answers.
  */
+import { computed, signal } from '@preact/signals';
 import { callCore } from '../capacitor-client.ts';
+import { createSourceSwitches } from '../shell/source-switches.ts';
 import { coreAnswer } from './core-adapter.ts';
-import { demoCall } from './demo.ts';
+import type { MangaDemoApi } from './demo-entry.ts';
+import { lazyScript } from '../shell/lazy-script.tsx';
+import { mangaPrefs } from './prefs.ts';
+import { visibleSources } from './source-groups.ts';
+import { countNew as countNewSince } from './updates-badge.ts';
 import { demoChosen, DEMO_KEY, mangaDemo, mangaLibrary, mangaSources, mangaUnreadUpdates, mangaVersion } from './state.ts';
 import type { MangaLibrary, MangaSource, MangaUpdate } from './types.ts';
 
@@ -16,6 +23,13 @@ export { demoChosen, mangaDemo, mangaLibrary, mangaLibraryKeys, mangaSources, ma
 function noEngine(err: unknown): boolean {
   const e = err as { code?: string; message?: string } | null;
   return e?.code === 'UNKNOWN_METHOD' || /Unknown method manga\./.test(e?.message ?? '');
+}
+
+/** ui-manga-demo.js (demo-entry.ts): Demo Sources. */
+export const mangaDemoScript = lazyScript<MangaDemoApi>('ui-manga-demo.js', '__tnMangaDemo', 'The Manhwa demo didn’t load');
+
+async function demoCall<T>(method: string, args?: unknown): Promise<T> {
+  return (await mangaDemoScript.load()).demoCall<T>(method, args);
 }
 
 export async function mangaCall<T>(method: string, args?: unknown): Promise<T> {
@@ -52,10 +66,55 @@ export async function loadMangaLibrary(): Promise<MangaLibrary> {
 }
 
 export async function loadMangaSources(): Promise<MangaSource[]> {
+  void loadMangaSourceSwitches();
   const list = await mangaCall<MangaSource[]>('manga.sources');
   mangaSources.value = list;
   return list;
 }
+
+/**
+ * Sources turned off in Settings › Manhwa (kept installed; Browse, search and genres skip them). Kept by the core
+ * (synced, in backups); this page holds a copy for the first paint (shell/source-switches.ts).
+ */
+const switches = createSourceSwitches({
+  storageKey: 'tachinovel.v2.manga.disabledSources',
+  listMethod: 'manga.sources.disabled',
+  setMethod: 'manga.sources.setEnabled',
+  call: (m, a) => callCore(m, a),
+  demo: () => mangaDemo.peek(),
+});
+export const mangaDisabled = switches.disabled;
+export const setMangaSourceEnabled = switches.set;
+export const loadMangaSourceSwitches = switches.load;
+
+/**
+ * The sources Browse, search and genres merge: installed and turned on; 18+ sources only with Settings › Manhwa ›
+ * Show 18+ Titles on. `null` while the list loads.
+ */
+export const mangaEnabledSources = computed(() => (mangaSources.value ? visibleSources(mangaSources.value, mangaDisabled.value, mangaPrefs.value.adult) : null));
+
+export type TrialVerdict = 'keep' | 'drop';
+
+/** The owner's Keep / Drop verdicts on candidate sources (kept by the core, synced; each change is an app.log line). */
+export const mangaTrialVerdicts = signal<Record<string, TrialVerdict>>({});
+
+export async function loadTrialVerdicts(): Promise<void> {
+  try {
+    mangaTrialVerdicts.value = await mangaCall<Record<string, TrialVerdict>>('manga.trial.verdicts');
+  } catch {
+    // an older core: no verdicts yet
+  }
+}
+
+/** Keep (source on) / Drop (source off: Browse and search skip it) / null (undecided again; the switch stays). */
+export async function setTrialVerdict(sourceId: string, verdict: TrialVerdict | null): Promise<void> {
+  const r = await mangaCall<{ verdicts: Record<string, TrialVerdict> }>('manga.trial.set', { sourceId, verdict });
+  mangaTrialVerdicts.value = r.verdicts;
+  if (verdict !== null) setMangaSourceEnabled(sourceId, verdict === 'keep');
+}
+
+/** The enabled 18+ sources (Browse's ERO chip; empty while Show 18+ Titles is off). */
+export const mangaAdultSources = computed(() => mangaEnabledSources.value?.filter((s) => s.nsfw) ?? []);
 
 const SEEN_KEY = 'tachinovel.v2.manga.updatesSeen';
 
@@ -77,9 +136,9 @@ export function markUpdatesSeen(): void {
   mangaUnreadUpdates.value = 0;
 }
 
-/** New chapters for the badge: unread where the engine knows, else found since Updates was last opened. */
+/** New chapters for the badge (updates-badge.ts): found since Updates was last opened, not read. */
 export function countNew(list: readonly MangaUpdate[], seenAt = updatesSeenAt()): number {
-  return list.filter((u) => (u.read !== undefined ? !u.read : u.foundAt > seenAt)).length;
+  return countNewSince(list, seenAt);
 }
 
 export async function refreshMangaBadge(): Promise<void> {

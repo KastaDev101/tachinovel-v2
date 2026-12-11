@@ -73,6 +73,7 @@ const names = (v: unknown): string[] | undefined => {
 };
 const finite = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 const IMAGE_HEADER = /^(referer|origin|user-agent|accept)$/i;
+const COOKIE_NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 
 function put<T extends object, K extends keyof T>(o: T, k: K, v: T[K] | undefined): void {
   if (v !== undefined) o[k] = v;
@@ -127,7 +128,8 @@ export function cleanList(raw: unknown): MangaPageResult {
 
 export function cleanChapter(raw: unknown): MangaChapter | null {
   if (!isObj(raw)) return null;
-  const key = text(raw.key, 500);
+  // Chapter keys are kept whole (a cut key could collide with another chapter's and drop it from the list).
+  const key = text(raw.key, 4000);
   if (!key) return null;
   const c: MangaChapter = { key };
   put(c, 'title', text(raw.name, 300));
@@ -278,6 +280,8 @@ class JsMangaSource implements MangaSource {
       listings: LISTINGS,
       ...(headers ? { imageHeaders: headers } : {}),
       ...(a.browser === 'pages' || a.browser === 'all' ? { browser: a.browser } : {}),
+      ...(typeof a.sessionCookie === 'string' && COOKIE_NAME.test(a.sessionCookie) ? { sessionCookie: a.sessionCookie } : {}),
+      ...(a.trial === true ? { trial: true, ...(typeof a.trialRank === 'number' && Number.isFinite(a.trialRank) ? { trialRank: a.trialRank } : {}) } : {}),
     };
   }
 
@@ -339,5 +343,14 @@ class JsMangaSource implements MangaSource {
   getPageList(_manga: MangaEntry, chapter: MangaChapter): Promise<MangaPage[]> {
     if (chapter.locked) return Promise.reject(new MangaSourceError('LOCKED', 'This chapter is locked on the site'));
     return this.call(async () => cleanPages(await this.a.pages(chapter.key)));
+  }
+
+  fromTachimanga(ref: { url: string; memo?: Record<string, unknown>; realUrl?: string }): Promise<string | null | undefined> {
+    const a = this.a;
+    if (typeof a.fromTachimanga !== 'function') return Promise.resolve(undefined);
+    return this.call(async () => {
+      const k: unknown = await a.fromTachimanga?.(ref);
+      return typeof k === 'string' && k ? k.slice(0, 2048) : null;
+    });
   }
 }

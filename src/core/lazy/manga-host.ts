@@ -11,6 +11,9 @@ import { readAidokuPackage, type AidokuPackage } from '../manga/aidoku/package.t
 import { AidokuSource, type AidokuDeps } from '../manga/aidoku/runner.ts';
 import { createJsMangaSource as createJs } from '../manga/js/host.ts';
 import { wasmApi } from '../manga/wasm-probe.ts';
+import { MangaDownloads, type MangaDownloadsDeps } from '../manga/downloads.ts';
+import { adoptImported, applyTachimanga, importTachimanga, readTachimanga } from '../manga/tachimanga.ts';
+import { collectBackup, restoreBackup } from '../backup/sections.ts';
 
 export type MangaJsLibDeps = Omit<MediaHostDeps, 'loadHtml' | 'wrapHtml' | 'aesCbcDecrypt'>;
 
@@ -18,6 +21,20 @@ export interface MangaHostLib {
   readAidokuPackage(aix: Uint8Array): AidokuPackage;
   createAidokuSource(pkg: AidokuPackage, deps: Omit<AidokuDeps, 'wasm'>): MangaSource;
   createJsMangaSource(code: string, deps: MangaJsLibDeps, label?: string): MangaSource & { rate?: unknown };
+  /** Manhwa › Downloads: the queue engine (manga/downloads.ts), here so core.js stays inside its size budget. */
+  createMangaDownloads(deps: MangaDownloadsDeps): MangaDownloads;
+  /** Manhwa › More › Import from Tachimanga (manga/tachimanga.ts): read the backup, fold it into the library files. */
+  readTachimanga: typeof readTachimanga;
+  applyTachimanga: typeof applyTachimanga;
+  importTachimanga: typeof importTachimanga;
+  adoptImported: typeof adoptImported;
+  /** The Manhwa / Anime / ERO parts of backups (backup/sections.ts), here for core.js's size budget. */
+  collectBackup: typeof collectBackup;
+  restoreBackup: typeof restoreBackup;
+}
+
+function createMangaDownloads(deps: MangaDownloadsDeps): MangaDownloads {
+  return new MangaDownloads(deps);
 }
 
 function createAidokuSource(pkg: AidokuPackage, deps: Omit<AidokuDeps, 'wasm'>): MangaSource {
@@ -48,4 +65,4 @@ function createJsMangaSource(code: string, deps: MangaJsLibDeps, label?: string)
   );
 }
 
-export { readAidokuPackage, createAidokuSource, createJsMangaSource };
+export { readAidokuPackage, createAidokuSource, createJsMangaSource, createMangaDownloads, readTachimanga, applyTachimanga, importTachimanga, adoptImported, collectBackup, restoreBackup };

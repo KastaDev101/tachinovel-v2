@@ -5,9 +5,10 @@
  */
 import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { inChunk } from '../tools/ui-chunk.ts';
+import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_MORE_CHUNK, inChunk, MANGA_DEMO_CHUNK, MANGA_MORE_CHUNK } from '../tools/ui-chunk.ts';
 import type { MangaFilter as CoreFilter } from '../src/core/manga/contract.ts';
-import { chapterTitle, coreAnswer, filterValues, viewerOf } from '../src/ui/manga/core-adapter.ts';
+import { chapterTitle, coreAnswer, filters, filterValues, viewerOf } from '../src/ui/manga/core-adapter.ts';
+import { cycleTri, EXCLUDED, triState, withPick } from '../src/ui/manga/filter-values.ts';
 import { demoCall, resetDemo } from '../src/ui/manga/demo.ts';
 import { parsePrefs } from '../src/ui/manga/prefs.ts';
 import { makeSpreads, resumeChapter, tapZone } from '../src/ui/manga/reader-logic.ts';
@@ -51,8 +52,10 @@ describe('manga reader parts', () => {
   });
 
   it('parsePrefs: defaults, ranges and unknown modes dropped', () => {
-    expect(parsePrefs(null)).toEqual({ mode: 'auto', gap: false, preload: 3, tapZones: 'edges', keepAwake: true, perSeries: {} });
-    expect(parsePrefs(JSON.stringify({ mode: 'rtl', gap: true, preload: 40, tapZones: 'lr', keepAwake: false, perSeries: { a: 'double', b: 'sideways' } }))).toEqual({ mode: 'rtl', gap: true, preload: 3, tapZones: 'lr', keepAwake: false, perSeries: { a: 'double' } });
+    // Show 18+ Titles is on by default (Settings › Manhwa › Content), like Anime's.
+    expect(parsePrefs(null)).toEqual({ mode: 'auto', gap: false, preload: 3, tapZones: 'edges', keepAwake: true, adult: true, perSeries: {} });
+    expect(parsePrefs(JSON.stringify({ mode: 'rtl', gap: true, preload: 40, tapZones: 'lr', keepAwake: false, adult: false, perSeries: { a: 'double', b: 'sideways' } }))).toEqual({ mode: 'rtl', gap: true, preload: 3, tapZones: 'lr', keepAwake: false, adult: false, perSeries: { a: 'double' } });
+    expect(parsePrefs(JSON.stringify({ adult: 'no' })).adult).toBe(true);
     expect(parsePrefs('nope').mode).toBe('auto');
   });
 
@@ -74,6 +77,11 @@ describe('core adapter', () => {
     expect(chapterTitle({ number: 12, title: 'The Gate' })).toBe('Chapter 12: The Gate');
     expect(chapterTitle({ number: 12.5, volume: 2 })).toBe('Vol. 2 Chapter 12.5');
     expect(chapterTitle({})).toBe('Chapter');
+    // A title that only repeats the number isn't said twice (Downloads queue: "Chapter 83: Chapter 83").
+    expect(chapterTitle({ number: 83, title: 'Chapter 83' })).toBe('Chapter 83');
+    expect(chapterTitle({ number: 83, title: 'Chapter 83 - The End' })).toBe('Chapter 83 - The End');
+    expect(chapterTitle({ number: 8, title: 'Chapter 83' })).toBe('Chapter 8: Chapter 83');
+    expect(chapterTitle({ number: 2, volume: 1, title: 'Chapter 2' })).toBe('Vol. 1 Chapter 2');
   });
 
   it('filterValues turns picks into the core filter values by kind', () => {
@@ -88,6 +96,41 @@ describe('core adapter', () => {
       { type: 'multi-select', id: 'genre', included: ['Drama'], excluded: [] },
     ]);
     expect(filterValues(defs, { sort: 'missing', genre: [] })).toEqual([]);
+  });
+
+  it('text, include/exclude, check and range filters reach the sheet and come back as core values', () => {
+    const defs = [
+      { type: 'text', id: 'author', title: 'Author', placeholder: 'Name' },
+      { type: 'multi-select', id: 'tags', title: 'Tags', options: ['Action', 'Gore', 'Drama'], ids: ['a', 'g', 'd'], isGenre: true, canExclude: true },
+      { type: 'check', id: 'done', title: 'Completed only', canExclude: true },
+      { type: 'range', id: 'year', title: 'Year', min: 1990, max: 2026, decimal: false },
+      { type: 'note', id: 'n', text: 'Some note' },
+    ] as unknown as CoreFilter[];
+    const sheet = filters('test-src', defs);
+    expect(sheet.map((f) => [f.id, f.type, f.canExclude ?? false])).toEqual([
+      ['author', 'text', false],
+      ['tags', 'multi', true],
+      ['done', 'check', true],
+      ['year', 'range', false],
+    ]);
+    expect(sheet[0]?.placeholder).toBe('Name');
+    expect(sheet[3]).toMatchObject({ min: 1990, max: 2026, decimal: false });
+    // The sheet's picks: one tap includes Action, two taps exclude Gore.
+    let tags = cycleTri([], 'a', true);
+    tags = cycleTri(cycleTri(tags, 'g', true), 'g', true);
+    expect(triState(tags, 'g')).toBe('exclude');
+    expect(cycleTri(tags, 'g', true)).toEqual(['a']); // a third tap clears it
+    const picks = withPick(withPick(withPick(withPick({}, 'author', ' Oda '), 'tags', tags), 'done', '-1'), 'year', ['2000', '']);
+    expect(withPick(picks, 'author', '')).not.toHaveProperty('author');
+    expect(filterValues(defs, picks)).toEqual([
+      { type: 'text', id: 'author', value: 'Oda' },
+      { type: 'multi-select', id: 'tags', included: ['a'], excluded: ['g'] },
+      { type: 'check', id: 'done', value: -1 },
+      { type: 'range', id: 'year', from: 2000 },
+    ]);
+    // Exclusion only where the filter allows it.
+    const plain = [{ type: 'multi-select', id: 'tags', options: ['A'], ids: ['a'], isGenre: false, canExclude: false }, { type: 'check', id: 'done', canExclude: false }] as unknown as CoreFilter[];
+    expect(filterValues(plain, { tags: ['a', `${EXCLUDED}b`], done: '-1' })).toEqual([{ type: 'multi-select', id: 'tags', included: ['a'], excluded: [] }]);
   });
 
   it('passes whole series and chapters back to the core, and maps answers to the screens’ shapes', async () => {
@@ -135,6 +178,25 @@ describe('core adapter', () => {
     expect(await coreAnswer(call, 'manga.progress.last', { sourceId: 'src', key: 'k1' })).toEqual({ chapterKey: 'ch2' });
     const updates = (await coreAnswer(call, 'manga.updates.list', { limit: 5 })) as MangaUpdate[];
     expect(updates).toEqual([{ sourceId: 'src', key: 'k1', title: 'One', chapterKey: 'ch2', chapterTitle: 'Chapter 2', foundAt: 9 }]);
+  });
+});
+
+describe('core adapter: chapters it doesn’t know yet (audit M3)', () => {
+  it('pages and downloads look the chapter up in the series list first, so its lock comes from the core', async () => {
+    const calls: { method: string; args: unknown }[] = [];
+    const call = <T,>(method: string, args?: unknown): Promise<T> => {
+      calls.push({ method, args });
+      if (method === 'manga.chapters') return Promise.resolve([{ key: 'x1', number: 1 }, { key: 'x2', number: 2, locked: true }] as T);
+      return Promise.resolve([] as T);
+    };
+    // A deep link: the screen never loaded the chapter list of this series.
+    await coreAnswer(call, 'manga.downloads.add', { sourceId: 'deep', key: 'series-x', chapterKeys: ['x1', 'x2'] });
+    expect(calls.map((c) => c.method)).toEqual(['manga.chapters', 'manga.downloads.add']);
+    expect((calls[1]?.args as { chapters: unknown[] }).chapters).toEqual([{ key: 'x1', number: 1 }, { key: 'x2', number: 2, locked: true }]);
+    // Known now: no second list call; the locked chapter goes to manga.pages with its lock (the core refuses it).
+    calls.length = 0;
+    await coreAnswer(call, 'manga.pages', { sourceId: 'deep', key: 'series-x', chapterKey: 'x2' });
+    expect(calls).toEqual([{ method: 'manga.pages', args: { sourceId: 'deep', manga: { key: 'series-x', title: '' }, chapter: { key: 'x2', number: 2, locked: true } } }]);
   });
 });
 
@@ -205,5 +267,35 @@ describe('lazy Manhwa script split', () => {
     expect(inChunk(m('state.ts'))).toBe(false);
     expect(inChunk(m('shared-registry.ts'))).toBe(false);
     expect(inChunk(path.join(root, 'src', 'ui', 'shell', 'app.tsx'))).toBe(false);
+  });
+
+  it('puts the rarely used screens and the demo in sub-chunks the section scripts load, and nothing in two scripts', () => {
+    const m = (f: string): string => path.join(root, 'src', 'ui', 'manga', f);
+    const a = (f: string): string => path.join(root, 'src', 'ui', 'anime', f);
+    const core = (...p: string[]): string => path.join(root, 'src', 'core', ...p);
+    // ui-manga-more.js / ui-manga-demo.js
+    for (const f of [m('settings.tsx'), m('downloads-screen.tsx'), m('sources-settings.tsx'), m('categories.tsx')]) {
+      expect(inChunk(f, MANGA_MORE_CHUNK)).toBe(true);
+      expect(inChunk(f)).toBe(false);
+    }
+    for (const f of [m('demo.ts'), m('demo-downloads.ts'), core('manga', 'downloads.ts'), core('manga', 'download-settings.ts')]) {
+      expect(inChunk(f, MANGA_DEMO_CHUNK)).toBe(true);
+      expect(inChunk(f)).toBe(false);
+    }
+    // More itself, the data and the queue stay in ui-manga.js (the sub-chunks take them from it).
+    for (const f of [m('more.tsx'), m('data.ts'), m('downloads.ts')]) {
+      expect(inChunk(f)).toBe(true);
+      expect(inChunk(f, MANGA_MORE_CHUNK)).toBe(false);
+    }
+    // ui-anime-more.js / ui-anime-demo.js
+    for (const f of [a('settings.tsx'), a('settings.css'), a('downloads-screen.tsx')]) {
+      expect(inChunk(f, ANIME_MORE_CHUNK)).toBe(true);
+      expect(inChunk(f, ANIME_CHUNK)).toBe(false);
+    }
+    for (const f of [a('demo.ts'), core('anime', 'service.ts'), core('anime', 'downloads.ts'), core('media', 'rate.ts')]) {
+      expect(inChunk(f, ANIME_DEMO_CHUNK)).toBe(true);
+      expect(inChunk(f, ANIME_CHUNK)).toBe(false);
+    }
+    for (const f of [a('more.tsx'), a('web-player.tsx'), a('demo-store.ts'), core('anime', 'playback.ts'), core('anime', 'subtitles.ts')]) expect(inChunk(f, ANIME_CHUNK)).toBe(true);
   });
 });

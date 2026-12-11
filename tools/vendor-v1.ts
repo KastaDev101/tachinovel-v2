@@ -57,6 +57,23 @@ export function vendoredCommit(dest: string): string | null {
  * Replace `dest` with v1's PATHS at `commit` (git archive; the v1 repo is only read), keeping
  * VENDORED.md and updating its commit/date lines. `worktree` copies the working tree instead.
  */
+/**
+ * The bash that ships with Git. On Windows a bare `bash` from cmd.exe can be WSL's (System32\bash.exe), which sees
+ * other paths and no `git`; Git's own bash sits two folders above `git --exec-path` (…/Git/mingw64/libexec/git-core).
+ */
+function gitBash(): string {
+  if (process.platform !== 'win32') return 'bash';
+  try {
+    const exec = execFileSync('git', ['--exec-path'], { encoding: 'utf8', windowsHide: true }).trim();
+    const found = [path.resolve(exec, '../../../bin/bash.exe'), path.resolve(exec, '../../../usr/bin/bash.exe')].find((p) => existsSync(p));
+    if (found) return found;
+  } catch {
+    // no git on PATH: fall through to the usual install folder
+  }
+  const usual = 'C:\\Program Files\\Git\\bin\\bash.exe';
+  return existsSync(usual) ? usual : 'bash';
+}
+
 export function snapshot(from: string, commit: string, dest: string, opts: { worktree?: boolean; date?: string } = {}): void {
   const notePath = path.join(dest, 'VENDORED.md');
   const note = existsSync(notePath) ? readFileSync(notePath, 'utf8') : '# Vendored v1 snapshot\n\n- commit: unknown\n- Taken: unknown\n';
@@ -70,7 +87,7 @@ export function snapshot(from: string, commit: string, dest: string, opts: { wor
     // write CRLF files; v2 is LF-only (.gitattributes). The override is per command; nothing is written to v1.
     execSync(`git -c core.autocrlf=false -c core.eol=lf archive --format=tar ${commit} ${PATHS.join(' ')} | tar -x -C "${target}"`, {
       cwd: from,
-      shell: 'bash',
+      shell: gitBash(),
       stdio: ['ignore', 'ignore', 'pipe'],
     });
   }

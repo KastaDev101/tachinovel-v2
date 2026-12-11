@@ -54,7 +54,7 @@ The bar already exists (`src/ui/anime/section.tsx`, placeholders) and keeps the 
 | **Updates** | New episodes for library series, grouped by day, with sub/dub tags. Fed by the site's weekly schedule page (one request covers the week) plus each series' next airing time |
 | **Browse** | First pane **For You** (§4), then Browse (filters), Seasonal (this/next season), Schedule (week grid), Search |
 | **History** | Recently watched episodes with stills, position and time; resume, remove, clear |
-| **More** | Downloads, Enhance queue, sources, anime settings (default audio, subtitle style, auto-skip, auto-next, quality on Wi-Fi/cellular), Insights (watch time) |
+| **More** | Downloads, sources, anime settings (default audio, subtitle style, auto-skip, auto-next, quality on Wi-Fi/cellular), Insights (watch time) |
 
 **Browse quality:** everything the manhwa/novel sections have, using the site's own filters (Measured):
 - genre (multi), AniList tags, format (TV/short/movie/OVA/ONA/special), status, season, year range, score range,
@@ -145,8 +145,9 @@ skip buttons on iOS.
 
 ## 6. Enhance and the PC companion
 
-- **Phone:** the existing VideoToolbox super-resolution (GalleryEnhance) on downloaded episodes, offline. Anime line
-  art upscales well with it (Guess, to be judged by eye).
+- **Phone (2026-12-10):** no offline re-encoding (the gallery Enhance feature was removed by owner decision). Live
+  only: Smooth Motion (60 fps) in the anime player (iOS 26 low-latency frame interpolation, Picture menu; same
+  setting as Settings › ERO; ios/App/App/Native/Shell/SuperRes.swift, FrameSmoother.swift, VideoOverlay.swift).
 - **Phone playback toggle:** an optional "Sharpen lines" switch using Anime4K-style Metal shaders (MIT). It ships
   only if a device test shows no heat/battery problem over a 24-minute episode (Guess).
 - **PC 4090:** the companion takes downloaded episodes and runs Real-ESRGAN anime-video or Real-CUGAN (ncnn-vulkan,

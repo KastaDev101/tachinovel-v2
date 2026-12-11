@@ -11,7 +11,7 @@
  * Each patch must match exactly once, so a v1 change to these lines fails the build instead of quietly
  * bringing the old copy back. Requested upstream: let the platform supply these texts (docs/parity.md).
  */
-import type { Patch } from './v1.ts';
+import { NAV_BACK_NAME_PATCH, NAV_INERT_PATCH, type Patch } from './v1.ts';
 
 /** A RegExp that matches `s` literally. */
 function literal(s: string): RegExp {
@@ -74,6 +74,20 @@ export function wordingPatches(): Patch[] {
         "a: 'Listening goes on to the next chapter by itself. Chapters load as they’re needed, so for a drive without signal, download the next chapters first (novel page › Download).',",
       ),
       why: 'Help: next chapters while listening',
+    },
+    // Navigation (tools/v1.ts): covered screens are inert; a plain back button names the screen underneath.
+    NAV_INERT_PATCH,
+    NAV_BACK_NAME_PATCH,
+    // v2 moved these pages from v1's More tab to the Settings section, so their back button (and VoiceOver's
+    // "Back to …") names Settings. Library, Reader, Extensions and Downloads stay under Web Novels › More.
+    ...['General', 'Backup & Restore', 'Appearance', 'Storage', 'About', 'Developer'].map(
+      (title): Patch => ({ file: SETTINGS, find: literal(`title="${title}" back="More"`), replace: text(`title="${title}" back="Settings"`), why: `${title}: back to Settings` }),
+    ),
+    {
+      file: 'ui/screens/help.tsx',
+      find: /title="Help & Tips"\n(\s*)back="More"/,
+      replace: 'title="Help & Tips"\n$1back="Settings"',
+      why: 'Help & Tips: back to Settings',
     },
     {
       file: 'ui/lib/whats-new-data.ts',

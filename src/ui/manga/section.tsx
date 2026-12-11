@@ -3,10 +3,10 @@ import type { VNode } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { mangaTab, type MangaTab } from '../shell/sections.ts';
 import { loadMangaLibrary, refreshMangaBadge } from './data.ts';
-import { MangaBrowseScreen } from './browse.tsx';
+import { MangaBrowseScreen } from './discover.tsx';
 import { MangaLibraryScreen } from './library.tsx';
 import { MangaHistoryScreen, MangaUpdatesScreen } from './lists.tsx';
-import { MangaMoreScreen } from './more.tsx';
+import { MangaMoreScreen, mangaMoreScript } from './more.tsx';
 import './manga.css';
 
 const PANES: { name: MangaTab; render: () => VNode }[] = [
@@ -25,6 +25,10 @@ export function MangaSection({ active }: { active: boolean }): VNode {
     void loadMangaLibrary().catch(() => undefined);
     void refreshMangaBadge();
   }, []);
+  // The screens behind More (ui-manga-more.js): fetched when the page is idle once Manhwa is open.
+  useEffect(() => {
+    if (active) mangaMoreScript.prefetch(1500);
+  }, [active]);
   return (
     <>
       {PANES.filter((p) => mounted.current.has(p.name)).map((p) => (

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type Inputs } from 'preact/ho
 import { toUiError, type UiError } from '@v1/ui/bridge/client.ts';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { mangaReselect, type MangaTab } from '../shell/sections.ts';
+import { sourceAvatar } from '../shell/source-avatar.ts';
 import { mangaDemo } from './data.ts';
 
 export interface Async<T> {
@@ -66,13 +67,16 @@ export function languageLabel(lang: string): string {
   }
 }
 
-/** A source's round icon (its picture, or its initial on a colour of its own). */
+/**
+ * A source's icon in an app-icon squircle: its picture (the icon packed into the app file, else the source's own icon
+ * URL), or its initial on a colour of its own when there is none or the picture fails to load.
+ */
 export function SourceBadge({ name, icon, size = 42 }: { name: string; icon?: string | undefined; size?: number }): VNode {
-  let h = 0;
-  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) % 360;
+  const [failed, setFailed] = useState<string | null>(null);
+  const { pic, letter, hue } = sourceAvatar(name, icon, failed);
   return (
-    <span class="mg-srcicon" style={{ width: `${size}px`, height: `${size}px`, background: icon ? undefined : `hsl(${h},55%,48%)` }} aria-hidden="true">
-      {icon ? <img src={icon} alt="" decoding="async" /> : <span>{name.slice(0, 1).toUpperCase()}</span>}
+    <span class={`mg-srcicon${pic ? ' has-img' : ''}`} style={{ width: `${size}px`, height: `${size}px`, background: pic ? undefined : `hsl(${hue},55%,48%)` }} aria-hidden="true" data-testid="source-badge">
+      {pic ? <img src={pic} alt="" decoding="async" onError={() => setFailed(pic)} /> : <span>{letter}</span>}
     </span>
   );
 }
