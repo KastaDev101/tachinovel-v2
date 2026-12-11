@@ -177,7 +177,7 @@ const RENDERED = `module.exports = { format: 'tachinovel-manga/1', create(ctx) {
   async chapters(key) {
     if (!ctx.browser) return [{ key: key + '/1', name: 'One', number: 1 }];
     var $ = ctx.html.load(await ctx.browser.render('https://render.test' + key, { waitFor: 'li.ch' }));
-    return $('li.ch a').toArray().map(function (a, i) { return { key: $(a).attr('href'), name: $(a).text(), number: i + 1 }; });
+    return $('li.ch a').toArray().map(function (a, i) { return { key: $(a).attr('href'), name: $(a).text(), number: Number($(a).attr('href').split('/').pop()) || i + 1 }; });
   },
   async pages() { return []; },
 }; } };`;

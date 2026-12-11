@@ -64,9 +64,10 @@ export function headerStep(s: HeaderMemo, i: HeaderInput): HeaderMemo {
 }
 
 /** Grid geometry (browse.css .mg-vrow): side padding, column gap, row gap, the fixed text box under a cover. */
-const GRID_PAD = 10;
-const GRID_GAP = 8;
-const ROW_GAP = 16;
+// Design A (DECISION.md §3.1): the grid's edges sit on the 20 pt margin, 12 pt between columns, 22 pt between rows.
+const GRID_PAD = 20;
+const GRID_GAP = 12;
+const ROW_GAP = 22;
 const TEXT_H = 60;
 export const COLS = 3;
 
@@ -88,4 +89,17 @@ export function pillSwipe(groups: readonly BrowseGroup[], group: BrowseGroup, dx
   const i = groups.indexOf(group);
   if (i < 0) return null;
   return groups[dx < 0 ? i + 1 : i - 1] ?? null;
+}
+
+/**
+ * The Everything grid's note: how many sources are filling it right now (the distinct sources of the tiles shown, so
+ * after the group, the sort's listing and the chapter-count filter; a merged tile counts each source in it), not how
+ * many the group has. While nothing has arrived: how many are being asked. Null: nothing to say.
+ */
+export function everythingNote(tiles: readonly { items: readonly { sourceId: string }[] }[] | null, asked: number, loading: boolean): string | null {
+  const filling = new Set<string>();
+  for (const t of tiles ?? []) for (const m of t.items) filling.add(m.sourceId);
+  const n = filling.size;
+  if (n > 0) return `From ${n} source${n === 1 ? '' : 's'} · keeps going as you scroll`;
+  return loading && asked > 0 ? `Asking ${asked} source${asked === 1 ? '' : 's'}…` : null;
 }

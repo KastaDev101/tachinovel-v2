@@ -13,8 +13,9 @@ import { novelKeyString, type UpdateEntry } from '@v1/shared/contracts/domain.ts
 import { bridge } from '@v1/ui/bridge/client.ts';
 import { activeTab, stack } from '@v1/ui/state/nav.ts';
 import { booted, updatesBadge } from '@v1/ui/state/store.ts';
-import { freshKeys, newSince, type NewSection } from './new-chapters-rule.ts';
+import { freshKeys, newSince, readNewOnly, writeNewOnly, type NewSection } from './new-chapters-rule.ts';
 import { activeSection } from './sections.ts';
+import { onBackupRestored } from './backup-restored.ts';
 
 export { freshKeys, NEW_WINDOW_MS, newSince, type NewSection } from './new-chapters-rule.ts';
 
@@ -38,8 +39,11 @@ const NOVEL_SEEN_KEY = 'tachinovel.v2.novels.librarySeen';
 export const novelLibraryDot = signal(false);
 /** Library keys ("pluginId:path") with new chapters, for the filter. */
 const novelFresh = signal<ReadonlySet<string>>(new Set());
-/** The filter is on (this run only, like a search). */
-export const novelNewOnly = signal(false);
+/**
+ * The filter is on. Kept on this device like Manhwa's Library filters (its libraryView keeps "new"), so a relaunch shows
+ * the Library as it was left (found by the whole-app crawler's persistence check, docs/qa/2026-12-11/BUTTONS.md).
+ */
+export const novelNewOnly = signal(readNewOnly(localStorage));
 
 function seenAt(key: string): number {
   try {
@@ -114,4 +118,7 @@ export function installNovelNewChapters(): void {
     const r = newFilterRequest.value;
     if (r?.section === 'novels') novelNewOnly.value = true;
   });
+  // A restore wrote the backup's copy back: show it.
+  onBackupRestored(() => (novelNewOnly.value = readNewOnly(localStorage)));
+  effect(() => writeNewOnly(localStorage, novelNewOnly.value));
 }

@@ -11,7 +11,11 @@
  * Extras (reader-prefs.ts, for all series or just this one): scale/fit for the paged modes (a page bigger than the
  * screen scrolls inside its spread; a swipe past its edge turns), webtoon side padding, Crop Borders and the Auto
  * background (crop.ts), more tap layouts and invert, double tap to zoom, the page number, grayscale, and webtoon
- * auto-scroll (auto-scroll.ts: a tap pauses/resumes, a finger only holds it).
+ * auto-scroll (auto-scroll.ts: a tap pauses/resumes, scrolling yourself stops it).
+ * Full screen: the pages draw edge to edge, under the status bar and the home indicator (manga.css); with the bars
+ * hidden the status bar hides and the home indicator auto-hides (src/ui/native/immersive.ts). The bars float over
+ * the pages in the app's glass material: series, chapter and source on top; page scrubber, reading modes,
+ * auto-scroll and settings in a floating panel at the bottom.
  */
 import type { VNode } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -22,10 +26,11 @@ import { Icon } from '@v1/ui/components/icon.tsx';
 import { Sheet } from '@v1/ui/components/sheet.tsx';
 import { pop, replaceTop, type Route } from '@v1/ui/state/nav.ts';
 import { callCore } from '../capacitor-client.ts';
-import { mangaCall, mangaChanged } from './data.ts';
+import { mangaCall, mangaChanged, mangaSources } from './data.ts';
 import { mangaPrefs, modeFor, setMangaPrefs, setSeriesMode, type ReaderMode, type TapZones } from './prefs.ts';
 import { AUTO_SPEED, readerSettingsFor, readerStore, resetSeriesSettings, setReaderSetting, type ReaderBg, type ScaleMode, type SeriesOverrides } from './reader-prefs.ts';
 import { useAutoScroll } from './auto-scroll.ts';
+import { useImmersive } from '../native/use-immersive.ts';
 import { isLight, type PageScan } from './crop.ts';
 import { PageImg } from './page-img.tsx';
 import { pageRelayUrl } from './page-src.ts';
@@ -292,6 +297,9 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   useEffect(() => {
     if (paged && auto.mode !== 'off') auto.stop();
   }, [paged]);
+
+  // ---------- full screen: bars hidden → status bar and home indicator hide (src/ui/native/immersive.ts) ----------
+  useImmersive(!bars && !sheet);
   function startAuto(): void {
     setSheet(false);
     setBars(false);
@@ -798,9 +806,11 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   }
 
   const shownPage = cur.page;
+  const sourceName = mangaSources.value?.find((s) => s.id === props.sourceId)?.name ?? '';
   // Double Page: a spread of two reads "Pages 4–5 of 9".
   const sp = paged ? spreads[spread] : undefined;
   const two = sp?.kind === 'pages' && sp.pages.length > 1 ? sp.pages : null;
+  const pageLabel = pageCount ? (two ? `Pages ${Math.min(...two) + 1}–${Math.max(...two) + 1}` : `Page ${Math.min(shownPage + 1, pageCount)}`) + ` of ${pageCount}` : '';
   // Background: Auto follows the edge colour of the page being read (black until it is known or when unreadable).
   const edge = rs.bg === 'auto' ? edges.current.get(`${cur.chapterKey}:${cur.page}`) : undefined;
   const bg = rs.bg === 'white' ? '#ffffff' : rs.bg === 'gray' ? '#48484a' : edge ? `rgb(${edge.join(',')})` : '#000000';
@@ -825,68 +835,88 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
     >
       {body}
       {rs.pageNumber && !bars && pageCount > 0 && (
-        <div class="rd-pill mg-pagenum tabular" data-testid="manga-page-number">
+        <div class="rd-pill is-shown mg-pagenum tabular" data-testid="manga-page-number">
           {two ? `${Math.min(...two) + 1}–${Math.max(...two) + 1}` : Math.min(shownPage + 1, pageCount)} / {pageCount}
         </div>
       )}
-      <header class="rd-top" aria-hidden={!bars}>
+      <header class="rd-top mg-top" aria-hidden={!bars}>
         <button type="button" class="rd-icon-btn tap tap-dim" onClick={pop} aria-label="Back" data-testid="manga-reader-back">
           <Icon name="chevron.left" size={22} />
         </button>
-        <div class="rd-top-titles">
-          <span class="rd-top-novel ellipsis">{details?.title ?? props.title ?? ''}</span>
-          <span class="rd-top-chapter ellipsis" data-testid="manga-reader-chapter">
-            {chTitle}
+        <div class="mg-top-titles">
+          <span class="mg-top-series ellipsis">{details?.title ?? props.title ?? ''}</span>
+          <span class="mg-top-sub ellipsis">
+            <span class="mg-top-chapter" data-testid="manga-reader-chapter">
+              {chTitle}
+            </span>
+            {sourceName && <span class="mg-top-source">{sourceName}</span>}
           </span>
         </div>
-        <button type="button" class="rd-icon-btn tap tap-dim" onClick={() => setSheet(true)} aria-label="Reader settings" data-testid="manga-reader-settings">
-          <Icon name="textformat.size" size={20} />
-        </button>
+        <span class="mg-top-spacer" aria-hidden="true" />
       </header>
-      <footer class="rd-bottom" aria-hidden={!bars}>
-        {auto.mode !== 'off' && !paged && (
-          <div class="rd-progress-caption tabular">{`Auto-Scroll ${auto.mode === 'running' ? 'On' : 'Paused'} · Speed ${rs.autoSpeed}`}</div>
-        )}
-        {auto.mode !== 'off' && !paged && (
-          <div class="mg-auto" data-testid="manga-auto-bar">
+      <footer class="rd-bottom mg-bottom" aria-hidden={!bars}>
+        {auto.mode !== 'off' && !paged ? (
+          <div class="mg-bar-row mg-auto" data-testid="manga-auto-bar">
             <button type="button" class="rd-icon-btn tap tap-dim" onClick={() => setBars(auto.toggle() === 'paused')} aria-label={auto.mode === 'running' ? 'Pause auto-scroll' : 'Resume auto-scroll'} data-testid="manga-auto-toggle">
               <Icon name={auto.mode === 'running' ? 'pause.fill' : 'play.fill'} size={20} />
             </button>
+            <span class="mg-scrub-num" aria-hidden="true">
+              Slow
+            </span>
             <Slider value={rs.autoSpeed} min={AUTO_SPEED.min} max={AUTO_SPEED.max} step={AUTO_SPEED.step} onInput={(v) => set({ autoSpeed: v })} label="Auto-scroll speed" valueText={`${rs.autoSpeed} points per second`} class="rd-slider" />
+            <span class="mg-scrub-num" aria-hidden="true">
+              Fast
+            </span>
             <button type="button" class="rd-icon-btn tap tap-dim" onClick={() => auto.stop()} aria-label="Stop auto-scroll" data-testid="manga-auto-stop">
               <Icon name="stop.fill" size={18} />
             </button>
           </div>
+        ) : (
+          <div class={`mg-bar-row${paged && rtl ? ' is-rtl rd-progress-row' : ''}`}>
+            <button type="button" class="rd-icon-btn tap tap-dim" disabled={!prevCh} onClick={() => goTo(prevCh)} aria-label="Previous chapter" data-testid="manga-reader-prev">
+              <Icon name="backward.end.fill" size={18} />
+            </button>
+            <span class="mg-scrub-num tabular" data-testid="manga-reader-page" aria-label={pageLabel}>
+              {pageCount ? (two ? `${Math.min(...two) + 1}–${Math.max(...two) + 1}` : `${Math.min(shownPage + 1, pageCount)}`) : ''}
+            </span>
+            {pageCount > 1 ? (
+              <Slider value={shownPage} min={0} max={pageCount - 1} step={1} onInput={(v) => seekPage(Math.round(v))} label="Page" valueText={pageLabel} class="rd-slider" />
+            ) : (
+              <span class="mg-flex" />
+            )}
+            <span class="mg-scrub-num tabular" aria-hidden="true">
+              {pageCount || ''}
+            </span>
+            <button type="button" class="rd-icon-btn tap tap-dim" disabled={!nextCh || nextCh.locked} onClick={() => goTo(nextCh)} aria-label="Next chapter" data-testid="manga-reader-next">
+              <Icon name="forward.end.fill" size={18} />
+            </button>
+          </div>
         )}
-        <div class="rd-progress-caption tabular" data-testid="manga-reader-page">
-          {pageCount ? (two ? `Pages ${Math.min(...two) + 1}–${Math.max(...two) + 1}` : `Page ${Math.min(shownPage + 1, pageCount)}`) + ` of ${pageCount}` : ''}
-        </div>
-        <div class={`rd-progress-row${paged && rtl ? ' is-rtl' : ''}`}>
-          <button type="button" class="rd-icon-btn tap tap-dim" disabled={!prevCh} onClick={() => goTo(prevCh)} aria-label="Previous chapter" data-testid="manga-reader-prev">
-            <Icon name="backward.end.fill" size={20} />
-          </button>
-          {pageCount > 1 ? (
-            <Slider value={shownPage} min={0} max={pageCount - 1} step={1} onInput={(v) => seekPage(Math.round(v))} label="Page" valueText={`Page ${shownPage + 1} of ${pageCount}`} class="rd-slider" />
-          ) : (
-            <span class="mg-flex" />
-          )}
-          <button type="button" class="rd-icon-btn tap tap-dim" disabled={!nextCh || nextCh.locked} onClick={() => goTo(nextCh)} aria-label="Next chapter" data-testid="manga-reader-next">
-            <Icon name="forward.end.fill" size={20} />
-          </button>
-        </div>
-        <div class="rd-tools">
-          {(['webtoon', 'rtl', 'ltr', 'double'] as ReaderMode[]).map((m) => (
-            <button type="button" key={m} class={`rd-tool tap tap-dim${m === mode ? ' is-on' : ''}`} onClick={() => setSeriesMode(id, m)} aria-pressed={m === mode} data-testid={`manga-mode-${m}`}>
-              <Icon name={m === 'webtoon' ? 'rectangle.portrait' : m === 'double' ? 'rectangle.split.2x1' : m === 'rtl' ? 'arrow.left' : 'arrow.right'} size={22} />
-              <span>{m === 'webtoon' ? 'Webtoon' : m === 'rtl' ? 'R to L' : m === 'ltr' ? 'L to R' : 'Double'}</span>
-            </button>
-          ))}
+        <div class="mg-bar-row mg-bar-tools">
+          <div class="mg-modes" role="group" aria-label="Reading mode">
+            {(['webtoon', 'rtl', 'ltr', 'double'] as ReaderMode[]).map((m) => (
+              <button
+                type="button"
+                key={m}
+                class={`mg-mode tap tap-dim${m === mode ? ' is-on' : ''}`}
+                onClick={() => setSeriesMode(id, m)}
+                aria-pressed={m === mode}
+                aria-label={m === 'webtoon' ? 'Webtoon' : m === 'rtl' ? 'Right to left' : m === 'ltr' ? 'Left to right' : 'Double page'}
+                data-testid={`manga-mode-${m}`}
+              >
+                <Icon name={m === 'webtoon' ? 'rectangle.portrait' : m === 'double' ? 'rectangle.split.2x1' : m === 'rtl' ? 'arrow.left' : 'arrow.right'} size={20} />
+              </button>
+            ))}
+          </div>
+          <span class="mg-flex" />
           {!paged && (
-            <button type="button" class={`rd-tool tap tap-dim${auto.mode !== 'off' ? ' is-on' : ''}`} onClick={() => (auto.mode === 'off' ? startAuto() : auto.stop())} aria-pressed={auto.mode !== 'off'} data-testid="manga-auto">
-              <Icon name="play.fill" size={22} />
-              <span>Auto</span>
+            <button type="button" class={`rd-icon-btn tap tap-dim${auto.mode !== 'off' ? ' is-on' : ''}`} onClick={() => (auto.mode === 'off' ? startAuto() : auto.stop())} aria-pressed={auto.mode !== 'off'} aria-label={auto.mode === 'off' ? 'Start auto-scroll' : 'Stop auto-scroll'} data-testid="manga-auto">
+              <Icon name="arrow.down" size={21} />
             </button>
           )}
+          <button type="button" class="rd-icon-btn tap tap-dim" onClick={() => setSheet(true)} aria-label="Reader settings" data-testid="manga-reader-settings">
+            <Icon name="textformat.size" size={21} />
+          </button>
         </div>
       </footer>
       {error && loaded.length > 0 && (
@@ -973,7 +1003,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
             <SwitchRow title="Double Tap to Zoom" subtitle="Single taps wait a moment" checked={rs.doubleTapZoom} onChange={(v) => set({ doubleTapZoom: v })} testId="manga-doubletap" />
           </Section>
           {!paged && (
-            <Section header="Auto-Scroll" footer="A tap pauses or resumes; a finger on the screen holds it. Keeps going into the next chapter.">
+            <Section header="Auto-Scroll" footer="A tap pauses or resumes; scrolling yourself stops it. Keeps going into the next chapter.">
               <div class="sheet-pad mg-bright">
                 <Icon name="minus" size={16} />
                 <Slider value={rs.autoSpeed} min={AUTO_SPEED.min} max={AUTO_SPEED.max} step={AUTO_SPEED.step} onInput={(v) => set({ autoSpeed: v })} label="Auto-scroll speed" valueText={`${rs.autoSpeed} points per second`} />

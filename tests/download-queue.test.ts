@@ -190,6 +190,28 @@ describe('download queue engine', () => {
     expect(h.log.some((l) => l.startsWith('skip bad'))).toBe(true);
   });
 
+  it('a full iPhone (NO_SPACE) waits for free space without using up a try, never skipped (QA track 4)', async () => {
+    let n = 0;
+    const t = 1_000_000;
+    const h = harness(
+      async () => {
+        await Promise.resolve();
+        n++;
+        throw new DlError('Waiting for free space on the iPhone', 'NO_SPACE');
+      },
+      { now: () => t },
+    );
+    h.q.start();
+    h.q.add(item('x')).done.catch(() => undefined);
+    await tick(60);
+    expect(n).toBe(1);
+    expect(h.discards).toEqual([]);
+    expect(h.q.state().lastSkip ?? null).toBeNull();
+    expect(h.log).toContain('pause x Waiting for free space on the iPhone');
+    expect(h.store.v?.items.find((x) => x.id === 'x')?.tries).toBe(0);
+    expect(h.q.state().waiting.find((x) => x.id === 'x')?.waitUntil).toBe(t + 10 * 60_000);
+  });
+
   it('a fatal failure is skipped at once (no retries)', async () => {
     let n = 0;
     const h = harness(async () => {

@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FileStore } from '@v1/shared/contracts/platform.ts';
 import * as lib from '../src/core/lazy/manga-host.ts';
-import { MangaService, mangaWireError, type MangaServiceDeps } from '../src/core/manga/service.ts';
+import { MangaService, mangaWireError, newestFirst, type MangaServiceDeps } from '../src/core/manga/service.ts';
 import { DEMO_FILTERS, DEMO_SOURCE_JSON, demoAix, demoSourceWasm, fakeSite, makeZip } from './helpers/aidoku-demo-source.ts';
 
 function store(): FileStore & { files: Map<string, string> } {
@@ -152,21 +152,23 @@ describe('MangaService', () => {
     const chapters = await svc.chapters('test.demo', tower);
     let lib = await svc.libraryGet();
     expect(lib.categories).toEqual(['Reading']);
-    expect(lib.entries[0]).toMatchObject({ chapterCount: 3, unread: 3, latestChapterAt: Date.UTC(2026, 11, 1) });
+    // c2 is locked (paid): counted as a chapter, never as unread.
+    expect(lib.entries[0]).toMatchObject({ chapterCount: 3, unread: 2, latestChapterAt: Date.UTC(2026, 11, 1) });
     tick(1000);
     const p = await svc.progressSet({ sourceId: 'test.demo', key: 'moon-tower', chapter: chapters[2]!, page: 9, pages: 10 });
     expect(p.read).toBe(true);
     await svc.progressSet({ sourceId: 'test.demo', key: 'moon-tower', chapter: chapters[0]!, page: 3, pages: 10 });
     lib = await svc.libraryGet();
-    expect(lib.entries[0]?.unread).toBe(2);
+    expect(lib.entries[0]?.unread).toBe(1);
     const again = await svc.chapters('test.demo', tower);
     expect(again.find((c) => c.key === 'c1')?.read).toBe(true);
-    expect(again.find((c) => c.key === 'c3')).toMatchObject({ read: false, page: 3 });
+    expect(again.find((c) => c.key === 'c3')).toMatchObject({ read: false, page: 3, pages: 10 });
     expect((await svc.progressMark('test.demo', 'moon-tower', [chapters[0], chapters[1]], true)).changed).toBe(2);
     expect((await svc.libraryGet()).entries[0]?.unread).toBe(0);
     const hist = await svc.historyList();
     expect(hist).toHaveLength(1);
-    expect(hist[0]).toMatchObject({ key: 'moon-tower', chapterKey: 'c3', page: 3, cover: 'https://manga.test/c.webp' });
+    // pages: History shows "Page 4 of 10" (and Finished on the last page).
+    expect(hist[0]).toMatchObject({ key: 'moon-tower', chapterKey: 'c3', page: 3, pages: 10, cover: 'https://manga.test/c.webp' });
     await svc.setCategory('test.demo', 'moon-tower', ['Done', 'Default']);
     expect((await svc.libraryGet()).entries[0]?.categories).toEqual(['Done']);
     expect((await svc.setCategories(['Done'])).categories).toEqual(['Done']);
@@ -189,7 +191,62 @@ describe('MangaService', () => {
     const ups = await svc.updatesList();
     expect(ups).toHaveLength(1);
     expect(ups[0]).toMatchObject({ sourceId: 'test.demo', key: 'moon-tower', chapterKey: 'c4', chapterNumber: 4, date: Date.UTC(2026, 11, 9) });
-    expect((await svc.libraryGet()).entries[0]).toMatchObject({ chapterCount: 4, unread: 4 });
+    expect((await svc.libraryGet()).entries[0]).toMatchObject({ chapterCount: 4, unread: 3 });
+  });
+
+  it('updates list carries the read state of each found chapter, so New Chapters drops a series once it is read (wiring audit)', async () => {
+    const { svc, site } = setup();
+    await svc.add({ aixBase64: Buffer.from(demoAix()).toString('base64') });
+    await svc.libraryAdd('test.demo', tower);
+    await svc.checkUpdates();
+    const page = site.pages.get('/manga/moon-tower') ?? '';
+    site.pages.set('/manga/moon-tower', page.replace('<ul>', '<ul><li class="chapter" data-key="c4" data-date="2026-12-09">Chapter 4</li>'));
+    await svc.checkUpdates();
+    expect((await svc.updatesList())[0]?.read).toBeUndefined();
+    const c4 = (await svc.chapters('test.demo', tower)).find((c) => c.key === 'c4');
+    await svc.progressMark('test.demo', 'moon-tower', [c4], true);
+    expect((await svc.updatesList())[0]).toMatchObject({ chapterKey: 'c4', read: true });
+  });
+
+  it('the update check reads a series status about weekly: a finished series lands under Completed and Only Ongoing skips it (wiring audit)', async () => {
+    const { svc, site, tick } = setup();
+    await svc.add({ aixBase64: Buffer.from(demoAix()).toString('base64') });
+    await svc.libraryAdd('test.demo', tower);
+    await svc.checkUpdates();
+    expect((await svc.libraryGet()).entries[0]?.status).toBe('ongoing');
+    const page = site.pages.get('/manga/moon-tower') ?? '';
+    site.pages.set('/manga/moon-tower', page.replace('<h1>', '<span class="completed"></span><h1>'));
+    await svc.checkUpdates();
+    // Within the week: not read again.
+    expect((await svc.libraryGet()).entries[0]?.status).toBe('ongoing');
+    tick(8 * 86_400_000);
+    await svc.checkUpdates();
+    expect((await svc.libraryGet()).entries[0]?.status).toBe('completed');
+    expect((await svc.updateUnits({ ongoingOnly: true })).length).toBe(0);
+  });
+
+  it('remove: its update rows go; Undo (re-add soon after) brings the entry back as it was (wiring audit)', async () => {
+    const { svc, site, tick } = setup();
+    await svc.add({ aixBase64: Buffer.from(demoAix()).toString('base64') });
+    await svc.libraryAdd('test.demo', tower, ['Reading']);
+    await svc.checkUpdates();
+    const page = site.pages.get('/manga/moon-tower') ?? '';
+    site.pages.set('/manga/moon-tower', page.replace('<ul>', '<ul><li class="chapter" data-key="c4" data-date="2026-12-09">Chapter 4</li>'));
+    await svc.checkUpdates();
+    const before = (await svc.libraryGet()).entries[0];
+    expect(await svc.updatesList()).toHaveLength(1);
+    tick(60_000);
+    await svc.libraryRemove('test.demo', 'moon-tower');
+    expect(await svc.updatesList()).toEqual([]);
+    tick(5_000);
+    const back = await svc.libraryAdd('test.demo', tower, ['Reading']);
+    expect(back).toMatchObject({ addedAt: before?.addedAt, chapterCount: 4, unread: 3, categories: ['Reading'] });
+    // Its known chapters came back too: the next check finds nothing new (no flood of rows).
+    expect(await svc.checkUpdates()).toMatchObject({ newChapters: 0 });
+    // Long after a removal, adding it again is a new entry.
+    await svc.libraryRemove('test.demo', 'moon-tower');
+    tick(10 * 60_000);
+    expect((await svc.libraryAdd('test.demo', tower)).addedAt).toBeGreaterThan(before?.addedAt ?? 0);
   });
 
   it('NEEDS_BROWSER: the hidden web view warms the session and the call is retried', async () => {
@@ -214,7 +271,10 @@ describe('MangaService', () => {
     const { svc } = setup();
     await svc.add({ code: JS_SOURCE });
     const m = { key: 'k', title: 'K' };
+    // The adapter lists oldest first (1, 2): the list comes back newest first.
     const chapters = await svc.chapters('test.js', m);
+    expect(chapters.map((c) => c.key)).toEqual(['web', 'j1']);
+    chapters.reverse();
     expect(await svc.pages('test.js', m, chapters[1])).toEqual([{ index: 0, web: 'https://manga.test/read/web' }]);
     const [page] = await svc.pages('test.js', m, chapters[0]);
     expect(page).toMatchObject({ url: 'https://manga.test/broken/j1.jpg', fallback: 'https://manga.test/thumb/j1.jpg' });
@@ -284,6 +344,18 @@ describe('MangaService', () => {
     // A damaged marker (the old code's JSON.parse threw and failed the whole sync): install again.
     local.files.set('manga/bundled.json', '{not json');
     expect(await setup({ bundled, local }).svc.syncBundled()).toBe(2);
+  });
+});
+
+describe('chapter order (wiring audit)', () => {
+  it('an oldest-first list is turned newest first; newest-first, unnumbered and mixed lists stay as the source gave them', () => {
+    const n = (...xs: (number | undefined)[]) => xs.map((x, i) => ({ key: `k${i}`, ...(x !== undefined ? { number: x } : {}) }));
+    expect(newestFirst(n(1, 2, 3)).map((c) => c.number)).toEqual([3, 2, 1]);
+    expect(newestFirst(n(3, 2, 1)).map((c) => c.number)).toEqual([3, 2, 1]);
+    expect(newestFirst(n(undefined, undefined, 1)).map((c) => c.key)).toEqual(['k0', 'k1', 'k2']);
+    expect(newestFirst(n(5)).map((c) => c.number)).toEqual([5]);
+    // A notice numbered 0 on top of a newest-first list doesn't flip it.
+    expect(newestFirst(n(0, 9, 8, 7, 6, 5, 4, 3, 2, 1)).map((c) => c.number)).toEqual([0, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
   });
 });
 

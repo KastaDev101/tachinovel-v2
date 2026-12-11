@@ -15,6 +15,17 @@ class MainViewController: CAPBridgeViewController {
     /// WKWebView keeps its navigation delegate weakly: this keeps the recovery wrapper alive.
     private var recovery: WebContentRecovery?
 
+    /// A reader with its bars hidden (TachiNativePlugin.setImmersive): the home indicator fades after a moment.
+    var homeIndicatorHidden = false {
+        didSet {
+            if homeIndicatorHidden != oldValue { setNeedsUpdateOfHomeIndicatorAutoHidden() }
+        }
+    }
+
+    override var prefersHomeIndicatorAutoHidden: Bool {
+        homeIndicatorHidden
+    }
+
     override open func capacitorDidLoad() {
         bridge?.registerPluginInstance(CorePlugin())
         bridge?.registerPluginInstance(TachiNativePlugin())

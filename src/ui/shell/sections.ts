@@ -9,10 +9,16 @@
  * parked on 'more' (no v1 tab screen counts as visible: their useRefreshWhenShown waits until they show again).
  * A v1 selectTab() from anywhere (onboarding, Help, Insights) brings Web Novels back.
  *
- * Section and tabs are remembered on this device (the app reopens where it was left).
+ * Switching sections (owner, 2026-12-11) always lands on the section's default page at its root: Library for Web
+ * Novels, Manhwa and Anime, Home for ERO, the Settings home for Settings; pushed screens are popped, gallery panels
+ * closed (app.tsx) and the default page is scrolled to its top. Tapping the section that already shows does the same
+ * (iOS: a re-tap pops to root; on the default page already, it scrolls to the top like a tab re-tap). A deep link or
+ * a v1 selectTab() still goes to its own target (openSection's tab, the pushed novel), a tab swipe stays inside the
+ * section, and coming back from the background changes nothing (no code runs). The app reopens (cold start) on the
+ * section and tab it was left on.
  */
 import { effect, signal } from '@preact/signals';
-import { activeTab, stack, type TabName } from '@v1/ui/state/nav.ts';
+import { activeTab, popToRoot, stack, type TabName } from '@v1/ui/state/nav.ts';
 import { parseSaved, SECTIONS, SECTIONS_KEY, type AnimeTab, type EroTab, type MangaTab, type SavedSections, type SectionId } from './sections-model.ts';
 
 export { parseSaved, SECTIONS, SECTIONS_KEY, sectionsFor } from './sections-model.ts';
@@ -58,6 +64,14 @@ export const swipePeek = signal<readonly string[]>([]);
 export const mangaReselect = signal<{ tab: MangaTab; n: number }>({ tab: 'library', n: 0 });
 export const animeReselect = signal<{ tab: AnimeTab; n: number }>({ tab: 'library', n: 0 });
 export const eroReselect = signal<{ tab: EroTab; n: number }>({ tab: 'home', n: 0 });
+/**
+ * Bumped each time a section is opened on its default page (a switch, or a re-tap that moved it): the shell
+ * (app.tsx) then scrolls that section's shown tab to the top and closes any gallery panel. n 0 = nothing yet.
+ */
+export const sectionHome = signal<{ section: SectionId; n: number; smooth: boolean }>({ section: initial.section, n: 0, smooth: false });
+
+/** The page a section opens on when switched to (owner, 2026-12-11). Settings has one page (its home). */
+export const SECTION_DEFAULT_TAB = { novels: 'library', manhwa: 'library', anime: 'library', ero: 'home' } as const satisfies Record<Exclude<SectionId, 'settings'>, TabName | MangaTab | AnimeTab | EroTab>;
 
 /** Web Novels' tab while another section shows (activeTab is parked on 'more' meanwhile). */
 let novelMemory: TabName = initial.novel;
@@ -78,13 +92,36 @@ export function novelTab(): TabName {
   return activeSection.peek() === 'novels' ? activeTab.peek() : novelMemory;
 }
 
+/** The section shows its default page (Settings has only its home). */
+function onDefaultTab(id: SectionId): boolean {
+  if (id === 'novels') return activeTab.peek() === SECTION_DEFAULT_TAB.novels;
+  if (id === 'manhwa') return mangaTab.peek() === SECTION_DEFAULT_TAB.manhwa;
+  if (id === 'anime') return animeTab.peek() === SECTION_DEFAULT_TAB.anime;
+  if (id === 'ero') return eroTab.peek() === SECTION_DEFAULT_TAB.ero;
+  return true;
+}
+
+/**
+ * The section bar's switch (and every caller that just names a section): the section on its default page, at the
+ * root, scrolled to the top. The section that already shows, on its default page with nothing pushed: a smooth
+ * scroll to the top (a re-tap).
+ */
 export function selectSection(id: SectionId): void {
   switcherOpen.value = false;
-  if (!SECTIONS.some((s) => s.id === id) || activeSection.peek() === id) return;
+  if (!SECTIONS.some((s) => s.id === id)) return;
   const was = activeSection.peek();
-  if (was === 'novels') novelMemory = activeTab.peek();
-  activeSection.value = id;
-  setActiveTab(id === 'novels' ? novelMemory : 'more');
+  const pushed = stack.peek().length > 1;
+  if (pushed) popToRoot();
+  const retap = was === id && !pushed && onDefaultTab(id);
+  // Tabs first, then the section, then v1's activeTab (parked on 'more' outside Web Novels): in this order no
+  // subscriber sees a half-switched state (installSections' activeTab watcher reads activeSection).
+  if (id === 'manhwa') mangaTab.value = SECTION_DEFAULT_TAB.manhwa;
+  else if (id === 'anime') animeTab.value = SECTION_DEFAULT_TAB.anime;
+  else if (id === 'ero') eroTab.value = SECTION_DEFAULT_TAB.ero;
+  novelMemory = SECTION_DEFAULT_TAB.novels;
+  if (was !== id) activeSection.value = id;
+  setActiveTab(id === 'novels' ? SECTION_DEFAULT_TAB.novels : 'more');
+  sectionHome.value = { section: id, n: sectionHome.peek().n + 1, smooth: retap };
 }
 
 export function selectMangaTab(t: MangaTab): void {
@@ -102,7 +139,7 @@ export function selectEroTab(t: EroTab): void {
   else eroTab.value = t;
 }
 
-/** Native callers and deep links: show a section (and one of its tabs) whatever was on screen. */
+/** Native callers and deep links: show a section (and one of its tabs, else its default page) whatever was on screen. */
 export function openSection(id: SectionId, tab?: TabName | MangaTab | AnimeTab | EroTab): void {
   selectSection(id);
   if (!tab) return;
@@ -133,11 +170,12 @@ export function installSections(): void {
     activeSection.value = 'novels';
   });
   // A novel or chapter pushed right over the sections (the home-screen widget's deep link, a link while running,
-  // Recovery) belongs to Web Novels: going back lands there, not in the section that happened to show.
+  // Recovery) belongs to Web Novels: going back lands there (on its default page, Library, as any section switch),
+  // not in the section that happened to show.
   stack.subscribe((s) => {
     const first = s[1]?.route.name;
     if ((first === 'novel' || first === 'reader') && activeSection.peek() !== 'novels') {
-      novelMemory = activeTab.peek() === 'more' ? novelMemory : activeTab.peek();
+      novelMemory = SECTION_DEFAULT_TAB.novels;
       activeSection.value = 'novels';
       setActiveTab(novelMemory);
     }

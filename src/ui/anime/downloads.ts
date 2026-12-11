@@ -123,8 +123,17 @@ export function startAnimeDownloads(): void {
     }
     await sweepWatchedDownloads();
     kick();
+    // Delete After Watched's wait (Settings › Anime: right away, 1, 6 or 24 hours) also ends while the app stays open:
+    // checked every few minutes and whenever the app comes back.
+    setInterval(() => void sweepWatchedDownloads(), SWEEP_EVERY_MS);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void sweepWatchedDownloads();
+    });
   })();
 }
+
+/** How often Delete After Watched looks again while the app is open. */
+const SWEEP_EVERY_MS = 10 * 60_000;
 
 // ---- delete after watched, auto-download ----
 

@@ -1,0 +1,20 @@
+@font-face { font-family: 'InterV'; src: url('fonts/Inter-Regular.ttf') format('truetype'); font-weight: 400; }
+@font-face { font-family: 'InterV'; src: url('fonts/Inter-Medium.ttf') format('truetype'); font-weight: 500; }
+@font-face { font-family: 'InterV'; src: url('fonts/Inter-SemiBold.ttf') format('truetype'); font-weight: 600; }
+@font-face { font-family: 'InterV'; src: url('fonts/Inter-Bold.ttf') format('truetype'); font-weight: 700; }
+@font-face { font-family: 'InterV'; src: url('fonts/Inter-ExtraBold.ttf') format('truetype'); font-weight: 800; }
+@font-face { font-family: 'InterV'; src: url('fonts/Inter-Black.ttf') format('truetype'); font-weight: 900; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 440px; height: 956px; overflow: hidden; }
+body { font-family: 'InterV', -apple-system, system-ui, sans-serif; font-feature-settings: 'cv11', 'ss03', 'calt'; -webkit-font-smoothing: antialiased; letter-spacing: -0.012em; }
+.phone { position: relative; width: 440px; height: 956px; overflow: hidden; background: var(--bg); color: var(--label); }
+.ic { width: 1em; height: 1em; display: block; flex: none; }
+.cv { position: relative; overflow: hidden; background: #111; }
+.cv svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.statusbar { position: absolute; z-index: 100; top: 0; left: 0; right: 0; height: 54px; display: flex; align-items: center; justify-content: space-between; padding: 6px 34px 0 52px; font-weight: 600; font-size: 17px; letter-spacing: -0.02em; pointer-events: none; }
+.sb-right { display: flex; gap: 6px; align-items: center; }
+.island { position: absolute; z-index: 101; top: 11px; left: 50%; width: 126px; height: 37px; margin-left: -63px; background: #000; border-radius: 20px; }
+.homeind { position: absolute; z-index: 101; bottom: 8px; left: 50%; width: 140px; height: 5px; margin-left: -70px; border-radius: 3px; }
+.ellipsis { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.clamp2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.hscroll { display: flex; overflow: hidden; }

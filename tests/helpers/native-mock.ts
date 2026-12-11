@@ -57,6 +57,11 @@ export interface MockOptions {
    * browserRender answers: the parsed request → {url?, html?, found?, challenge?} (or a thrown error = the callback's
    * error). Default: the call fails like a native build without a web view would.
    */
+  /**
+   * Bad networks (tests/robustness-core.test.ts): `offline()` true → every request fails like URLSession does offline
+   * (the callback's error, no response); `latencyMs` delays every answer.
+   */
+  network?: { offline?: () => boolean; latencyMs?: number };
   render?: (req: { url: string; waitFor: string; timeoutMs: number; headers?: Record<string, string>; scroll?: boolean; challenge?: string }) => {
     url?: string;
     html?: string;
@@ -185,7 +190,9 @@ export function startCoreInVm(opts: MockOptions): CoreHarness {
     http(requestJson, cb) {
       const req = JSON.parse(requestJson) as NativeHttpRequest;
       requests.push(req);
-      setImmediate(() => {
+      const later = (fn: () => void): void => void (opts.network?.latencyMs ? setTimeout(fn, opts.network.latencyMs) : setImmediate(fn));
+      later(() => {
+        if (opts.network?.offline?.()) return cb('The Internet connection appears to be offline.', null);
         const route = opts.routes?.[req.url] ?? opts.routes?.[`${req.method ?? 'GET'} ${req.url}`];
         const r: Route = typeof route === 'function' ? route(req) : (route ?? opts.router?.(req) ?? { status: 404, body: 'not found' });
         const res: NativeHttpResponse = { url: req.url, status: r.status ?? 200, headers: { 'content-type': 'text/html; charset=utf-8', ...(r.headers ?? {}) } };

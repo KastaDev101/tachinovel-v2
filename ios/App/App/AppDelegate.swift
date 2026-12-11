@@ -63,7 +63,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 if self?.backgroundTask == task { self?.endBackgroundTask() }
             }
         }
-        BackgroundRefresh.schedule()
+        BackgroundRefresh.scheduleFromCore()
         // The app icon's "Voice Speed Test" while Developer options are on.
         DeveloperOptions.applyShortcuts()
     }

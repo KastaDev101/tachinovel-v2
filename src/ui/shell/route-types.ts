@@ -1,5 +1,6 @@
 /** The v2 screens' routes (rendered by routes.tsx). Types only: qa-trail.ts and its tests read them without the UI. */
 import type { MangaSummary } from '../manga/types.ts';
+import type { BrowseGroup } from '../manga/source-groups.ts';
 import type { AnimeEntry } from '../../core/anime/contract.ts';
 
 /** The Anime screens pushed on the stack (one route name; the lazy anime script renders them, src/ui/anime). */
@@ -9,6 +10,7 @@ export type AnimeTo =
   | { screen: 'search'; query?: string }
   | { screen: 'genre'; genre: string }
   | { screen: 'updates' }
+  | { screen: 'lists' }
   | { screen: 'migrate'; sourceId: string; key: string; title?: string; keys?: string[] }
   | { screen: 'player'; sourceId: string; key: string; episode: number };
 
@@ -21,10 +23,13 @@ export type V2Route =
   | { name: 'mangaSeries'; sourceId: string; key: string; preview?: MangaSummary }
   | { name: 'mangaReader'; sourceId: string; key: string; chapterKey: string; title?: string; atEnd?: boolean }
   | { name: 'mangaSearch'; query?: string }
-  | { name: 'mangaGenre'; genre: string; adult?: boolean }
+  /** `group`: that Browse group's sources (a series page's genre chip: its own source's group); else the Browse mode in effect. */
+  | { name: 'mangaGenre'; genre: string; adult?: boolean; group?: BrowseGroup }
   | { name: 'mangaDownloads' }
   | { name: 'mangaForYou' }
   | { name: 'mangaCategories' }
+  /** Manhwa › New Chapters by day (More, the Library's ⋯ and its New Since Last Check filter; not a tab). */
+  | { name: 'mangaUpdates' }
   | { name: 'mangaMigrate'; sourceId: string; key: string; title?: string }
   | { name: 'mangaMigrateAll'; sourceId: string; keys?: string[] }
   | { name: 'settingsAnime' }

@@ -19,6 +19,7 @@
  *   back to General. Pull to refresh reloads the picked group.
  */
 import './browse.css';
+import '../shell/screen-props.ts'; // Screen's design-A props (largeTitle)
 import type { VNode } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { toUiError, type UiError } from '@v1/ui/bridge/client.ts';
@@ -31,12 +32,17 @@ import { actionSheet } from '@v1/ui/state/actions.ts';
 import { DiscoverHero, DiscoverRow, GenreChips, type HeroSlide } from '../discover/home.tsx';
 import { createFanout } from '../discover/fanout.ts';
 import { pushV2 } from '../shell/routes.tsx';
-import { COLS, gridRowHeight, headerStep, pillSwipe, type HeaderState } from './browse-header.ts';
+import { COLS, everythingNote, gridRowHeight, headerStep, pillSwipe, type HeaderState } from './browse-header.ts';
 import { mangaBrowseGroup, setMangaBrowseGroup } from './browse-group.ts';
 import { DemoNote, useMangaReselect } from './common.tsx';
 import { loadMangaLibrary, loadMangaSources, mangaCall, mangaEnabledSources, mangaLibrary, mangaSources, mangaVersion } from './data.ts';
 import { DONE_EMPTY, GridTile, type Grid, type Home, idOf, listingFor, list, loadHome, LOADING, MangaTile, openTile, resume, resumeReading, ResumeTile, type Tile, useMergedGrid } from './discover.tsx';
 import { mangaPrefs } from './prefs.ts';
+import { CountBar } from '../discover/count-bar.tsx';
+import { countFilters, rangeLabel, setCountFilter } from '../discover/count-filter.ts';
+import { CountFilterSheet } from '../discover/count-sheet.tsx';
+import type { CountView } from '../discover/count-ui.tsx';
+import { COUNTING_PAGE_LIMIT, useTileCounts } from './count-controls.tsx';
 import { browseGroups, effectiveGroup, GROUP_LABEL, sourcesForBrowse, type BrowseGroup } from './source-groups.ts';
 import type { MangaHistoryEntry, MangaSource } from './types.ts';
 
@@ -108,7 +114,13 @@ function GroupPills(props: { groups: readonly BrowseGroup[]; group: BrowseGroup;
             data-group={g}
             data-testid="manga-browse-pill"
           >
-            {PILL_LABEL[g]}
+            {g === 'ero' ? (
+              <>
+                ERO <span class="pill-18">18+</span>
+              </>
+            ) : (
+              PILL_LABEL[g]
+            )}
           </button>
         ))}
       </div>
@@ -118,9 +130,13 @@ function GroupPills(props: { groups: readonly BrowseGroup[]; group: BrowseGroup;
 
 // ---- the endless grid ----
 
-/** The group's endless grid: virtualized rows of three, more pages as the end nears, each part's own state. */
-function EverythingGrid(props: { grid: Grid; active: boolean; label: string }): VNode {
-  const { grid } = props;
+/**
+ * The group's endless grid: virtualized rows of three, more pages as the end nears, each part's own state. `view`: the
+ * chapter-count filter (its tiles shown: known passes and ones still being counted; more pages wait while many are).
+ */
+function EverythingGrid(props: { grid: Grid; view: CountView<Tile>; active: boolean; label: string; onClearCount: () => void }): VNode {
+  const { grid, view } = props;
+  const range = view.range;
   const scroller = useScroller();
   const [width, setWidth] = useState(() => scroller.current?.clientWidth || 440);
   useLayoutEffect(() => {
@@ -138,18 +154,31 @@ function EverythingGrid(props: { grid: Grid; active: boolean; label: string }): 
   const sentinel = useRef<HTMLDivElement>(null);
   const more = useRef(grid.more);
   more.current = grid.more;
-  const tiles = grid.tiles;
+  const tiles = view.items;
+  const paging = props.active && grid.hasMore && !grid.loading && (!range || view.counting < COUNTING_PAGE_LIMIT);
   useEffect(() => {
     const el = sentinel.current;
-    if (!el || !props.active || !grid.hasMore || grid.loading) return;
+    if (!el || !paging) return;
     // About two screens ahead, inside the screen's own scroller.
     const io = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && more.current(), { root: scroller.current, rootMargin: '0px 0px 1600px 0px' });
     io.observe(el);
     return () => io.disconnect();
-  }, [props.active, grid.hasMore, grid.loading, tiles?.length]);
+  }, [paging, tiles?.length, grid.tiles?.length]);
 
   if (!tiles && grid.error) return <ErrorState error={grid.error} onRetry={grid.reload} compact />;
-  if (!tiles || (tiles.length === 0 && grid.loading)) return <SkeletonGrid count={9} columns={3} />;
+  if (!tiles || (tiles.length === 0 && grid.loading && !grid.tiles?.length)) return <SkeletonGrid count={9} columns={3} />;
+  if (tiles.length === 0 && range && grid.tiles?.length) {
+    // Everything loaded so far failed the range: keep paging, or say nothing passed.
+    const want = rangeLabel(range, 'ch', true).replace(/^E/, 'e');
+    return grid.loading || grid.hasMore ? (
+      <div ref={sentinel} class="mg-more" data-testid="manga-count-looking">
+        <Spinner />
+        <span class="list-footnote">Looking for series with {want}…</span>
+      </div>
+    ) : (
+      <EmptyState icon="number" title="No Series Match" message={`Nothing in ${props.label} has ${want}.`} action={{ label: 'Clear Filter', onClick: props.onClearCount }} testId="manga-count-empty" />
+    );
+  }
   if (tiles.length === 0)
     return grid.error ? (
       <ErrorState error={grid.error} onRetry={grid.reload} compact />
@@ -161,7 +190,7 @@ function EverythingGrid(props: { grid: Grid; active: boolean; label: string }): 
   const row = (i: number): VNode => (
     <div class="novel-grid is-comfortable mg-vrow" style={{ '--cols': String(COLS) }}>
       {tiles.slice(i * COLS, i * COLS + COLS).map((g: Tile) => (
-        <GridTile key={g.key} g={g} />
+        <GridTile key={g.key} g={g} {...(range ? { counting: true } : {})} />
       ))}
     </div>
   );
@@ -190,6 +219,8 @@ interface FeedProps {
   onSort: () => void;
   onSeeAll: (sort: Sort) => void;
   onGenres: (genres: readonly string[]) => void;
+  /** Opens the chapter-count sheet (one for the screen, also opened from the context bar). */
+  onCount: () => void;
 }
 
 function GroupFeed(props: FeedProps): VNode {
@@ -225,6 +256,7 @@ function GroupFeed(props: FeedProps): VNode {
     { group },
   );
 
+  const view = useTileCounts('manga.browse', grid.tiles);
   const genres = home.genres;
   useEffect(() => {
     if (props.active && genres) props.onGenres(genres);
@@ -253,6 +285,8 @@ function GroupFeed(props: FeedProps): VNode {
   const loaded = home.hero !== null && home.recommended !== null && home.popular !== null && home.latest !== null;
   const homeEmpty = loaded && (cr?.length ?? 0) === 0 && [home.hero, home.recommended, home.popular, home.latest].every((l) => l?.length === 0);
   const gridEmpty = grid.tiles !== null && grid.tiles.length === 0 && !grid.loading;
+  // The sources filling the grid now (group, sort, count filter), not every source of the group (browse-header.ts).
+  const note = everythingNote(view.items, grid.sources.length, grid.loading);
   const label = GROUP_LABEL[group];
 
   let body: VNode;
@@ -286,11 +320,14 @@ function GroupFeed(props: FeedProps): VNode {
             <h2 class="dc-row-title">Everything in {label}</h2>
             <SortButton sort={sort} onClick={props.onSort} testId="manga-everything-sort" />
           </div>
-          <p class="dc-row-note">
-            {sources.length} source{sources.length === 1 ? '' : 's'} · keeps going as you scroll
-          </p>
+          {note && (
+            <p class="dc-row-note" data-testid="manga-everything-note">
+              {note}
+            </p>
+          )}
+          <CountBar view={view} unit="ch" onEdit={props.onCount} onClear={() => setCountFilter('manga.browse', null)} testId="manga-count" />
           <div class="mg-grid-anchor" />
-          <EverythingGrid grid={grid} active={props.active} label={label} />
+          <EverythingGrid grid={grid} view={view} active={props.active} label={label} onClearCount={() => setCountFilter('manga.browse', null)} />
         </section>
       </>
     );
@@ -334,6 +371,8 @@ export function MangaBrowseScreen(): VNode {
   const [rounds, setRounds] = useState<Partial<Record<BrowseGroup, number>>>({});
   const [sorts, setSorts] = useState<Partial<Record<BrowseGroup, Sort>>>({});
   const [bar, setBar] = useState<HeaderState>({ folded: false, grid: false });
+  const [countOpen, setCountOpen] = useState(false);
+  const countRange = countFilters.value['manga.browse'] ?? null;
   const genresOf = useRef<readonly string[]>([]);
   const [visited, setVisited] = useState<BrowseGroup[]>([]);
   const positions = useRef(new Map<BrowseGroup, number>());
@@ -536,6 +575,7 @@ export function MangaBrowseScreen(): VNode {
                 requestAnimationFrame(() => requestAnimationFrame(jumpToGrid));
               }}
               onGenres={(list) => (genresOf.current = list)}
+              onCount={() => setCountOpen(true)}
             />
           );
         })}
@@ -570,17 +610,28 @@ export function MangaBrowseScreen(): VNode {
       onRefresh={refresh}
       testId="screen-manga-browse"
       class="mg-c"
+      largeTitle={hasAcc ? false : undefined}
       right={right}
       accessory={
         hasAcc ? (
           <div class="mg-c-acc">
             <div class="mg-browse-acc mg-c-search" aria-hidden={bar.folded}>
+              {/* Design A: the large title folds away with the search field (--mg-fold covers both). */}
+              <div class="lt-block">
+                <h1 class="lt-title" aria-hidden="true">
+                  Browse
+                </h1>
+              </div>
               <SearchField value={query} onInput={setQuery} onSubmit={(v) => v.trim() && pushV2({ name: 'mangaSearch', query: v.trim() })} placeholder="Search manhwa" testId="manga-global-search-field" />
             </div>
             {groups.length > 1 ? <GroupPills groups={groups} group={group} onPick={pick} /> : <div class="mg-pills is-empty" />}
             <div class="mg-ctx" aria-hidden={!bar.grid} data-testid="manga-browse-context">
               <span class="mg-ctx-t ellipsis">Everything in {label}</span>
               <SortButton sort={sortOf(group)} onClick={() => void chooseSort()} testId="manga-context-sort" />
+              <button type="button" class={`mg-sort tap tap-dim mg-ctx-count${countRange ? ' is-on' : ''}`} onClick={() => setCountOpen(true)} aria-label={countRange ? `Chapters: ${rangeLabel(countRange, 'ch', true)}. Change` : 'Filter by chapter count'} data-testid="manga-context-count">
+                <Icon name="number" size={13} />
+                {countRange ? rangeLabel(countRange, 'ch') : null}
+              </button>
               <button type="button" class="bar-btn tap tap-dim mg-ctx-f" aria-label="Browse a genre" onClick={() => void chooseGenre()} data-testid="manga-context-filter">
                 <Icon name="line.3.horizontal.decrease" size={20} />
               </button>
@@ -592,6 +643,7 @@ export function MangaBrowseScreen(): VNode {
       <DemoNote />
       {body}
       <div class="list-bottom-pad" />
+      <CountFilterSheet open={countOpen} unit="ch" value={countRange} onApply={(r) => setCountFilter('manga.browse', r)} onClose={() => setCountOpen(false)} testId="manga-count-sheet" />
     </Screen>
   );
 }

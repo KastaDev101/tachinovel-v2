@@ -1,9 +1,9 @@
 /**
- * Anime › More (New Episodes, Anime Settings). Settings › Anime (settings.tsx) and the Downloads tab
- * (downloads-screen.tsx) are their own script, ui-anime-more.js (more-entry.ts, tools/ui-chunk.ts), loaded the first
+ * Anime › More (New Episodes, Lists, Anime Settings). Settings › Anime (settings.tsx), the Downloads tab
+ * (downloads-screen.tsx) and Lists with the series page's list picker (lists-manage.tsx) are their own script, ui-anime-more.js (more-entry.ts, tools/ui-chunk.ts), loaded the first
  * time one opens, when More is tapped, or when the page is idle after Anime opens.
  */
-import type { VNode } from 'preact';
+import type { ComponentProps, VNode } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
@@ -34,6 +34,7 @@ export function AnimeMoreScreen(): VNode {
       <div class="mlist">
         <div class="mgroup">
           <MRow id="anime-more-new" title="New Episodes" icon="bolt.fill" run={() => pushV2({ name: 'anime', to: { screen: 'updates' } })} />
+          <MRow id="anime-more-lists" title="Lists" icon="folder" run={() => pushV2({ name: 'anime', to: { screen: 'lists' } })} />
         </div>
         <div class="mgroup">
           <MRow id="anime-more-settings" title="Anime Settings" icon="gearshape" run={() => pushV2({ name: 'settingsAnime' })} />
@@ -45,6 +46,12 @@ export function AnimeMoreScreen(): VNode {
 
 /** Settings › Anime (settings.tsx). */
 export const AnimeSettingsScreen = (): VNode => <MoreLazy name="AnimeSettingsScreen" props={{}} testId="anime-loading-settings" />;
+/** Anime › More › Lists (lists-manage.tsx). */
+export const AnimeListsScreen = (): VNode => <MoreLazy name="AnimeListsScreen" props={{}} />;
+/** The series page's Add to Library / Change List picker (lists-manage.tsx). */
+export const AnimeListPick = (props: { selected: string; onChange: (id: string) => void }): VNode => <MoreLazy name="AnimeListPick" props={props} testId="anime-list-pick-loading" />;
+/** The Library's Sort & Filter sheet content (library-options.tsx). */
+export const AnimeLibraryOptionsLazy = (props: ComponentProps<AnimeMoreUi['AnimeLibraryOptions']>): VNode => <MoreLazy name="AnimeLibraryOptions" props={props} testId="anime-options-loading" />;
 /** Anime › Downloads (downloads-screen.tsx). */
 export const AnimeDownloadsScreen = (): VNode => <MoreLazy name="AnimeDownloadsScreen" props={{}} />;
 /** ui-anime-migrate.js: Migrate (migrate-entry.ts), loaded when it opens. */

@@ -23,9 +23,26 @@ const FALLBACKS: Record<string, string> = {
   'person.2': '<circle cx="9" cy="8" r="3"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0M16 5.5a3 3 0 0 1 0 5.5M17 14a5 5 0 0 1 3.5 5"/>',
   'arrow.up.left.and.arrow.down.right': '<path d="M4 10V4h6M4 4l6 6M20 14v6h-6M20 20l-6-6"/>',
   'rectangle.and.arrow.up.right.and.arrow.down.left': '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M14 9h3v3M17 9l-4 4"/>',
+  // Used by the Manhwa reader, the source lists and the gallery player: asked of the renderer below too, so the
+  // phone never shows the drawn circle v1 uses for a symbol nobody asked for.
+  'arrow.down.right.and.arrow.up.left': '<path d="M10 4v6H4M10 10 4 4M14 20v-6h6M14 14l6 6"/>',
+  'arrow.up.to.line': '<path d="M5 4h14M12 20V9M7.5 13.5 12 9l4.5 4.5"/>',
+  'bookmark.circle': '<circle cx="12" cy="12" r="9.5"/><path d="M9 7.5h6v9l-3-2.2-3 2.2z"/>',
+  'bookmark.circle.fill': `${S}M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zM9 7v10l3-2.2 3 2.2V7z" fill-rule="evenodd"/>`,
+  'minus.circle.fill': `${S}M12 2a10 10 0 1 1 0 20 10 10 0 0 1 0-20zM7 11v2h10v-2z" fill-rule="evenodd"/>`,
+  'sun.max.fill': `<circle cx="12" cy="12" r="4.2" fill="#000"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/>`,
+  'speaker.wave.2.fill': `${S}M3 9h4l5-4v14l-5-4H3z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>`,
+  'speaker.slash.fill': `${S}M3 9h4l5-4v14l-5-4H3z"/><path d="M15.5 9.5l5 5M20.5 9.5l-5 5"/>`,
+  'photo.on.rectangle': '<rect x="6" y="3" width="15" height="12" rx="2"/><path d="M3 7v12a2 2 0 0 0 2 2h12M9 12l3-3 3 3 2-2 3 3"/>',
+  // ERO › Home (src/ui/ero-home): Shuffle, a photo set's count pill and the post page's site-account bookmark; the
+  // phone asks the renderer for them (ensureEroSymbols), these show until then and on the PC.
+  'shuffle': '<path d="M3 7h3.5c4.5 0 6.5 10 11 10H21M3 17h3.5c1.6 0 2.8-1.3 3.8-3M21 7h-3.5c-1.6 0-2.8 1.3-3.8 3M18.5 4.5 21 7l-2.5 2.5M18.5 14.5 21 17l-2.5 2.5"/>',
+  'square.on.square': '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 5.5V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h.5"/>',
+  'person.crop.circle.badge.plus': '<path d="M20.5 11A8.5 8.5 0 1 1 13 3.6"/><circle cx="12" cy="10" r="3"/><path d="M6.5 18.2a7 7 0 0 1 11 0M19 2.5v6M16 5.5h6"/>',
+  'person.crop.circle.badge.checkmark': '<path d="M20.5 11A8.5 8.5 0 1 1 13 3.6"/><circle cx="12" cy="10" r="3"/><path d="M6.5 18.2a7 7 0 0 1 11 0M16 5.5l2 2 4-4"/>',
 };
 
-const SHELL_SYMBOLS = ['flame.fill', 'play.rectangle.fill', 'square.stack', 'rectangle.portrait', 'rectangle.split.2x1', 'arrow.left', 'arrow.right', 'arrow.up.circle', 'sparkles', 'photo', 'book', 'square.grid.2x2.fill', 'magnifyingglass', 'ellipsis.circle.fill', 'safari', 'bolt.fill', 'clock.fill', 'bookmark.fill', 'arrow.down.circle.fill', 'gearshape.fill', 'books.vertical.fill', 'eye.slash', 'person.2', 'exclamationmark.triangle', 'sun.max', 'globe', 'tv'];
+const SHELL_SYMBOLS = ['flame.fill', 'play.rectangle.fill', 'square.stack', 'rectangle.portrait', 'rectangle.split.2x1', 'arrow.left', 'arrow.right', 'arrow.up.circle', 'sparkles', 'photo', 'book', 'square.grid.2x2.fill', 'magnifyingglass', 'ellipsis.circle.fill', 'safari', 'bolt.fill', 'clock.fill', 'bookmark.fill', 'arrow.down.circle.fill', 'gearshape.fill', 'books.vertical.fill', 'eye.slash', 'person.2', 'exclamationmark.triangle', 'sun.max', 'globe', 'tv', 'arrow.down.right.and.arrow.up.left', 'arrow.up.to.line', 'bookmark.circle', 'bookmark.circle.fill', 'minus.circle.fill', 'sun.max.fill', 'speaker.wave.2.fill', 'speaker.slash.fill', 'photo.on.rectangle'];
 
 function url(body: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;

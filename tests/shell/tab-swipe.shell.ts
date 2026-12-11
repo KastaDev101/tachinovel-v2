@@ -261,14 +261,18 @@ describe('Swipe between tabs (PC shell)', () => {
     await shell.page.getByTestId('section-anime').click();
     await shell.page.getByTestId('screen-anime-library').waitFor({ timeout: 10_000 });
     await expect.poll(shownTab).toBe('anime-library');
-    await swipe({ x: 300, y: 130, dx: -220, holdMs: 100 });
+    // The section switch has finished (its slide), so the swipe lands on Anime's own pane.
+    await shell.page.locator('.section-pane.is-active[data-section="anime"]').waitFor({ timeout: 5000 });
+    await shell.page.waitForTimeout(500);
+    // Below the list tabs (a sideways row, which keeps its own swipe).
+    await swipe({ x: 300, y: 500, dx: -220, holdMs: 100 });
     await expect.poll(shownTab, { timeout: 3000 }).toBe('anime-browse');
     expect(await shell.page.getByTestId('anime-tab-browse').getAttribute('aria-selected')).toBe('true');
     await shell.page.locator('.section-pane.is-active .tab-pane.is-active [data-testid="screen-anime-browse"]').waitFor({ timeout: 10_000 });
     await shell.page.screenshot({ path: path.join(shots, 'tab-swipe-anime-browse.png') });
-    await swipe({ x: 100, y: 130, dx: 220, holdMs: 100 });
+    await swipe({ x: 100, y: 500, dx: 220, holdMs: 100 });
     await expect.poll(shownTab, { timeout: 3000 }).toBe('anime-library');
-    await swipe({ x: 100, y: 130, dx: 220, holdMs: 100 });
+    await swipe({ x: 100, y: 500, dx: 220, holdMs: 100 });
     await shell.page.waitForTimeout(400);
     expect(await shownTab()).toBe('anime-library');
     expect(await shell.page.evaluate(() => document.querySelector<HTMLElement>('.section-pane.is-active')?.dataset.section)).toBe('anime');

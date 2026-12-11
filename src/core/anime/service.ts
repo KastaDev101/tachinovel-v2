@@ -19,10 +19,11 @@ import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } fr
 import { AnimeDownloads } from './downloads.ts';
 import { isAnimeSourceError } from './errors.ts';
 import { cleanSkips, displayTitle, isWatched } from './playback.ts';
+import { AnimeListError, applyListEdits, defaultListId, hasList, listFlag, starterLists, upgradeAnimeLibrary, ANIME_LISTS_VERSION, type AnimeLibraryFile } from './lists.ts';
 import { parseSubtitle, parseThumbnails, toWebVtt, type SubtitleFormat } from './subtitles.ts';
 import { runRoundRobin, type RoundRobinResult, type UnitFindings, type UpdateUnit } from '../updates/round-robin.ts';
+import { skipForUpdate, type UpdateSkipRules } from '../updates/skip.ts';
 import {
-  ANIME_LISTS,
   type AnimeAiring,
   type AnimeAutoDownloadResult,
   type AnimeCue,
@@ -34,7 +35,7 @@ import {
   type AnimeHistoryEntry,
   type AnimeLibrary,
   type AnimeLibraryEntry,
-  type AnimeList,
+  type AnimeListInfo,
   type AnimeMigrateResult,
   type AnimeNewEpisode,
   type AnimePage,
@@ -70,6 +71,8 @@ export interface AnimeServiceDeps {
   warmBrowser?(url: string): Promise<void>;
   sleep?(ms: number): Promise<void>;
   timer?: RateTimer;
+  /** A state file couldn't be saved (a full iPhone): core.ts tells the owner once (v1's storage alarm). */
+  writeFailed?(err: unknown): void;
 }
 
 interface SourceRow extends AnimeSourceInfo {
@@ -132,6 +135,21 @@ export class AnimeError extends Error {
   }
 }
 
+/**
+ * A file with the right schema but a list or record field missing or of the wrong kind (an older build, a backup edited
+ * by hand, a merge of mismatched files) gets that field from the empty state, so no screen meets `null` or a string
+ * where a list belongs. Fields that are numbers, strings or flags are left to the code that reads them.
+ */
+function healShape<T>(parsed: T, template: T): T {
+  const kind = (x: unknown): string => (Array.isArray(x) ? 'array' : x === null ? 'null' : typeof x);
+  const p = parsed as Record<string, unknown>;
+  for (const [k, v] of Object.entries(template as Record<string, unknown>)) {
+    if (v && typeof v === 'object' && kind(p[k]) !== kind(v)) p[k] = v;
+    else if (Array.isArray(p[k]) && (p[k] as unknown[]).some((x) => x === null || x === undefined)) p[k] = (p[k] as unknown[]).filter((x) => x !== null && x !== undefined);
+  }
+  return parsed;
+}
+
 /** Serialized, coalesced JSON writes: the newest state wins, never two writes of one file at once. */
 class JsonFile<T extends { schemaVersion: 1 }> {
   private value: T | null = null;
@@ -141,26 +159,42 @@ class JsonFile<T extends { schemaVersion: 1 }> {
   private readonly store: FileStore;
   private readonly path: string;
   private readonly empty: () => T;
+  /** Brings a loaded (or new) value up to date in place (anime/lists.ts for the library); saved with the next change. */
+  private readonly hooks: { upgrade?(v: T): unknown };
+  /** A save failed (a full iPhone): core.ts tells the owner once (v1's storage alarm). */
+  onFail: ((err: unknown) => void) | undefined;
 
-  constructor(store: FileStore, path: string, empty: () => T) {
+  constructor(store: FileStore, path: string, empty: () => T, upgrade?: (v: T) => unknown) {
     this.store = store;
     this.path = path;
     this.empty = empty;
+    this.hooks = upgrade ? { upgrade } : {};
   }
 
   get(): Promise<T> {
     if (this.value) return Promise.resolve(this.value);
     this.loading ??= (async () => {
       let v: T = this.empty();
-      const text = await this.store.readText(this.path).catch(() => null);
+      let text: string | null;
+      try {
+        text = await this.store.readText(this.path);
+      } catch (err) {
+        // Can't be read right now (iCloud offline, a locked file): this call fails and the next one tries again. Never
+        // an empty state, which the next save would write over the real file.
+        this.loading = null;
+        throw Object.assign(new AnimeError(`Couldn't read ${this.path} right now (${err instanceof Error ? err.message : String(err)}). Try again.`, 'STORAGE'), { retryable: true });
+      }
       if (text) {
         try {
           const parsed = JSON.parse(text) as T;
-          if (parsed && typeof parsed === 'object' && parsed.schemaVersion === 1) v = parsed;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.schemaVersion === 1) v = healShape(parsed, this.empty());
+          // Another schema (a newer build's file, then an older build installed): kept aside before it is replaced.
+          else await this.store.writeText(`${this.path}.damaged`, text).catch(() => undefined);
         } catch {
           await this.store.writeText(`${this.path}.damaged`, text).catch(() => undefined);
         }
       }
+      this.hooks.upgrade?.(v);
       this.value = v;
       return v;
     })();
@@ -174,7 +208,8 @@ class JsonFile<T extends { schemaVersion: 1 }> {
     this.loading = null;
   }
 
-  async save(): Promise<void> {
+  /** Not `async`: the caller gets this.writing itself (marked handled below), so `void save()` can't leave an unhandled rejection. */
+  save(): Promise<void> {
     this.dirty = true;
     if (this.writing) return this.writing;
     this.writing = (async () => {
@@ -184,9 +219,17 @@ class JsonFile<T extends { schemaVersion: 1 }> {
         if (dir) this.store.mkdirp(dir);
         await this.store.writeText(this.path, JSON.stringify(this.value));
       }
-    })().finally(() => {
-      this.writing = null;
-    });
+    })()
+      .catch((err: unknown) => {
+        // The state stays in memory and the next save writes it all again.
+        this.onFail?.(err);
+        throw Object.assign(new AnimeError(`Couldn't save ${this.path} on this iPhone: ${err instanceof Error ? err.message : String(err)}`, 'STORAGE'), { retryable: true });
+      })
+      .finally(() => {
+        this.writing = null;
+      });
+    // Fire-and-forget callers (`void save()`) never leave an unhandled rejection; awaiting callers still get the error.
+    this.writing.catch(() => undefined);
     return this.writing;
   }
 }
@@ -237,7 +280,9 @@ export class AnimeService {
   private bundledSync: Promise<number> | null = null;
   /** Packed source icons (public/anime-sources/icons.json), read once. */
   private bundledIcons: BundledIconMap | null = null;
-  private readonly library: JsonFile<{ schemaVersion: 1; entries: Record<AnimeRef, AnimeLibraryEntry> }>;
+  private readonly library: JsonFile<AnimeLibraryFile>;
+  /** Shows removed from the library in the last few minutes (in memory): the Library's Undo puts one back as it was. */
+  private readonly removedShows = new Map<AnimeRef, { at: number; entry: AnimeLibraryEntry }>();
   private readonly progress: JsonFile<{ schemaVersion: 1; series: Record<AnimeRef, AnimeSeriesProgress> }>;
   private readonly history: JsonFile<{ schemaVersion: 1; entries: AnimeHistoryEntry[] }>;
   private readonly prefs: JsonFile<{ schemaVersion: 1; series: Record<AnimeRef, AnimeSeriesPrefs> }>;
@@ -269,15 +314,20 @@ export class AnimeService {
       streams: (args) => this.streams(args),
       subtitle: (sourceId, url, headers) => this.subtitle(sourceId, url, headers),
       progressGet: (sourceId, key) => this.progressGet(sourceId, key),
-      libraryEntry: async (sourceId, key) => (await this.library.get()).entries[animeRef(sourceId, key)] ?? null,
+      libraryEntry: async (sourceId, key) => {
+        const lib = await this.library.get();
+        const e = lib.entries[animeRef(sourceId, key)];
+        return e ? { ...e, listAutoDownload: listFlag(lib.lists, e.list, 'autoDownload') } : null;
+      },
     });
-    this.library = new JsonFile(d.synced, LIBRARY, () => ({ schemaVersion: 1, entries: {} }));
+    this.library = new JsonFile<AnimeLibraryFile>(d.synced, LIBRARY, () => ({ schemaVersion: 1, listsVersion: ANIME_LISTS_VERSION, lists: starterLists(), entries: {} }), upgradeAnimeLibrary);
     this.progress = new JsonFile(d.synced, PROGRESS, () => ({ schemaVersion: 1, series: {} }));
     this.history = new JsonFile(d.synced, HISTORY, () => ({ schemaVersion: 1, entries: [] }));
     this.prefs = new JsonFile(d.synced, PREFS, () => ({ schemaVersion: 1, series: {} }));
     this.settingsFile = new JsonFile(d.synced, SETTINGS, () => ({ ...DEFAULT_SETTINGS, style: { ...DEFAULT_SETTINGS.style } }));
     this.known = new JsonFile(d.local, KNOWN, () => ({ schemaVersion: 1, series: {}, sources: {} }));
     this.found = new JsonFile(d.local, FOUND, () => ({ schemaVersion: 1, entries: [] }));
+    for (const f of [this.library, this.progress, this.history, this.prefs, this.settingsFile, this.known, this.found]) f.onFail = (err) => d.writeFailed?.(err);
   }
 
   private rate(id: string): RateGroup {
@@ -529,9 +579,10 @@ export class AnimeService {
       if (p.watched) return { ...e, watched: true, progress: 1, ...b };
       return { ...e, watched: false, position: p.position, ...(p.duration > 0 ? { progress: Math.min(1, p.position / p.duration) } : {}), ...b };
     });
-    const entry = (await this.library.get()).entries[ref];
+    const libFile = await this.library.get();
+    const entry = libFile.entries[ref];
     if (entry) {
-      this.recount(entry, out, prog);
+      this.recount(entry, out, prog, this.listsOf(libFile));
       void this.library.save();
     }
     return out;
@@ -621,7 +672,30 @@ export class AnimeService {
 
   async libraryGet(): Promise<AnimeLibrary> {
     const lib = await this.library.get();
-    return { entries: Object.values(lib.entries).sort((a, b) => (b.lastWatchedAt ?? b.addedAt) - (a.lastWatchedAt ?? a.addedAt)) };
+    return { entries: Object.values(lib.entries).sort((a, b) => (b.lastWatchedAt ?? b.addedAt) - (a.lastWatchedAt ?? a.addedAt)), lists: this.listsOf(lib).map((l) => ({ ...l })) };
+  }
+
+  /** The library's lists (upgradeAnimeLibrary made them on load: never empty). */
+  private listsOf(lib: AnimeLibraryFile): AnimeListInfo[] {
+    if (!lib.lists?.length) upgradeAnimeLibrary(lib);
+    return lib.lists as AnimeListInfo[];
+  }
+
+  /**
+   * anime.library.setLists: make, rename, reorder and delete lists (the whole new list, in tab order). Shows on a
+   * deleted list move to `moveTo[id]` or the first list (anime/lists.ts applyListEdits).
+   */
+  async setLists(lists: unknown, moveTo?: unknown): Promise<AnimeLibrary> {
+    const lib = await this.library.get();
+    this.listsOf(lib);
+    try {
+      applyListEdits(lib, lists, moveTo, this.d.now());
+    } catch (err) {
+      if (err instanceof AnimeListError) throw new AnimeError(err.message);
+      throw err;
+    }
+    await this.library.save();
+    return this.libraryGet();
   }
 
   async libraryAdd(sourceId: string, entry: unknown, list?: unknown): Promise<AnimeLibraryEntry> {
@@ -629,15 +703,19 @@ export class AnimeService {
     if (!isObj(entry) || typeof entry.key !== 'string' || !entry.key) throw new AnimeError('entry.key is required');
     const e = entry as unknown as AnimeEntry;
     const lib = await this.library.get();
+    const lists = this.listsOf(lib);
     const ref = animeRef(sourceId, e.key);
-    const old = lib.entries[ref];
+    const gone = this.removedShows.get(ref);
+    this.removedShows.delete(ref);
+    // Undo of a remove (re-added within a few minutes): date added, watched count and last watched come back.
+    const old = lib.entries[ref] ?? (gone && this.d.now() - gone.at < 5 * 60_000 ? gone.entry : undefined);
     const row: AnimeLibraryEntry = {
       sourceId,
       key: e.key,
       name: displayTitle(e.title) || old?.name || e.key,
       title: isObj(e.title) ? e.title : (old?.title ?? {}),
       ids: isObj(e.ids) ? e.ids : (old?.ids ?? {}),
-      list: ANIME_LISTS.includes(list as AnimeList) ? (list as AnimeList) : (old?.list ?? 'planning'),
+      list: typeof list === 'string' && hasList(lists, list) ? list : old && hasList(lists, old.list) ? old.list : defaultListId(lists),
       addedAt: old?.addedAt ?? this.d.now(),
       watched: old?.watched ?? 0,
       ...(e.cover ? { cover: e.cover } : old?.cover ? { cover: old.cover } : {}),
@@ -652,19 +730,19 @@ export class AnimeService {
     };
     // Something already watched: Watching, not Plan to Watch.
     const prog = (await this.progress.get()).series[ref];
-    if (!old && list === undefined && prog && Object.keys(prog.episodes).length) row.list = 'watching';
-    this.recount(row, null, prog);
+    if (!old && list === undefined && prog && Object.keys(prog.episodes).length && hasList(lists, 'watching')) row.list = 'watching';
+    this.recount(row, null, prog, lists);
     lib.entries[ref] = row;
     await this.library.save();
     return row;
   }
 
   async setList(sourceId: string, key: string, list: unknown): Promise<AnimeLibraryEntry> {
-    if (!ANIME_LISTS.includes(list as AnimeList)) throw new AnimeError('list must be one of watching, planning, completed, paused, dropped');
     const lib = await this.library.get();
+    if (typeof list !== 'string' || !hasList(this.listsOf(lib), list)) throw new AnimeError('list must be the id of one of the library’s lists');
     const e = lib.entries[animeRef(needString(sourceId, 'sourceId'), needString(key, 'key'))];
     if (!e) throw new AnimeError('That series is not in the library', 'NOT_FOUND');
-    e.list = list as AnimeList;
+    e.list = list;
     await this.library.save();
     return e;
   }
@@ -672,14 +750,16 @@ export class AnimeService {
   async libraryRemove(sourceId: string, key: string): Promise<{ removed: boolean }> {
     const lib = await this.library.get();
     const ref = animeRef(needString(sourceId, 'sourceId'), needString(key, 'key'));
-    if (!lib.entries[ref]) return { removed: false };
+    const old = lib.entries[ref];
+    if (!old) return { removed: false };
+    this.removedShows.set(ref, { at: this.d.now(), entry: old });
     delete lib.entries[ref];
     await this.library.save();
     return { removed: true };
   }
 
   /** Watched count, next episode and how far into it, from the progress (and the episode list when known). */
-  private recount(entry: AnimeLibraryEntry, episodes: AnimeEpisodeWithState[] | null, prog: AnimeSeriesProgress | undefined): void {
+  private recount(entry: AnimeLibraryEntry, episodes: AnimeEpisodeWithState[] | null, prog: AnimeSeriesProgress | undefined, lists: readonly AnimeListInfo[]): void {
     const eps = prog?.episodes ?? {};
     entry.watched = Object.values(eps).filter((p) => p.watched).length;
     if (episodes) entry.episodes = episodes.length;
@@ -703,8 +783,8 @@ export class AnimeService {
       if (p && !p.watched && p.duration > 0) entry.nextProgress = Math.min(1, p.position / p.duration);
       else delete entry.nextProgress;
     }
-    // Every episode of a finished show watched: Completed.
-    if (entry.status === 'FINISHED' && entry.episodes && entry.watched >= entry.episodes && entry.list === 'watching') entry.list = 'completed';
+    // Every episode of a finished show watched: Completed (while both starting lists exist; renamed ones keep their ids).
+    if (entry.status === 'FINISHED' && entry.episodes && entry.watched >= entry.episodes && entry.list === 'watching' && hasList(lists, 'completed')) entry.list = 'completed';
   }
 
   // ---- progress & history ----
@@ -745,8 +825,8 @@ export class AnimeService {
     const entry = lib.entries[ref];
     if (entry) {
       entry.lastWatchedAt = p.at;
-      if (entry.list === 'planning' || entry.list === 'paused') entry.list = 'watching';
-      this.recount(entry, null, series);
+      if ((entry.list === 'planning' || entry.list === 'paused') && hasList(lib.lists, 'watching')) entry.list = 'watching';
+      this.recount(entry, null, series, this.listsOf(lib));
       void this.library.save();
     }
     const h = await this.history.get();
@@ -786,9 +866,10 @@ export class AnimeService {
       changed++;
     }
     await this.progress.save();
-    const entry = (await this.library.get()).entries[ref];
+    const libFile = await this.library.get();
+    const entry = libFile.entries[ref];
     if (entry && changed) {
-      this.recount(entry, null, series);
+      this.recount(entry, null, series, this.listsOf(libFile));
       void this.library.save();
     }
     return { changed };
@@ -848,7 +929,7 @@ export class AnimeService {
     const lib = await this.library.get();
     const oldEntry = lib.entries[fromRef];
     const probe: AnimeLibraryEntry = oldEntry ? { ...oldEntry } : { sourceId: toSid, key: target.key, name: '', title: {}, ids: {}, list: 'watching', addedAt: 0, watched: 0 };
-    this.recount(probe, null, next);
+    this.recount(probe, null, next, this.listsOf(lib));
     const result: AnimeMigrateResult = { watched, carried: watched, bookmarks: old?.bookmarks?.length ?? 0, ...(probe.nextEpisode !== undefined ? { next: probe.nextEpisode } : {}) };
     if (args.dryRun === true) return result;
 
@@ -874,7 +955,7 @@ export class AnimeService {
       };
       if (target.nextAiring) row.nextAiring = target.nextAiring;
       else delete row.nextAiring;
-      this.recount(row, null, next);
+      this.recount(row, null, next, this.listsOf(lib));
       lib.entries[toRef] = row;
       delete lib.entries[fromRef];
       await this.library.save();
@@ -908,14 +989,16 @@ export class AnimeService {
     return (await this.history.get()).entries.slice(0, Math.max(1, Math.min(MAX_HISTORY, Math.floor(finite(limit, 100)))));
   }
 
-  async historyRemove(args: { sourceId?: string; key?: string; all?: boolean }): Promise<{ removed: number }> {
+  async historyRemove(args: { sourceId?: string; key?: string; episode?: number; all?: boolean }): Promise<{ removed: number }> {
     const h = await this.history.get();
     const before = h.entries.length;
     if (args?.all === true) h.entries = [];
     else {
       const sourceId = needString(args?.sourceId, 'sourceId');
       const key = needString(args.key, 'key');
-      h.entries = h.entries.filter((x) => !(x.sourceId === sourceId && x.key === key));
+      // With `episode`: that one row (History's trash button); without: every row of the show.
+      const ep = typeof args.episode === 'number' && Number.isFinite(args.episode) ? args.episode : null;
+      h.entries = h.entries.filter((x) => !(x.sourceId === sourceId && x.key === key && (ep === null || x.episode === ep)));
     }
     await this.history.save();
     return { removed: before - h.entries.length };
@@ -929,20 +1012,32 @@ export class AnimeService {
    * read at most every 10 minutes (one request per source); `refresh` (pull to refresh) checks every show now,
    * including those on sources without a feed (their episode lists).
    */
+  /** anime.updates.check (pull to refresh): every show now, and what it found (new episodes, shows that failed). */
+  async checkNow(opts: AnimeUpdateRunOptions = {}): Promise<{ checked: number; newChapters: number; failed: number }> {
+    this.feedsCheckedAt = this.d.now();
+    // A source's feed is one check for all its library shows: "failed" counts shows, not checks.
+    let failedShows = 0;
+    const r = await this.runUpdateCheck({ ...opts, feedsOnly: false, onUnitFailed: (u) => (failedShows += u.entries.length) });
+    return { checked: r.checked, newChapters: r.newItems, failed: failedShows };
+  }
+
   async updates(refresh = false, opts: AnimeUpdateRunOptions = {}): Promise<AnimeUpdateEntry[]> {
+    const start = this.d.now();
     // A show just added on a source with a feed: its last week shows at once (not after the 10 minutes).
     if (refresh || this.d.now() - this.feedsCheckedAt > UPDATES_TTL || (await this.feedShowUnseen())) {
       this.feedsCheckedAt = this.d.now();
       await this.runUpdateCheck({ ...opts, feedsOnly: !refresh }).catch((err: unknown) => this.d.log('warn', `anime: update check failed: ${err instanceof Error ? err.message : String(err)}`));
     }
-    const lib = (await this.library.get()).entries;
+    const libFile = await this.library.get();
+    const lib = libFile.entries;
+    const lists = this.listsOf(libFile);
     const prog = (await this.progress.get()).series;
     const seen = new Set<string>();
     const list = (await this.found.get()).entries
       .filter((u) => {
         const e = lib[animeRef(u.sourceId, u.key)];
         const k = `${u.sourceId}:${u.key}:${u.episode}:${u.audio ?? ''}`;
-        return !!e && e.list !== 'dropped' && !seen.has(k) && !!seen.add(k);
+        return !!e && listFlag(lists, e.list, 'updates') && !seen.has(k) && !!seen.add(k);
       })
       .map((u): AnimeUpdateEntry => {
         const e = lib[animeRef(u.sourceId, u.key)];
@@ -952,15 +1047,18 @@ export class AnimeService {
       .sort((a, b) => b.at - a.at || b.episode - a.episode)
       .slice(0, 300);
     // The manual refresh (pull to refresh on New Episodes) is an update check: auto-download takes its new episodes.
-    if (refresh) await this.autoFromUpdates(list);
+    if (refresh) await this.autoFromUpdates(list, start);
     return list;
   }
 
-  /** Auto-download for an update check: each show's unwatched episodes of the last 7 days (each number offered once). */
-  private async autoFromUpdates(list: readonly AnimeUpdateEntry[]): Promise<void> {
+  /**
+   * Auto-download for a pull to refresh: each show's unwatched episodes this check found as new (each number offered
+   * once). A feed's older rows (shown in New Episodes with their air time) are not new and are never queued, so a show
+   * isn't filled with its back catalogue; the check itself (checkUnit) offers the same episodes, this is the safety net.
+   */
+  private async autoFromUpdates(list: readonly AnimeUpdateEntry[], since: number): Promise<void> {
     const byShow = new Map<AnimeRef, AnimeUpdateEntry[]>();
-    const since = this.d.now() - 7 * 86_400_000;
-    for (const u of list) if (!u.watched && u.at * 1000 >= since) byShow.set(animeRef(u.sourceId, u.key), [...(byShow.get(animeRef(u.sourceId, u.key)) ?? []), u]);
+    for (const u of list) if (!u.watched && (u.foundAt ?? 0) >= since) byShow.set(animeRef(u.sourceId, u.key), [...(byShow.get(animeRef(u.sourceId, u.key)) ?? []), u]);
     for (const [ref, eps] of byShow) {
       try {
         await this.animeAutoDownloadNew(ref, eps.map((u) => u.episode), { name: eps[0]?.name ?? '' });
@@ -994,7 +1092,10 @@ export class AnimeService {
       now: () => this.d.now(),
       ...(sleep ? { sleep } : {}),
       check: (u) => this.checkUnit(u),
-      onError: (u, err) => this.d.log('warn', `anime: update check failed for ${u.feed ? u.sourceId : (u.entries[0]?.name ?? u.id)}: ${err instanceof Error ? err.message : String(err)}`),
+      onError: (u, err) => {
+        opts.onUnitFailed?.(u);
+        this.d.log('warn', `anime: update check failed for ${u.feed ? u.sourceId : (u.entries[0]?.name ?? u.id)}: ${err instanceof Error ? err.message : String(err)}`);
+      },
     });
     if (r.complete) this.feedsCheckedAt = this.d.now();
     opts.onRun?.(r);
@@ -1002,15 +1103,21 @@ export class AnimeService {
   }
 
   /** Library shows on installed sources that are on (not dropped; with `ongoingOnly`, not finished or cancelled). */
-  async updateUnits(opts: Pick<AnimeUpdateRunOptions, 'disabled' | 'ongoingOnly' | 'feedsOnly'> = {}): Promise<AnimeUpdateUnit[]> {
+  async updateUnits(opts: Pick<AnimeUpdateRunOptions, 'disabled' | 'ongoingOnly' | 'feedsOnly' | 'skip'> = {}): Promise<AnimeUpdateUnit[]> {
     await this.syncBundled();
     const installed = new Map((await this.index()).map((r) => [r.id, r]));
     const feeds = new Map<string, AnimeLibraryEntry[]>();
     const units: AnimeUpdateUnit[] = [];
-    for (const e of Object.values((await this.library.get()).entries)) {
+    const lib = await this.library.get();
+    const lists = this.listsOf(lib);
+    for (const e of Object.values(lib.entries)) {
       const info = installed.get(e.sourceId);
-      if (!info || opts.disabled?.has(e.sourceId) || e.list === 'dropped') continue;
+      // Lists with Check for New Episodes off (Dropped at the start) are skipped.
+      if (!info || opts.disabled?.has(e.sourceId) || !listFlag(lists, e.list, 'updates')) continue;
       if (opts.ongoingOnly === true && (e.status === 'FINISHED' || e.status === 'CANCELLED')) continue;
+      // Settings › Anime › Update Checks: skip shows not started / with episodes left (lists have their own switch).
+      const leftToWatch = e.nextEpisode !== undefined || (e.episodes !== undefined && e.episodes > e.watched) ? 1 : 0;
+      if (opts.skip && skipForUpdate({ started: e.watched > 0 || e.lastWatchedAt !== undefined, unread: leftToWatch }, opts.skip)) continue;
       if (info.can.recent) feeds.set(e.sourceId, [...(feeds.get(e.sourceId) ?? []), e]);
       else if (opts.feedsOnly !== true) units.push({ id: animeRef(e.sourceId, e.key), sourceId: e.sourceId, feed: false, entries: [e] });
     }
@@ -1112,12 +1219,19 @@ export class AnimeService {
     const p: AnimeSeriesPrefs = { ...(all.series[ref] ?? {}) };
     const v = isObj(prefs) ? prefs : {};
     if (v.audio === 'sub' || v.audio === 'dub') p.audio = v.audio;
+    // Auto-skip for this show (series ⋯ › Skip Intros & Credits): true / false, null = back to the settings.
     if (typeof v.autoSkip === 'boolean') p.autoSkip = v.autoSkip;
+    else if (v.autoSkip === null) delete p.autoSkip;
     if (typeof v.subLang === 'string' && v.subLang.length <= 20) p.subLang = v.subLang;
     // Download rules: true / false for this show, null = back to the setting.
     for (const k of ['autoDownload', 'deleteAfterWatched'] as const) {
       if (typeof v[k] === 'boolean') p[k] = v[k];
       else if (v[k] === null) delete p[k];
+    }
+    // The series page's episode list (order, Bookmarked only): kept only when on.
+    for (const k of ['episodesDesc', 'bookmarkedOnly'] as const) {
+      if (v[k] === true) p[k] = true;
+      else if (v[k] === false || v[k] === null) delete p[k];
     }
     all.series[ref] = p;
     await this.prefs.save();
@@ -1176,6 +1290,8 @@ export interface AnimeUpdateRunOptions {
   /** Sources turned off (Settings › Anime): never checked. */
   disabled?: ReadonlySet<string>;
   ongoingOnly?: boolean;
+  /** Settings › Anime › Update Checks: skip unstarted shows and shows with episodes left (section-updates.ts). */
+  skip?: UpdateSkipRules;
   /** Only the sources' feeds (the 10-minute read of the New Episodes list). */
   feedsOnly?: boolean;
   cursor?: string;
@@ -1183,4 +1299,6 @@ export interface AnimeUpdateRunOptions {
   concurrency?: number;
   /** Told each finished check (the core keeps its round-robin state). */
   onRun?(r: RoundRobinResult): void;
+  /** Told each unit whose check failed (anime.updates.check counts the shows in it). */
+  onUnitFailed?(u: AnimeUpdateUnit): void;
 }

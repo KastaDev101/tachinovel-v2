@@ -12,7 +12,7 @@ import { pushV2 } from '../shell/routes.tsx';
 import { popToRoot } from '@v1/ui/state/nav.ts';
 import { openSection } from '../shell/sections.ts';
 import { DemoNote } from './common.tsx';
-import { demoChosen, loadMangaSources, mangaLibrary, setDemoSources } from './data.ts';
+import { demoChosen, loadMangaLibrary, loadMangaSources, mangaLibrary, setDemoSources } from './data.ts';
 import { MangaSourcesSection } from './sources-settings.tsx';
 import { MODE_LABEL, mangaPrefs, setMangaPrefs } from './prefs.ts';
 import { readerStore, resetSeriesSettings } from './reader-prefs.ts';
@@ -28,7 +28,7 @@ function toBrowse(): void {
 export function MangaForYouScreen(): VNode {
   return (
     <Screen title="For You" back testId="screen-manga-foryou">
-      <EmptyState icon="star.fill" title="Picks Live in Browse" message="Recommended for You, at the top of Browse, suggests series like the ones you read, from all your sources." action={{ label: 'Open Browse', onClick: toBrowse }} testId="manga-foryou-empty" />
+      <EmptyState icon="star.fill" title="Picks Live in Browse" message="Recommended for You is at the top of Browse (General sources). It follows a set taste list: action fantasy, regression and leveling, academy and dark thrillers first; villainess and pure romance stories never show." action={{ label: 'Open Browse', onClick: toBrowse }} testId="manga-foryou-empty" />
     </Screen>
   );
 }
@@ -38,6 +38,8 @@ export function MangaSettingsScreen(): VNode {
   const p = mangaPrefs.value;
   useEffect(() => {
     void loadMangaSources().catch(() => undefined);
+    // Library › Categories shows the real count even when the Library tab was never opened this run.
+    if (!mangaLibrary.peek()) void loadMangaLibrary().catch(() => undefined);
   }, [demoChosen.value]);
   return (
     <Screen title="Manhwa" back="Settings" testId="screen-settings-manga">
@@ -85,12 +87,12 @@ export function MangaSettingsScreen(): VNode {
           </Section>
         )}
         <Section header="Content">
-          <SwitchRow title="Show 18+ Titles" subtitle="On the Browse home and in the recommendations" checked={p.adult} onChange={(v) => setMangaPrefs({ adult: v })} testId="mangaset-adult" />
+          <SwitchRow title="Show 18+ Titles" subtitle="Off: 18+ sources and titles are left out of Browse, search, genres, Also On and Migrate" checked={p.adult} onChange={(v) => setMangaPrefs({ adult: v })} testId="mangaset-adult" />
         </Section>
         <Section header="Library">
           <Row title="Categories" value={String(mangaLibrary.value?.categories.length ?? 0)} chevron onClick={() => pushV2({ name: 'mangaCategories' })} testId="mangaset-categories" />
         </Section>
-        <UpdateChecksSection section="manga" testPrefix="mangaset" />
+        <UpdateChecksSection section="manga" testPrefix="mangaset" categories={(mangaLibrary.value?.categories ?? []).map((c) => ({ id: c.id, name: c.name }))} />
         <MangaDownloadSettings />
         <MangaSourcesSection />
         <Section header="Demo" footer="Demo Sources: three made-up sources with generated pages, for trying the reader. No site is contacted.">

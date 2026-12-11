@@ -21,6 +21,7 @@
  */
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
 import type { MediaPost, MediaPostDetail, MediaStream } from '../../core/media/contract.ts';
+import { NO_SPACE, NO_SPACE_MESSAGE, NO_SPACE_WAIT_MS } from '../../core/download-codes.ts';
 import { callCore } from '../capacitor-client.ts';
 import { TachiNative } from '../native/prelude.ts';
 import { afterDownload } from './download-measure.ts';
@@ -512,6 +513,13 @@ export function createDownloadQueue(deps: QueueDeps) {
         drop(item.id);
         persist();
         settle(item.id, { err });
+      } else if (codeOf(err) === NO_SPACE) {
+        // A full iPhone (GalleryDownloader.swift): the post waits for free space without using up a try, instead of
+        // three quick failures and a skip.
+        item.tries = Math.max(0, item.tries - 1);
+        item.waitUntil = now() + NO_SPACE_WAIT_MS;
+        deps.log('pause', item.id, NO_SPACE_MESSAGE);
+        persist();
       } else if (isThrottle(err) && (item.throttles ?? 0) < 2) {
         // The site said slow down: not the post's fault, so no try is used (twice); the whole host waits.
         windowErrors++;

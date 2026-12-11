@@ -28,6 +28,7 @@ import path from 'node:path';
 import type { CrawlEnv } from './env.ts';
 import { DEVICE } from './env.ts';
 import type { ControlInfo, ControlKind, LayoutIssue, StateInfo } from './page-runtime.ts';
+import { sectionOf } from './report.ts';
 
 export interface Step {
   key: string;
@@ -53,6 +54,7 @@ export type FindingKind =
   | 'slow'
   | 'timeout'
   | 'back-nav'
+  | 'persist'
   | 'layout'
   | 'a11y'
   | 'unreachable'
@@ -112,6 +114,8 @@ export interface CrawlOptions {
   maxWallMs: number;
   log?: (line: string) => void;
   verbose?: boolean;
+  /** Only explore states of these sections (report.ts sectionOf: 'Web Novels', 'Manhwa', …); default: all. */
+  sections?: string[];
 }
 
 /** Bridge calls that happen on their own (timers, lazy images) and don't prove a tap did something. */
@@ -136,7 +140,7 @@ export function stepLabel(s: Step): string {
 export function screenOf(state: string): string {
   const parts = state.replace(/ \[.*\]$/, '').split(' > ');
   const last = parts[parts.length - 1] ?? '';
-  return /^(sheet|dialog):|^car-player$/.test(last) && parts.length > 1 ? `${parts[parts.length - 2]} > ${last}` : last;
+  return /^(sheet|dialog):|^(car-player|switcher)$/.test(last) && parts.length > 1 ? `${parts[parts.length - 2]} > ${last}` : last;
 }
 
 /** Same finding = same kind, screen, control and message (numbers ignored), whatever the path. */
@@ -274,7 +278,16 @@ export class Worker {
       switch (step.kind) {
         case 'tap':
         case 'toggle':
-          await target.tap({ timeout: 4000 });
+          try {
+            await target.tap({ timeout: 4000 });
+          } catch (err) {
+            // The element was swapped by a re-render (a loading view giving way to the loaded one, both with the same
+            // button): a finger would hit the new one, so find it again once.
+            if (!/detached from the DOM/.test(String(err))) throw err;
+            const again = await this.locate(step);
+            if (!again) throw err;
+            await this.page.locator(`[data-qa-target="${again.qaId}"], [data-qa-id="${again.qaId}"]`).first().tap({ timeout: 4000 });
+          }
           break;
         case 'longpress':
           await this.longPress(`[data-qa-long="${c.qaId}"]`);
@@ -306,7 +319,9 @@ export class Worker {
             if (/url|link|repo|http/.test(hint)) return 'https://plugins.example.test/qa-scrolls.js';
             if (i.type === 'number') return '3';
             if (i.tagName === 'TEXTAREA') return 'p { margin: 0 }';
-            return 'Alpha';
+            // A field that already holds the sample (a search carried over from another screen) gets another word,
+            // so typing is a real change.
+            return i.value === 'Alpha' ? 'Beta' : 'Alpha';
           });
           await own.fill(sample, { timeout: 4000 });
           await own.press('Enter', { timeout: 1500 }).catch(() => undefined);
@@ -518,6 +533,7 @@ export class Worker {
       coreErr: env.coreErrors.length,
       misses: env.web.misses.length,
     };
+    const switchBefore = await this.switchState(step);
     const t0 = Date.now();
     let performed: boolean;
     try {
@@ -539,7 +555,7 @@ export class Worker {
           kind: intercept ? 'obscured' : 'timeout',
           // The reader's bars overlay the page while shown (a tap on the text hides them): a control they
           // cover at the end of the page is reachable, just not with the bars up.
-          severity: intercept && /class="rd-(bottom|top)"/.test(intercept) ? 'warn' : 'fail',
+          severity: intercept && /class="rd-(bottom|top)\b/.test(intercept) ? 'warn' : 'fail',
           state: node.sig,
           control: step.label,
           message: intercept ? `tap blocked: ${intercept.trim()}` : `${msg[0] ?? 'action failed'} ${why}`.trim(),
@@ -583,7 +599,7 @@ export class Worker {
     for (const e of probe.errors.slice(before.probe.errors.length)) if (!env.pageErrors.some((p) => e.includes((p.split('\n')[0] ?? '').slice(0, 60)))) await add('page-error', e);
     for (const e of env.consoleErrors.slice(before.consoleErr)) await add('console-error', e);
     // A prompt the crawler cancelled (install confirmation, document picker) is answered with an error by design.
-    for (const e of env.coreErrors.slice(before.coreErr)) if (!/cancell?ed|No backup was picked/i.test(e)) await add('core-error', e, 'warn');
+    for (const e of env.coreErrors.slice(before.coreErr)) if (!/cancell?ed|No backup was picked|No file picked/i.test(e)) await add('core-error', e, 'warn');
     for (const u of env.web.misses.slice(before.misses)) await add('harness', `no synthetic route for ${u}`, 'warn');
     if (after.crash && after.crash !== node.info.crash) await add('crash', after.crash);
     if (after.errorState && after.errorState !== node.info.errorState) await add('error-state', after.errorState);
@@ -620,10 +636,22 @@ export class Worker {
     }
 
     // ---- back navigation from where the control led.
-    if (after.key !== node.key && !after.crash) findings.push(...(await this.checkBack(node, after, repro)));
+    // A switch that flipped and stayed on this screen: it must keep its new position across a relaunch.
+    let persisted = false;
+    if (switchBefore !== null && after.screen === node.screen && !after.crash && !findings.some((f) => f.severity === 'fail')) {
+      const switchAfter = await this.switchState(step);
+      if (switchAfter !== null && switchAfter !== switchBefore && !(await this.inDraftForm(step))) {
+        persisted = true;
+        const p = await this.checkPersist(node, step, switchAfter, repro);
+        effects.push(p.effect);
+        if (p.findings.some((f) => f.severity === 'fail')) outcome = 'error';
+        findings.push(...p.findings);
+      }
+    }
+    if (!persisted && after.key !== node.key && !after.crash) findings.push(...(await this.checkBack(node, after, repro)));
     const wrote = env.coreCalls.slice(before.core).some((m) => WRITES.test(m));
     const answered = prompts.some((p) => p.answered !== undefined && p.answered >= 0);
-    const clean = !wrote && !answered && !findings.some((f) => f.severity === 'fail') && env.inFlight === 0;
+    const clean = !wrote && !persisted && !answered && !findings.some((f) => f.severity === 'fail') && env.inFlight === 0;
     if (this.opts.verbose) this.opts.log?.(`  w${this.id} ${String(ms).padStart(5)} ms ${outcome.padEnd(8)} ${label.slice(0, 70)}  ${effects.join('; ').slice(0, 90)}`);
     return { result: { label, kind: step.kind, outcome, ms, effects, ...(step.answers ? { answers: step.answers } : {}) }, findings, after, spawn, clean, wrote };
   }
@@ -646,10 +674,9 @@ export class Worker {
           how = 'Escape';
         }
       } else if (cur.stack.length === 1 && node.info.stack.length === 1 && cur.stack[0] !== node.info.stack[0]) {
-        const want = /^tabs:(\w+)/.exec(node.info.stack[0] ?? '')?.[1];
-        if (!want) break;
-        await this.page.locator(`[data-testid="tab-${want}"]`).tap({ timeout: 2000 }).catch(() => undefined);
-        how = `tab ${want}`;
+        const went = await this.gotoTab(node.info.stack[0] ?? '');
+        if (!went) break;
+        how = went;
       } else break; // same screen, another sub-state (inner tab, reader bars): nothing to go back to
       await this.settle();
       const next = await this.st();
@@ -672,13 +699,114 @@ export class Worker {
     return out;
   }
 
+  /**
+   * Back to a section's tab with the app's own bar: "tabs:library" (Web Novels), "tabs:manga-browse", "tabs:anime-more",
+   * "tabs:ero-saved", "tabs:settings". Another section first goes through the section switcher. Returns how, or null.
+   */
+  private async gotoTab(id: string): Promise<string | null> {
+    const t = /^tabs:(.+)$/.exec(id)?.[1];
+    if (!t) return null;
+    const [section, tabTestId] =
+      t === 'settings' ? ['settings', null]
+      : t.startsWith('manga-') ? ['manhwa', `manga-tab-${t.slice(6)}`]
+      : t.startsWith('anime-') ? ['anime', `anime-tab-${t.slice(6)}`]
+      : t.startsWith('ero-') ? ['ero', `ero-tab-${t.slice(4)}`]
+      : ['novels', `tab-${t}`];
+    const now = await this.page.evaluate(() => document.querySelector('.section-pane.is-active')?.getAttribute('data-section') ?? null);
+    const steps: string[] = [];
+    if (now !== section) {
+      const sw = this.page.locator('[data-testid="section-switcher"]:visible').first();
+      if ((await sw.count()) > 0) await sw.tap({ timeout: 2000 }).catch(() => undefined);
+      await this.page.locator(`[data-testid="section-${section}"]`).first().tap({ timeout: 2000 }).catch(() => undefined);
+      await this.settle();
+      steps.push(`section ${section}`);
+    }
+    if (tabTestId) {
+      const tab = this.page.locator(`[data-testid="${tabTestId}"]`).first();
+      if ((await tab.count()) > 0 && (await tab.getAttribute('aria-selected')) !== 'true') {
+        await tab.tap({ timeout: 2000 }).catch(() => undefined);
+        steps.push(`tab ${tabTestId}`);
+      }
+    }
+    return steps.length ? steps.join(', ') : null;
+  }
+
+  /** On/off of a switch or checkbox step (null: not a switch). */
+  private async switchState(step: Step): Promise<boolean | null> {
+    if (step.kind !== 'tap' && step.kind !== 'toggle') return null;
+    const c = await this.locate(step).catch(() => null);
+    if (!c) return null;
+    return this.page
+      .locator(`[data-qa-id="${c.qaId}"]`)
+      .first()
+      .evaluate((el) => {
+        if (el instanceof HTMLInputElement && el.type === 'checkbox') return el.checked;
+        const role = el.getAttribute('role');
+        if (role === 'switch' || role === 'checkbox' || role === 'menuitemcheckbox') return el.getAttribute('aria-checked') === 'true';
+        const inner = el.querySelector('input[type=checkbox]');
+        if (inner instanceof HTMLInputElement && el.matches('label, .row')) return inner.checked;
+        return null;
+      })
+      .catch(() => null);
+  }
+
+  /**
+   * A switch inside a form that is saved by its own button (a category picker's Save, a filter sheet's Apply): its
+   * position is a draft until then, so it isn't expected to survive a relaunch.
+   */
+  private async inDraftForm(step: Step): Promise<boolean> {
+    const c = await this.locate(step).catch(() => null);
+    if (!c) return false;
+    return this.page
+      .locator(`[data-qa-id="${c.qaId}"]`)
+      .first()
+      .evaluate((el) => {
+        const form = el.closest('[aria-modal="true"], .sheet-wrap, form');
+        if (!form) return false;
+        return [...form.querySelectorAll('button, [role=button]')].some((b) => {
+          const id = b.getAttribute('data-testid') ?? '';
+          const t = (b.textContent ?? '').trim();
+          return /-(save|apply|confirm|add)$/.test(id) || /^(Save|Apply|Add|Create|Import|Migrate|Download|Show \d+.*)$/.test(t);
+        });
+      })
+      .catch(() => false);
+  }
+
+  /**
+   * A switch the crawler flipped must still be flipped after the app is closed and reopened: relaunch on the same
+   * store, replay the way to the screen (steps that no longer apply, like a one-time sheet, are skipped), read it.
+   */
+  private async checkPersist(node: StateNode, step: Step, want: boolean, repro: string[]): Promise<{ effect: string; findings: NewFinding[] }> {
+    await this.env.relaunch();
+    await this.settle();
+    for (const s of node.path) {
+      if (await this.perform(s, true)) await this.settle();
+    }
+    const st = await this.st().catch(() => null);
+    const label = `"${step.label}"`;
+    if (!st || st.screen !== node.screen) {
+      return { effect: 'persistence unverified', findings: [await this.shoot({ kind: 'persist', severity: 'warn', state: node.sig, control: step.label, message: `could not get back to ${node.screen} after relaunching the app to check that ${label} stayed ${want ? 'on' : 'off'} (reached ${st?.screen ?? 'nothing'})`, repro: [...repro, 'relaunch the app'] })] };
+    }
+    const got = await this.switchState(step);
+    if (got === want) return { effect: `stays ${want ? 'on' : 'off'} after relaunch`, findings: [] };
+    return {
+      effect: 'did not persist',
+      findings: [await this.shoot({ kind: 'persist', severity: 'fail', state: node.sig, control: step.label, message: `${label} was turned ${want ? 'on' : 'off'} but is ${got === null ? 'gone' : got ? 'on' : 'off'} after relaunching the app`, repro: [...repro, 'relaunch the app'] })],
+    };
+  }
+
   private async closeModal(modal: string): Promise<string> {
+    if (modal === 'switcher') {
+      await this.page.locator('[data-testid="section-scrim"]').evaluate((el) => (el as HTMLElement).click()).catch(() => undefined);
+      return 'tap outside the section switcher';
+    }
     if (modal === 'car-player') {
       await this.page.locator('.tn-car [data-act="close"]').tap({ timeout: 2000 }).catch(() => undefined);
       return 'close the car player';
     }
     // Galleries' full-screen photo viewer and swipe feed: their own X (the panel underneath keeps a hidden Back).
-    const x = this.page.locator('.tn-m-viewer [data-close], .tn-v.is-open [data-fclose]').last();
+    // (A viewer that is closing stays in the page for its fade, inert: not that one.)
+    const x = this.page.locator('.tn-m-viewer.is-open [data-close], .tn-v.is-open [data-fclose]').last();
     if ((await x.count()) > 0 && (await x.isVisible().catch(() => false))) {
       await x.tap({ timeout: 2000 }).catch(() => undefined);
       return 'panel Back';
@@ -895,7 +1023,8 @@ export class Crawler {
           // A new screen or sub-state is worth exploring; the same screen merely showing changed data (a
           // toggle that wrote a setting, a novel marked read) is not: its controls were tried already.
           const differs = after && (after.screen !== t.node.screen || after.sub.join() !== t.node.info.sub.join() || !r.wrote);
-          if (after && differs && after.key !== t.node.key && !after.crash && !this.states.has(after.key) && t.node.path.length < this.opts.maxDepth && this.states.size < this.opts.maxStates) {
+          const inScope = !after || !this.opts.sections || this.opts.sections.includes(sectionOf(after.sig));
+          if (after && differs && inScope && after.key !== t.node.key && !after.crash && !this.states.has(after.key) && t.node.path.length < this.opts.maxDepth && this.states.size < this.opts.maxStates) {
             next.push(this.addState(after, [...t.node.path, t.step]));
           }
           const to = after ? this.states.get(after.key) : undefined;

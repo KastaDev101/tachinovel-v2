@@ -286,6 +286,21 @@ describe('manga downloads: saving', () => {
     expect(again?.tries).toBe(0);
   });
 
+  it('a full iPhone (NO_SPACE from the native downloader) waits for free space without using up a try (QA track 4)', async () => {
+    const { dl, clock } = rig();
+    await dl.add({ sourceId: 'a', manga, chapters: [ch(1)] });
+    for (let t = 1; t <= 5; t++) {
+      clock.t += 11 * 60_000;
+      const r = await dl.start();
+      expect(r).not.toBeNull();
+      const after = await dl.finish({ id: r!.item.id, ok: false, error: 'Page 1: could not be saved', code: 'NO_SPACE' });
+      expect(after).toMatchObject({ status: 'queued', code: 'NO_SPACE', error: 'Waiting for free space on the iPhone' });
+      expect(after?.tries ?? 0).toBe(0);
+      expect(after?.retryAt).toBe(clock.t + 10 * 60_000);
+      expect(await dl.start()).toBeNull(); // waits for space
+    }
+  });
+
   it('a non-retryable failure goes straight to failed; re-adding it starts over', async () => {
     const { dl } = rig();
     await dl.add({ sourceId: 'a', manga, chapters: [ch(1)] });

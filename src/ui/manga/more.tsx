@@ -1,5 +1,5 @@
 /**
- * Manhwa › More (For You, Downloads, Manhwa Settings). The screens behind it (For You: Browse's picks; Downloads:
+ * Manhwa › More (New Chapters, For You, Downloads, Manhwa Settings). The screens behind it (For You: Browse's picks; Downloads:
  * chapters saved on the phone; Manhwa Settings; Categories) are their own script, ui-manga-more.js (more-entry.ts,
  * tools/ui-chunk.ts), loaded the first time one opens or when the page is idle after Manhwa opens.
  */
@@ -16,6 +16,7 @@ import type { MangaBrowseUi } from './browse-entry.ts';
 import type { MangaMigrateUi } from './migrate-entry.ts';
 import type { MangaMoreUi } from './more-entry.ts';
 import type { MangaSummary } from './types.ts';
+import type { BrowseGroup } from './source-groups.ts';
 
 /** ui-manga-more.js: the screens behind Manhwa › More. */
 export const mangaMoreScript = lazyScript<MangaMoreUi>('ui-manga-more.js', '__tnMangaMoreUi', 'The Manhwa screens didn’t load');
@@ -38,11 +39,12 @@ export function MangaMoreScreen(): VNode {
     <Screen title="More" large testId="screen-manga-more">
       <div class="mlist">
         <div class="mgroup">
+          <MRow id="manga-more-new" title="New Chapters" icon="bolt.fill" run={() => pushV2({ name: 'mangaUpdates' })} />
           <MRow id="manga-more-foryou" title="For You" icon="star.fill" run={() => pushV2({ name: 'mangaForYou' })} />
           <MRow id="manga-more-downloads" title="Downloads" icon="arrow.down.circle" run={() => pushV2({ name: 'mangaDownloads' })} />
         </div>
         <div class="mgroup">
-          <MRow id="manga-more-import" title="Import from Tachimanga" icon="square.and.arrow.down" run={() => void globalThis.__TN_BACKUP__?.importTachimanga().then((done) => done && mangaChanged())} />
+          <MRow id="manga-more-import" title="Import from Tachimanga" icon="arrow.down.doc" run={() => void globalThis.__TN_BACKUP__?.importTachimanga().then((done) => done && mangaChanged())} />
         </div>
         <div class="mgroup">
           <MRow id="manga-more-settings" title="Manhwa Settings" icon="gearshape" run={() => pushV2({ name: 'settingsManga' })} />
@@ -57,17 +59,25 @@ export const MangaForYouScreen = (): VNode => <MoreLazy name="MangaForYouScreen"
 export const MangaDownloadsScreen = (): VNode => <MoreLazy name="MangaDownloadsScreen" props={{}} />;
 /** Manhwa's Downloads tab (the same screen as a root screen). */
 export const MangaDownloadsTab = (): VNode => <MoreLazy name="MangaDownloadsScreen" props={{ tab: true }} />;
+/** Manhwa › New Chapters by day (new-chapters.tsx). */
+export const MangaNewChaptersScreen = (): VNode => <MoreLazy name="MangaNewChaptersScreen" props={{}} />;
 /** Settings › Manhwa (settings.tsx). */
 export const MangaSettingsScreen = (): VNode => <MoreLazy name="MangaSettingsScreen" props={{}} />;
 /** Settings › Manhwa › Categories (categories.tsx). */
 export const MangaCategoriesScreen = (): VNode => <MoreLazy name="MangaCategoriesScreen" props={{}} />;
 /** The series page's "Also on" sheet content (also-on-sheet.tsx). */
 export const MangaAlsoOnList = (props: { series: MangaSummary; chapterCount?: number; onClose: () => void }): VNode => <MoreLazy name="MangaAlsoOnList" props={props} testId="manga-also-loading" />;
+/** The series page's Add to Library / Edit Categories picker (categories.tsx). */
+export const MangaCategoryPick = (props: { selected: readonly string[]; onChange: (ids: string[]) => void }): VNode => <MoreLazy name="MangaCategoryPick" props={props} testId="manga-category-loading" />;
 /** ui-manga-browse.js: the Browse tab (browse-entry.ts), fetched as soon as Manhwa opens (section.tsx). */
 export const mangaBrowseScript = lazyScript<MangaBrowseUi>('ui-manga-browse.js', '__tnMangaBrowseUi', 'Browse didn’t load');
 const BrowseLazy = lazyScreens(mangaBrowseScript, { testId: 'manga-loading', message: 'Browse didn’t load.' });
 /** Manhwa's Browse tab (browse.tsx). */
 export const MangaBrowseScreen = (): VNode => <BrowseLazy name="MangaBrowseScreen" props={{}} />;
+/** Search across the Browse group's sources (search.tsx, in the Browse script). */
+export const MangaGlobalSearchScreen = (props: { query?: string }): VNode => <BrowseLazy name="MangaGlobalSearchScreen" props={props} />;
+/** A genre's merged grid (search.tsx, in the Browse script). */
+export const MangaGenreScreen = (props: { genre: string; adult?: boolean; group?: BrowseGroup }): VNode => <BrowseLazy name="MangaGenreScreen" props={props} />;
 /** ui-manga-migrate.js: Migrate (migrate-entry.ts), loaded when one of its screens opens. */
 export const mangaMigrateScript = lazyScript<MangaMigrateUi>('ui-manga-migrate.js', '__tnMangaMigrateUi', 'The Migrate screen didn’t load');
 const MigrateLazy = lazyScreens(mangaMigrateScript, { testId: 'manga-loading', message: 'The Migrate screen didn’t load.' });

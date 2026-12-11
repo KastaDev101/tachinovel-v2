@@ -1,28 +1,47 @@
 /**
  * A show's page, Crunchyroll style: key art across the top fading into the page, title and facts, a big Start /
- * Resume button, Add to Library (with its list), Sub / Dub for this show, the summary and genres, a season picker,
- * the episode list with stills, lengths, a watched-progress bar and filler marks (long-press: mark watched), and
- * more like it. No share button anywhere.
+ * Resume button, Add to Library (a sheet asks which list, the last one used checked, New List… inline; a long-press
+ * adds straight to the last-used list; in the library: Change List, or Remove),
+ * Sub / Dub for this show, the summary and genres (a chip opens the verified genre grid), a season picker, the episode list with stills, lengths, a
+ * watched-progress bar, filler marks and a download button per episode (arrow, progress ring, check; long-press:
+ * mark watched), and more like it. The nav bar's ⋯: Change List and Migrate (library shows), Skip Intros & Credits
+ * for this show (show-skip.ts), Search All Sources.
+ * No share button anywhere.
  */
 import type { VNode } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { Button, Segmented } from '@v1/ui/components/controls.tsx';
+import { BarButton, Button, Row, Section, Segmented } from '@v1/ui/components/controls.tsx';
 import { ErrorState, SkeletonLine, SkeletonRows } from '@v1/ui/components/feedback.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
+import { Sheet } from '@v1/ui/components/sheet.tsx';
 import { attachLongPress } from '@v1/ui/lib/gestures.ts';
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
-import { ANIME_LISTS, type AnimeDetailsResult, type AnimeEntry, type AnimeEpisodeWithState, type AnimeQuality, type AnimeSeriesPrefs, type AnimeSettings } from '../../core/anime/contract.ts';
+import { type AnimeDetailsResult, type AnimeEntry, type AnimeEpisodeWithState, type AnimeQuality, type AnimeSeriesPrefs, type AnimeSettings } from '../../core/anime/contract.ts';
 import { resumeEpisode } from '../../core/anime/playback.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { AnimeTile, entryLine, FORMAT_LABEL, isRemovedTitle, minutes, nameOf, Poster, ProgressBar, relSeconds, STATUS_LABEL, useAsync } from './common.tsx';
-import { animeCall, animeChanged, animeLibraryKeys, animeSources, animeVersion, markAnimeRemoved } from './data.ts';
-import { LIST_LABEL } from './library.tsx';
+import { animeCall, animeChanged, animeLibrary, animeLibraryKeys, animeListName, animeLists, animeSources, animeVersion, currentAnimeLists, lastAnimeList, loadAnimeLibrary, markAnimeRemoved, rememberAnimeList } from './data.ts';
+import { AnimeListPick, animeMoreScript } from './more.tsx';
 import { editShowDownloadRules } from './download-rules.ts';
-import { ANIME_QUALITIES, animeDownloadProgress, downloadEpisodes, downloadsOf, qualityLabel, removeDownloads, sweepWatchedDownloads } from './downloads.ts';
+import { editShowAutoSkip, showSkipLabel } from './show-skip.ts';
+import { ANIME_QUALITIES, animeDownloadProgress, animeDownloads, downloadEpisodes, downloadsOf, formatBytes, qualityLabel, removeDownloads, sweepWatchedDownloads } from './downloads.ts';
+import { estimateDownloadBytes } from './download-size.ts';
 import { playEpisode } from './player.ts';
 import { addRange, invertKeys } from '../shell/select-range.ts';
+
+
+/** A download's progress ring (the manga rows' look). */
+function DlRing(props: { fraction: number }): VNode {
+  const len = 2 * Math.PI * 8;
+  return (
+    <svg class="an-dl-ring" width="22" height="22" viewBox="0 0 20 20" aria-hidden="true">
+      <circle cx="10" cy="10" r="8" class="an-dl-ring-track" />
+      <circle cx="10" cy="10" r="8" class="an-dl-ring-fill" style={{ strokeDasharray: `${len}`, strokeDashoffset: `${len * (1 - props.fraction)}` }} />
+    </svg>
+  );
+}
 
 export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; preview?: AnimeEntry }): VNode {
   // The season picker swaps the show in place (same screen, same back button).
@@ -35,6 +54,16 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
   const [desc, setDesc] = useState(false);
   const [busy, setBusy] = useState(false);
   const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  // The episode order and the Bookmarked filter are kept per show in its prefs (core anime/prefs.json: in backups,
+  // moved by Migrate), like Manhwa's and Web Novels' chapter lists; the season picker swaps the show in place.
+  const viewFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (prefs.status !== 'ready' || !prefs.data || viewFor.current === id) return;
+    viewFor.current = id;
+    setDesc(prefs.data.episodesDesc === true);
+    setBookmarkedOnly(prefs.data.bookmarkedOnly === true);
+  }, [id, prefs.status, prefs.data]);
+  const keepView = (p: Pick<AnimeSeriesPrefs, 'episodesDesc' | 'bookmarkedOnly'>): void => void animeCall('anime.prefs.set', { sourceId: props.sourceId, key, prefs: p }).catch(() => undefined);
   /** Select mode: the picked episode numbers (null = not selecting) and the last pick (a long-press picks the range). */
   const [picked, setPicked] = useState<Set<number> | null>(null);
   const lastPick = useRef<number | null>(null);
@@ -100,24 +129,49 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
     ...(d.nextAiring ? { nextAiring: d.nextAiring } : {}),
   });
 
-  async function libraryTap(): Promise<void> {
+  /** The list sheet: picking for Add to Library, or Change List of a library show; the checked list. */
+  const [listSheet, setListSheet] = useState<'add' | 'change' | null>(null);
+  const [listSel, setListSel] = useState('');
+  /** The sheet's kind, kept while it slides away (title and button don't flip). */
+  const [listKind, setListKind] = useState<'add' | 'change'>('add');
+  /** The show's list now (the library's copy is the freshest; the details answer as it loaded). */
+  const curList = animeLibrary.value?.find((e) => e.sourceId === props.sourceId && e.key === key)?.list ?? details.data?.list;
+  // The list picker lives in ui-anime-more.js: fetch it now, so Add to Library opens without a spinner.
+  useEffect(() => animeMoreScript.prefetch(), []);
+
+  // Long-press Add to Library: straight into the last-used list (In Library: Change List, as a tap).
+  const actionsRef = useRef<HTMLDivElement>(null);
+  const pressLib = useRef((): void => undefined);
+  pressLib.current = () => void libraryTap(true);
+  useEffect(() => {
+    const el = actionsRef.current;
+    if (!el) return;
+    return attachLongPress(el, '[data-testid="anime-library-toggle"]', () => pressLib.current());
+  }, [removed]);
+
+  /** Not in the library: the list sheet (`quick`: straight into the last-used list). In it: Change List (or Remove). */
+  async function libraryTap(quick = false): Promise<void> {
     if (busy || !name) return;
+    if (inLib) return openLists('change');
+    if (!quick) return openLists('add');
+    await addTo(lastAnimeList());
+  }
+
+  async function openLists(kind: 'add' | 'change'): Promise<void> {
+    if (!animeLists.peek()) await loadAnimeLibrary().catch(() => undefined);
+    const lists = currentAnimeLists();
+    setListSel(kind === 'change' && curList && lists.some((l) => l.id === curList) ? curList : lastAnimeList(lists));
+    setListKind(kind);
+    setListSheet(kind);
+  }
+
+  /** Adds the show to this list and remembers it for next time (the long-press and the sheet's Add). */
+  async function addTo(list: string): Promise<void> {
     setBusy(true);
     try {
-      if (!inLib) {
-        await animeCall('anime.library.add', { sourceId: props.sourceId, entry: entry() });
-        showToast('Added to library');
-      } else {
-        const lists = ANIME_LISTS;
-        const i = await actionSheet({ title: name, actions: [...lists.map((l) => ({ title: `${LIST_LABEL[l]}${l === details.data?.list ? ' ✓' : ''}` })), { title: 'Remove from Library', destructive: true }] });
-        if (i < 0) return;
-        const to = lists[i];
-        if (to) await animeCall('anime.library.setList', { sourceId: props.sourceId, key, list: to });
-        else {
-          await animeCall('anime.library.remove', { sourceId: props.sourceId, key });
-          showToast('Removed from library', { undo: () => void animeCall('anime.library.add', { sourceId: props.sourceId, entry: entry() }).then(animeChanged) });
-        }
-      }
+      await animeCall('anime.library.add', { sourceId: props.sourceId, entry: entry(), list });
+      rememberAnimeList(list);
+      showToast(`Added to ${animeListName(list)}`);
       animeChanged();
       void details.reload();
     } catch {
@@ -125,6 +179,38 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
     } finally {
       setBusy(false);
     }
+  }
+
+  /** The list sheet's Add / Save. */
+  async function confirmList(): Promise<void> {
+    const kind = listSheet;
+    const to = listSel;
+    setListSheet(null);
+    if (!currentAnimeLists().some((l) => l.id === to)) return;
+    if (kind === 'add') return addTo(to);
+    if (to === curList) return;
+    try {
+      await animeCall('anime.library.setList', { sourceId: props.sourceId, key, list: to });
+      rememberAnimeList(to);
+      showToast(`Moved to ${animeListName(to)}`);
+      animeChanged();
+      void details.reload();
+    } catch {
+      errorToast('Couldn’t change the library');
+    }
+  }
+
+  /** The nav bar's ⋯ (Skip Intros & Credits: this show's own auto-skip, show-skip.ts). */
+  async function moreMenu(): Promise<void> {
+    const settings = await animeCall<AnimeSettings>('anime.settings.get').catch(() => null);
+    const items: { title: string; run: () => void }[] = [
+      ...(inLib && !removed ? [{ title: 'Change List…', run: () => void openLists('change') }] : []),
+      ...(!removed ? [{ title: `Skip Intros & Credits: ${showSkipLabel(prefs.data, settings)}…`, run: () => void editShowAutoSkip(props.sourceId, key).then((changed) => changed && void prefs.reload()) }] : []),
+      ...(inLib ? [{ title: 'Migrate to Another Source', run: () => pushV2({ name: 'anime', to: { screen: 'migrate', sourceId: props.sourceId, key, title: name } }) }] : []),
+      { title: 'Search All Sources', run: () => pushV2({ name: 'anime', to: { screen: 'search', query: name } }) },
+    ];
+    const i = await actionSheet({ title: name, actions: items.map((x) => ({ title: x.title })) });
+    items[i]?.run();
   }
 
   async function removeFromLibrary(): Promise<void> {
@@ -186,7 +272,12 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
     let quality: AnimeQuality = (await animeCall<AnimeSettings>('anime.settings.get').catch(() => null))?.downloadQuality ?? 'auto';
     for (;;) {
       const message = `${hasDub ? `${audio === 'dub' ? 'Dub' : 'Sub'} (this show’s audio) · ` : ''}${qualityLabel(quality)}`;
-      const i = await actionSheet({ title: 'Download Episodes', message, actions: [...options.map((o) => ({ title: o.title })), { title: `Quality: ${qualityLabel(quality)}…` }, { title: 'Auto-Download & Delete After Watched…' }] });
+      // "≈ 1.1 GB" when episodes saved at this quality give a measured size (download-size.ts); no guess otherwise.
+      const sized = (o: { title: string; run: AnimeEpisodeWithState[] }): string => {
+        const n = estimateDownloadBytes(o.run, animeDownloads.peek()?.items ?? [], { sourceId: props.sourceId, key }, quality);
+        return n ? `${o.title} · ≈ ${formatBytes(n)}` : o.title;
+      };
+      const i = await actionSheet({ title: 'Download Episodes', message, actions: [...options.map((o) => ({ title: sized(o) })), { title: `Quality: ${qualityLabel(quality)}…` }, { title: 'Auto-Download & Delete After Watched…' }] });
       if (i === options.length + 1) {
         await editShowDownloadRules(props.sourceId, key);
         continue;
@@ -351,19 +442,19 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
                     )}
                   </span>
                   <span class="an-ep-title">{e.title ?? `Episode ${e.number}`}</span>
-                  {e.airDate && <span class="an-ep-sub">{e.airDate}</span>}
+                  {e.airDate && <span class="an-ep-sub">{airDateLabel(e.airDate)}</span>}
                 </span>
               </button>
               <button
                 type="button"
                 class={`an-ep-dl tap tap-dim${dl ? ` is-${dl.status}` : ''}`}
                 onClick={() => void downloadTap(e)}
-                aria-label={dl ? (dl.status === 'done' ? 'Downloaded' : 'Downloading') : 'Download episode'}
+                aria-label={dl ? (dl.status === 'done' ? 'Downloaded' : pct !== null ? `Downloading, ${pct}%` : dl.status === 'failed' ? 'Download failed' : 'Waiting to download') : 'Download episode'}
                 data-testid="anime-episode-download"
                 data-status={dl?.status ?? 'none'}
               >
-                {pct !== null && pct > 0 ? (
-                  <span class="an-ep-dl-pct tabular">{pct}%</span>
+                {pct !== null ? (
+                  <DlRing fraction={pct / 100} />
                 ) : (
                   <Icon name={!dl ? 'arrow.down.circle' : dl.status === 'done' ? 'checkmark.circle.fill' : dl.status === 'failed' ? 'exclamationmark.triangle' : dl.status === 'paused' ? 'pause.fill' : 'clock.fill'} size={20} />
                 )}
@@ -383,6 +474,7 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
       transparentUntil={180}
       class="an-series"
       testId="screen-anime-series"
+      {...(name && !picked ? { right: <BarButton icon="ellipsis.circle" label="More actions" onClick={() => void moreMenu()} testId="anime-series-more" /> } : {})}
       onRefresh={async () => void (await Promise.all([details.reload(), episodes.reload()]))}
       {...(picked
         ? {
@@ -431,17 +523,11 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
         </div>
       )}
       {!removed && (
-      <div class="an-actions">
+      <div class="an-actions" ref={actionsRef}>
         <button type="button" class={`an-action tap tap-dim${inLib ? ' is-on' : ''}`} onClick={() => void libraryTap()} disabled={!name} data-testid="anime-library-toggle" aria-pressed={inLib}>
           <Icon name={inLib ? 'bookmark.fill' : 'heart'} size={22} />
-          <span>{inLib ? (details.data?.list ? LIST_LABEL[details.data.list] : 'In Library') : 'Add to Library'}</span>
+          <span>{inLib ? (curList ? animeListName(curList) : 'In Library') : 'Add to Library'}</span>
         </button>
-        {inLib && (
-          <button type="button" class="an-action tap tap-dim" onClick={() => pushV2({ name: 'anime', to: { screen: 'migrate', sourceId: props.sourceId, key, title: name } })} data-testid="anime-migrate">
-            <Icon name="arrow.triangle.2.circlepath" size={22} />
-            <span>Migrate</span>
-          </button>
-        )}
         {hasDub && (
           <div class="an-action is-seg" data-testid="anime-audio-pref">
             <Segmented label="Audio for this show" options={[{ value: 'sub', label: 'Sub' }, { value: 'dub', label: 'Dub' }]} value={audio ?? 'sub'} onChange={(a) => void setAudio(a)} />
@@ -466,7 +552,7 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
       {d.genres && d.genres.length > 0 && (
         <div class={`genre-row${expanded ? ' is-wrapped' : ' hscroll'}`}>
           {d.genres.map((g) => (
-            <button type="button" class="chip pressable" key={g} onClick={() => pushV2({ name: 'anime', to: { screen: 'source', sourceId: props.sourceId, query: g } })}>
+            <button type="button" class="chip pressable" key={g} onClick={() => pushV2({ name: 'anime', to: { screen: 'genre', genre: g } })} data-testid="anime-series-genre">
               {g}
             </button>
           ))}
@@ -509,12 +595,18 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
             </button>
           )}
           {list.some((e) => e.bookmarked) || bookmarkedOnly ? (
-            <button type="button" class={`an-sort tap tap-dim${bookmarkedOnly ? ' is-on' : ''}`} onClick={() => setBookmarkedOnly(!bookmarkedOnly)} aria-pressed={bookmarkedOnly} aria-label="Bookmarked only" data-testid="anime-episode-bookmarked">
+            <button type="button" class={`an-sort tap tap-dim${bookmarkedOnly ? ' is-on' : ''}`} onClick={() => {
+              setBookmarkedOnly(!bookmarkedOnly);
+              keepView({ bookmarkedOnly: !bookmarkedOnly });
+            }} aria-pressed={bookmarkedOnly} aria-label="Bookmarked only" data-testid="anime-episode-bookmarked">
               <Icon name={bookmarkedOnly ? 'bookmark.fill' : 'bookmark'} size={17} />
             </button>
           ) : null}
           {/* Shows the order the list is in (tap flips it); VoiceOver hears the same. */}
-          <button type="button" class="an-sort tap tap-dim" onClick={() => setDesc(!desc)} data-testid="anime-episode-sort" aria-label={`Order: ${desc ? 'newest' : 'oldest'} first`}>
+          <button type="button" class="an-sort tap tap-dim" onClick={() => {
+            setDesc(!desc);
+            keepView({ episodesDesc: !desc });
+          }} data-testid="anime-episode-sort" aria-label={`Order: ${desc ? 'newest' : 'oldest'} first`}>
             <Icon name="arrow.up.arrow.down" size={15} />
             {desc ? 'Newest First' : 'Oldest First'}
           </button>
@@ -532,6 +624,41 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
         </section>
       )}
       <div class="list-bottom-pad" />
+      <Sheet
+        open={listSheet !== null}
+        onClose={() => setListSheet(null)}
+        title={listKind === 'change' ? 'Change List' : 'Add to Library'}
+        detents={['fit']}
+        testId="anime-list-sheet"
+        left={<BarButton text="Cancel" onClick={() => setListSheet(null)} testId="anime-list-cancel" />}
+        right={<BarButton text={listKind === 'change' ? 'Save' : 'Add'} bold onClick={() => void confirmList()} testId="anime-list-save" />}
+      >
+        <AnimeListPick selected={listSel} onChange={setListSel} />
+        {listKind === 'change' && (
+          <div class="filters">
+            <Section>
+              <Row
+                title="Remove from Library"
+                destructive
+                onClick={() => {
+                  setListSheet(null);
+                  void removeFromLibrary();
+                }}
+                testId="anime-list-remove"
+              />
+            </Section>
+          </div>
+        )}
+      </Sheet>
     </Screen>
   );
+}
+
+/** "2022-04-05" → "Apr 5, 2022" (no year when it is this year), like the chapter dates in the other sections. Anything else is shown as given. */
+function airDateLabel(raw: string, now = new Date()): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw);
+  if (!m) return raw;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (Number.isNaN(d.getTime())) return raw;
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC', ...(d.getUTCFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) });
 }

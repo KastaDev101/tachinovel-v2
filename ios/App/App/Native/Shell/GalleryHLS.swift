@@ -157,7 +157,7 @@ final class GalleryHLSTask: @unchecked Sendable {
         } catch let failure as GalleryDownloadFailure {
             finish(.failure(failure))
         } catch {
-            finish(.failure(GalleryDownloadFailure(message: "\(name): could not be saved (\(error.localizedDescription))", code: "SAVE_FAILED")))
+            finish(.failure(GalleryDownloadFailure.saveFailed("\(name): could not be saved (\(error.localizedDescription))", error)))
         }
     }
 
@@ -339,7 +339,7 @@ final class GalleryHLSTask: @unchecked Sendable {
         } catch let failure as GalleryDownloadFailure {
             finish(.failure(failure))
         } catch {
-            finish(.failure(GalleryDownloadFailure(message: "\(name): could not be saved (\(error.localizedDescription))", code: "SAVE_FAILED")))
+            finish(.failure(GalleryDownloadFailure.saveFailed("\(name): could not be saved (\(error.localizedDescription))", error)))
         }
     }
 
@@ -384,7 +384,7 @@ final class GalleryHLSTask: @unchecked Sendable {
             try fm.moveItem(at: part, to: dest)
             try fm.setAttributes(GalleryDownloadStore.protection, ofItemAtPath: dest.path)
         } catch {
-            return finish(.failure(GalleryDownloadFailure(message: "\(spec.name): could not be saved (\(error.localizedDescription))", code: "SAVE_FAILED")))
+            return finish(.failure(GalleryDownloadFailure.saveFailed("\(spec.name): could not be saved (\(error.localizedDescription))", error)))
         }
         let size = ((try? fm.attributesOfItem(atPath: dest.path))?[.size] as? NSNumber)?.int64Value ?? 0
         finish(.success(GalleryDownloadedFile(name: spec.name, path: dest.path, bytes: size)))

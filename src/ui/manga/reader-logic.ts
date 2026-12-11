@@ -55,9 +55,24 @@ export function tapZone(x: number, y: number, zones: TapZones, rtl: boolean, inv
   return forward ? 'next' : 'prev';
 }
 
-/** The chapter to start or resume: the one in progress, else the first unread after the newest read, else the first. */
-export function resumeChapter(chapters: readonly MangaChapter[]): { chapter: MangaChapter | null; started: boolean } {
+/**
+ * The chapter to start or resume. `lastKey`: the chapter last opened (manga.progress.last, what the Library's Continue
+ * opens): it wins while it isn't read (left on its first page counts too); once read, the first unread one after it.
+ * Without it (or when it's gone from the list): the one in progress, else the first unread after the newest read,
+ * else the first. Marking the last-opened chapter unread forgets it (the core clears it), so Mark as Unread still
+ * starts over.
+ */
+export function resumeChapter(chapters: readonly MangaChapter[], lastKey?: string): { chapter: MangaChapter | null; started: boolean } {
   // `chapters` is newest first.
+  const at = lastKey ? chapters.findIndex((c) => c.key === lastKey) : -1;
+  const last = chapters[at];
+  if (last && !last.read && !last.locked) return { chapter: last, started: true };
+  if (last?.read) {
+    for (let i = at - 1; i >= 0; i--) {
+      const c = chapters[i];
+      if (c && !c.read && !c.locked) return { chapter: c, started: true };
+    }
+  }
   const inProgress = chapters.find((c) => !c.read && (c.lastPage ?? 0) > 0);
   if (inProgress) return { chapter: inProgress, started: true };
   const newestRead = chapters.findIndex((c) => c.read);

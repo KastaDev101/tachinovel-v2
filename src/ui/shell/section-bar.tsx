@@ -131,7 +131,7 @@ export function SectionBar({ tabs }: { tabs: BarTab[] }): VNode {
               }}
             >
               <span class="tabbar-icon">
-                <Icon name="square.grid.2x2.fill" size={24} />
+                <Icon name={info?.icon ?? 'square.grid.2x2.fill'} size={26} />
               </span>
               <span class="tabbar-label">{info?.short}</span>
             </button>

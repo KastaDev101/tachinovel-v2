@@ -46,9 +46,18 @@ export class TrialVerdicts {
     this.path = path;
   }
 
-  /** The verdicts in the file now, or null when it is missing or unreadable. */
-  private async read(): Promise<Record<string, TrialVerdict> | null> {
-    const text = await this.store.readText(this.path).catch(() => null);
+  /**
+   * The verdicts in the file now, or null when it is missing or unreadable. `strict` (right before a write): a file that
+   * can't be read right now (iCloud offline) is an error, never "no verdicts", or one verdict would erase the others.
+   */
+  private async read(strict = false): Promise<Record<string, TrialVerdict> | null> {
+    let text: string | null;
+    try {
+      text = await this.store.readText(this.path);
+    } catch (err) {
+      if (!strict) return null;
+      throw Object.assign(new Error(`Couldn't read the Keep / Drop list right now (${err instanceof Error ? err.message : String(err)}). Try again.`), { code: 'STORAGE', retryable: true });
+    }
     if (!text) return null;
     try {
       const parsed = JSON.parse(text) as { schemaVersion?: unknown; verdicts?: unknown };
@@ -97,7 +106,7 @@ export class TrialVerdicts {
     const run = this.writing
       .catch(() => undefined)
       .then(async () => {
-        const next = { ...((await this.read()) ?? this.value ?? {}) };
+        const next = { ...((await this.read(true)) ?? this.value ?? {}) };
         if (verdict === null) delete next[id];
         else next[id] = verdict;
         this.value = next;

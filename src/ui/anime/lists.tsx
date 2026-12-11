@@ -9,7 +9,8 @@ import { EmptyState, ErrorState, SkeletonRows } from '@v1/ui/components/feedback
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
 import { actionSheet } from '@v1/ui/state/actions.ts';
-import { errorToast } from '@v1/ui/state/toast.ts';
+import { errorToast, showToast } from '@v1/ui/state/toast.ts';
+import { updateCheckText } from '../shell/update-result.ts';
 import type { AnimeHistoryEntry, AnimeUpdateEntry } from '../../core/anime/contract.ts';
 import { clock } from '../../core/anime/playback.ts';
 import { pushV2 } from '../shell/routes.tsx';
@@ -93,7 +94,18 @@ export function AnimeUpdatesScreen(): VNode {
     );
 
   return (
-    <Screen title="New Episodes" back testId="screen-anime-updates" onRefresh={async () => void (await animeCall('anime.updates.list', { refresh: true }).then(() => Promise.all([r.reload(), afterAnimeUpdateCheck()])))}>
+    <Screen
+      title="New Episodes"
+      back
+      testId="screen-anime-updates"
+      onRefresh={async () => {
+        // The update check, then what it found (like the Library's pull).
+        const found = await animeCall<{ newChapters?: number; failed?: number }>('anime.updates.check').catch(() => null);
+        await Promise.all([r.reload(), afterAnimeUpdateCheck()]);
+        if (found) showToast(updateCheckText(found, 'episode', 'show'));
+        else errorToast('Couldn’t check for new episodes');
+      }}
+    >
       <DemoNote />
       {body}
       <div class="list-bottom-pad" />
@@ -110,7 +122,8 @@ export function AnimeHistoryScreen(): VNode {
 
   async function remove(h: AnimeHistoryEntry): Promise<void> {
     try {
-      await animeCall('anime.history.remove', { sourceId: h.sourceId, key: h.key });
+      // The row is one episode: only it goes (the show's other episodes stay in History).
+      await animeCall('anime.history.remove', { sourceId: h.sourceId, key: h.key, episode: h.episode });
       await r.reload();
     } catch {
       errorToast('Couldn’t remove it');

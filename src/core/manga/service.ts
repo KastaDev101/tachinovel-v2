@@ -38,9 +38,11 @@ import type {
   MangaUpdateEntry,
   TachimangaSummary,
 } from './contract.ts';
+import { MAX_MANGA_CATEGORIES } from './contract.ts';
 import type { DefaultEntry } from './aidoku/runner.ts';
 import type { MangaDownloadHooks } from './downloads.ts';
 import { runRoundRobin, type RoundRobinResult, type UnitFindings, type UpdateUnit } from '../updates/round-robin.ts';
+import { skipForUpdate, type UpdateSkipRules } from '../updates/skip.ts';
 
 export interface MangaServiceDeps {
   local: FileStore;
@@ -70,6 +72,8 @@ export interface MangaServiceDeps {
   render?: MediaHostDeps['render'];
   sleep?(ms: number): Promise<void>;
   timer?: RateTimer;
+  /** A state file couldn't be saved (a full iPhone): core.ts tells the owner once (v1's storage alarm). */
+  writeFailed?(err: unknown): void;
 }
 
 interface SourceRow extends MangaSourceInfo {
@@ -101,6 +105,29 @@ const PROGRESS = 'manga/progress.json';
 const HISTORY = 'manga/history.json';
 const MAX_HISTORY = 300;
 const MAX_UPDATES = 500;
+/**
+ * The screens read a chapter list newest first (Start / Resume, Mark Previous as Read, the Newest First order). A
+ * source that lists oldest first (its numbers clearly climb from the first row to the last) is turned around.
+ */
+export function newestFirst<T extends { number?: number }>(list: T[]): T[] {
+  const nums = list.map((c) => c.number).filter((n): n is number => typeof n === 'number' && Number.isFinite(n));
+  if (list.length < 2 || nums.length < list.length * 0.8) return list;
+  // Step by step, so a notice or special out of place (a "0" on top) can't flip a list that is newest first.
+  let up = 0;
+  let down = 0;
+  for (let i = 1; i < nums.length; i++) {
+    const a = nums[i - 1] ?? 0;
+    const b = nums[i] ?? 0;
+    if (b > a) up++;
+    else if (b < a) down++;
+  }
+  return up > down * 2 ? [...list].reverse() : list;
+}
+
+/** The update check reads a library series' details (status) when they are older than this. */
+const DETAILS_EVERY_MS = 7 * 86_400_000;
+/** How long a removed library series can come back as it was (the Library's Undo). */
+const UNDO_WINDOW_MS = 5 * 60_000;
 const MAX_SOURCE_BYTES = 24 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const IMAGE_TIMEOUT_MS = 30_000;
@@ -116,6 +143,21 @@ export class MangaError extends Error {
   }
 }
 
+/**
+ * A file with the right schema but a list or record field missing or of the wrong kind (an older build, a backup edited
+ * by hand, a merge of mismatched files) gets that field from the empty state, so no screen meets `null` or a string
+ * where a list belongs. Fields that are numbers, strings or flags are left to the code that reads them.
+ */
+function healShape<T>(parsed: T, template: T): T {
+  const kind = (x: unknown): string => (Array.isArray(x) ? 'array' : x === null ? 'null' : typeof x);
+  const p = parsed as Record<string, unknown>;
+  for (const [k, v] of Object.entries(template as Record<string, unknown>)) {
+    if (v && typeof v === 'object' && kind(p[k]) !== kind(v)) p[k] = v;
+    else if (Array.isArray(p[k]) && (p[k] as unknown[]).some((x) => x === null || x === undefined)) p[k] = (p[k] as unknown[]).filter((x) => x !== null && x !== undefined);
+  }
+  return parsed;
+}
+
 /** Serialized, coalesced JSON writes: the newest state wins, never two writes of one file at once. */
 class JsonFile<T> {
   private value: T | null = null;
@@ -125,22 +167,34 @@ class JsonFile<T> {
   private readonly store: FileStore;
   private readonly path: string;
   private readonly empty: () => T;
+  private readonly onFail: ((err: unknown) => void) | undefined;
 
-  constructor(store: FileStore, path: string, empty: () => T) {
+  constructor(store: FileStore, path: string, empty: () => T, onFail?: (err: unknown) => void) {
     this.store = store;
     this.path = path;
     this.empty = empty;
+    this.onFail = onFail;
   }
 
   get(): Promise<T> {
     if (this.value) return Promise.resolve(this.value);
     this.loading ??= (async () => {
       let v: T = this.empty();
-      const text = await this.store.readText(this.path).catch(() => null);
+      let text: string | null;
+      try {
+        text = await this.store.readText(this.path);
+      } catch (err) {
+        // Can't be read right now (iCloud offline, a locked file): this call fails and the next one tries again. Never
+        // an empty state, which the next save would write over the real file.
+        this.loading = null;
+        throw Object.assign(new MangaError(`Couldn't read ${this.path} right now (${err instanceof Error ? err.message : String(err)}). Try again.`, 'STORAGE'), { retryable: true });
+      }
       if (text) {
         try {
           const parsed = JSON.parse(text) as T & { schemaVersion?: number };
-          if (parsed && typeof parsed === 'object' && parsed.schemaVersion === 1) v = parsed;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.schemaVersion === 1) v = healShape(parsed, this.empty());
+          // Another schema (a newer build's file, then an older build installed): kept aside before it is replaced.
+          else await this.store.writeText(`${this.path}.damaged`, text).catch(() => undefined);
         } catch {
           // A damaged file starts empty (the old one is kept aside).
           await this.store.writeText(`${this.path}.damaged`, text).catch(() => undefined);
@@ -159,7 +213,8 @@ class JsonFile<T> {
     this.loading = null;
   }
 
-  async save(): Promise<void> {
+  /** Not `async`: the caller gets this.writing itself (marked handled below), so `void save()` can't leave an unhandled rejection. */
+  save(): Promise<void> {
     this.dirty = true;
     if (this.writing) return this.writing;
     this.writing = (async () => {
@@ -169,9 +224,18 @@ class JsonFile<T> {
         if (dir) this.store.mkdirp(dir);
         await this.store.writeText(this.path, JSON.stringify(this.value));
       }
-    })().finally(() => {
-      this.writing = null;
-    });
+    })()
+      .catch((err: unknown) => {
+        // A full iPhone, a write error: the owner is told once (core.ts → the storage alarm); the state stays in memory
+        // and the next save writes it all again.
+        this.onFail?.(err);
+        throw Object.assign(new MangaError(`Couldn't save ${this.path} on this iPhone: ${err instanceof Error ? err.message : String(err)}`, 'STORAGE'), { retryable: true });
+      })
+      .finally(() => {
+        this.writing = null;
+      });
+    // Fire-and-forget callers (`void save()`) never leave an unhandled rejection; awaiting callers still get the error.
+    this.writing.catch(() => undefined);
     return this.writing;
   }
 }
@@ -193,6 +257,9 @@ function needChapter(v: unknown): MangaChapter {
   return v as unknown as MangaChapter;
 }
 
+/** Update check: library/known/updates files are written once per this many series checked (and at the end). */
+const UPDATE_FLUSH_EVERY = 20;
+
 export class MangaService {
   private readonly d: MangaServiceDeps;
   private lib: Promise<MangaHostLib> | null = null;
@@ -211,7 +278,19 @@ export class MangaService {
   private readonly progress: JsonFile<ProgressFile>;
   private readonly history: JsonFile<ListFile<MangaHistoryEntry>>;
   private readonly updates: JsonFile<ListFile<MangaUpdateEntry>>;
-  private readonly known: JsonFile<{ schemaVersion: 1; series: Record<MangaRef, string[]> }>;
+  /** Chapter keys per library series; `locked`: the ones the source shows locked (never counted as unread). */
+  private readonly known: JsonFile<{ schemaVersion: 1; series: Record<MangaRef, string[]>; locked?: Record<MangaRef, string[]> }>;
+  /**
+   * Series removed from the library in the last few minutes (in memory): the Library's Undo re-adds one as it was
+   * (date added, last read, counts, known chapters), not as a new entry.
+   */
+  private readonly removed = new Map<MangaRef, { at: number; entry: MangaLibraryEntry; known?: string[]; locked?: string[] }>();
+  /**
+   * While an update check runs: files whose save waits for the check's next flush (every UPDATE_FLUSH_EVERY series and
+   * at its end). Before, every series checked rewrote the whole synced library.json and known.json (2 writes each: 110
+   * library.json uploads to iCloud for 56 series, QA track 4).
+   */
+  private batched: Set<JsonFile<unknown>> | null = null;
   /** Manhwa › Downloads (downloads.ts), attached by core.ts: chapter flags, library counts, offline lists, read/update hooks. */
   private dl: MangaDownloadHooks | null = null;
 
@@ -221,11 +300,12 @@ export class MangaService {
 
   constructor(d: MangaServiceDeps) {
     this.d = d;
-    this.library = new JsonFile(d.synced, LIBRARY, () => ({ schemaVersion: 1, categories: [], entries: {} }));
-    this.progress = new JsonFile(d.synced, PROGRESS, () => ({ schemaVersion: 1, series: {} }));
-    this.history = new JsonFile(d.synced, HISTORY, () => ({ schemaVersion: 1, entries: [] }));
-    this.updates = new JsonFile(d.local, UPDATES, () => ({ schemaVersion: 1, entries: [] }));
-    this.known = new JsonFile(d.local, KNOWN, () => ({ schemaVersion: 1, series: {} }));
+    const fail = (err: unknown): void => d.writeFailed?.(err);
+    this.library = new JsonFile(d.synced, LIBRARY, () => ({ schemaVersion: 1, categories: [], entries: {} }), fail);
+    this.progress = new JsonFile(d.synced, PROGRESS, () => ({ schemaVersion: 1, series: {} }), fail);
+    this.history = new JsonFile(d.synced, HISTORY, () => ({ schemaVersion: 1, entries: [] }), fail);
+    this.updates = new JsonFile(d.local, UPDATES, () => ({ schemaVersion: 1, entries: [] }), fail);
+    this.known = new JsonFile(d.local, KNOWN, () => ({ schemaVersion: 1, series: {} }), fail);
   }
 
   private loadLib(): Promise<MangaHostLib> {
@@ -564,10 +644,15 @@ export class MangaService {
     const entry = lib.entries[ref];
     if (entry) {
       // Keep the library's copy fresh (title/cover change on the site).
-      Object.assign(entry, { title: d.title || entry.title, ...(d.cover ? { cover: d.cover } : {}), ...(d.status ? { status: d.status } : {}), ...(d.viewer ? { viewer: d.viewer } : {}) });
+      this.freshen(entry, d);
       void this.library.save();
     }
     return { ...d, inLibrary: !!entry };
+  }
+
+  /** The library's copy of what the site says now (title/cover change; ongoing → completed for Only Ongoing Series). */
+  private freshen(entry: MangaLibraryEntry, d: MangaEntry): void {
+    Object.assign(entry, { title: d.title || entry.title, ...(d.cover ? { cover: d.cover } : {}), ...(d.status ? { status: d.status } : {}), ...(d.viewer ? { viewer: d.viewer } : {}), detailsAt: this.d.now() });
   }
 
   async chapters(sourceId: string, manga: unknown): Promise<MangaChapterWithState[]> {
@@ -576,12 +661,12 @@ export class MangaService {
     let list: MangaChapter[];
     let offline = false;
     try {
-      list = await this.browse(sourceId, () => src.getChapterList(m));
+      list = newestFirst(await this.browse(sourceId, () => src.getChapterList(m)));
     } catch (err) {
       // Offline (or the site unreachable): the chapters saved on this phone still open.
       const saved = transportError(err) ? await this.dl?.offlineChapters(sourceId, m.key) : undefined;
       if (!saved?.length) throw err;
-      [list, offline] = [saved, true];
+      [list, offline] = [newestFirst(saved), true];
     }
     const ref = mangaRef(sourceId, m.key);
     const prog = (await this.progress.get()).series[ref];
@@ -595,7 +680,7 @@ export class MangaService {
     const marks = prog?.bookmarks?.length ? new Set(prog.bookmarks) : null;
     return list.map((c) => {
       const p = prog?.chapters[c.key];
-      return { ...c, read: p?.read === true, ...(p && !p.read && p.page > 0 ? { page: p.page } : {}), ...(saved?.has(c.key) ? { downloaded: true } : {}), ...(marks?.has(c.key) ? { bookmarked: true } : {}) };
+      return { ...c, read: p?.read === true, ...(p && !p.read && p.page > 0 ? { page: p.page, ...(p.pages ? { pages: p.pages } : {}) } : {}), ...(saved?.has(c.key) ? { downloaded: true } : {}), ...(marks?.has(c.key) ? { bookmarked: true } : {}) };
     });
   }
 
@@ -736,15 +821,25 @@ export class MangaService {
     const ref = mangaRef(sid, m.key);
     const cats = this.cleanCategories(categories ?? lib.entries[ref]?.categories ?? []);
     this.addCategories(lib, cats);
+    const gone = this.removed.get(ref);
+    const undo = !lib.entries[ref] && gone && this.d.now() - gone.at < UNDO_WINDOW_MS ? gone : undefined;
+    this.removed.delete(ref);
+    if (undo?.known) {
+      const known = await this.known.get();
+      known.series[ref] = undo.known;
+      if (undo.locked?.length) (known.locked ??= {})[ref] = undo.locked;
+      void this.known.save();
+    }
     const entry: MangaLibraryEntry = {
-      ...(lib.entries[ref] ?? { addedAt: this.d.now() }),
+      ...(lib.entries[ref] ?? undo?.entry ?? { addedAt: this.d.now() }),
       sourceId: sid,
       key: m.key,
       title: m.title || lib.entries[ref]?.title || m.key,
       ...(m.cover ? { cover: m.cover } : {}),
       ...(m.url ? { url: m.url } : {}),
       ...(m.authors ? { authors: m.authors } : {}),
-      ...(m.status ? { status: m.status } : {}),
+      // Added from its series page (details just read): the update check needn't read them again for a week.
+      ...(m.status ? { status: m.status, detailsAt: this.d.now() } : {}),
       ...(m.viewer ? { viewer: m.viewer } : {}),
       categories: cats,
     };
@@ -756,12 +851,20 @@ export class MangaService {
   async libraryRemove(sourceId: string, key: string): Promise<{ removed: boolean }> {
     const lib = await this.library.get();
     const ref = mangaRef(needString(sourceId, 'sourceId'), needString(key, 'key'));
-    if (!lib.entries[ref]) return { removed: false };
+    const old = lib.entries[ref];
+    if (!old) return { removed: false };
     delete lib.entries[ref];
     await this.library.save();
     const known = await this.known.get();
+    this.removed.set(ref, { at: this.d.now(), entry: old, ...(known.series[ref] ? { known: known.series[ref] } : {}), ...(known.locked?.[ref] ? { locked: known.locked[ref] } : {}) });
     delete known.series[ref];
+    if (known.locked) delete known.locked[ref];
     void this.known.save();
+    // Its found chapters go too: the Library's dot and New Chapters filter are for library series only.
+    const ups = await this.updates.get();
+    const before = ups.entries.length;
+    ups.entries = ups.entries.filter((u) => mangaRef(u.sourceId, u.key) !== ref);
+    if (ups.entries.length !== before) void this.updates.save();
     return { removed: true };
   }
 
@@ -790,7 +893,7 @@ export class MangaService {
       const s = typeof c === 'string' ? c.trim().slice(0, 40) : '';
       if (s && s.toLowerCase() !== 'default' && !out.includes(s)) out.push(s);
     }
-    return out.slice(0, 50);
+    return out.slice(0, MAX_MANGA_CATEGORIES);
   }
 
   private addCategories(lib: LibraryFile, cats: string[]): void {
@@ -866,6 +969,7 @@ export class MangaService {
       ...(ch.title ? { chapterTitle: ch.title } : {}),
       ...(ch.number !== undefined ? { chapterNumber: ch.number } : {}),
       page,
+      ...(pages !== undefined ? { pages } : {}),
       at: now,
     };
     hist.entries = [row, ...hist.entries.filter((h) => mangaRef(h.sourceId, h.key) !== ref)].slice(0, MAX_HISTORY);
@@ -880,9 +984,15 @@ export class MangaService {
     const store = await this.progress.get();
     const series = (store.series[ref] ??= { chapters: {} });
     let changed = 0;
+    let forgot = false;
     for (const raw of Array.isArray(chapters) ? chapters : []) {
       const c = needChapter(raw);
       const p = series.chapters[c.key];
+      // Marked unread: the last-opened chapter is forgotten, so Resume / Continue start over instead of going back to it.
+      if (!read && series.lastChapterKey === c.key) {
+        delete series.lastChapterKey;
+        forgot = true;
+      }
       if ((p?.read === true) === read) continue;
       series.chapters[c.key] = { read, page: 0, at: this.d.now(), ...(c.number !== undefined ? { number: c.number } : {}) };
       changed++;
@@ -896,7 +1006,7 @@ export class MangaService {
         void this.library.save();
       }
       if (read) void this.dl?.chaptersRead(sourceId, key, series.chapters).catch(() => undefined);
-    }
+    } else if (forgot) void this.progress.save();
     return { changed };
   }
 
@@ -988,6 +1098,7 @@ export class MangaService {
       await this.library.save();
       const known = await this.known.get();
       delete known.series[fromRef];
+      if (known.locked) delete known.locked[fromRef];
       this.rememberChapters(toRef, newList);
       await this.noteChapters(toRef, newList, false);
     }
@@ -1008,7 +1119,9 @@ export class MangaService {
     if (!keys) return;
     const prog = (await this.progress.get()).series[ref];
     entry.chapterCount = keys.length;
-    entry.unread = keys.filter((k) => prog?.chapters[k]?.read !== true).length;
+    // Locked (paid) chapters can't be read here: they never count as unread (badge, Unread filter and sort, bulk Read).
+    const locked = new Set((await this.known.get()).locked?.[ref] ?? []);
+    entry.unread = keys.filter((k) => prog?.chapters[k]?.read !== true && !locked.has(k)).length;
   }
 
   async historyList(limit?: number): Promise<MangaHistoryEntry[]> {
@@ -1032,7 +1145,10 @@ export class MangaService {
 
   async updatesList(limit?: number): Promise<MangaUpdateEntry[]> {
     const n = typeof limit === 'number' && limit > 0 ? Math.floor(limit) : 200;
-    return (await this.updates.get()).entries.slice(0, n);
+    const rows = (await this.updates.get()).entries.slice(0, n);
+    // Each found chapter's read state from progress: the Library's dot and New Chapters filter skip what was read.
+    const series = (await this.progress.get()).series;
+    return rows.map((u) => (series[mangaRef(u.sourceId, u.key)]?.chapters[u.chapterKey]?.read === true ? { ...u, read: true } : u));
   }
 
   /**
@@ -1046,6 +1162,9 @@ export class MangaService {
     const known = await this.known.get();
     const before = known.series[ref];
     known.series[ref] = list.map((c) => c.key);
+    const lockedKeys = list.filter((c) => c.locked === true).map((c) => c.key);
+    if (lockedKeys.length) (known.locked ??= {})[ref] = lockedKeys;
+    else if (known.locked) delete known.locked[ref];
     let found = 0;
     if (record && before) {
       const seen = new Set(before);
@@ -1065,7 +1184,7 @@ export class MangaService {
           foundAt: now,
         }));
         ups.entries = [...rows, ...ups.entries].slice(0, MAX_UPDATES);
-        void this.updates.save();
+        this.saveSoon(this.updates);
         found = fresh.length;
         // Settings › Manhwa › Downloads › Download New Chapters (off by default): queued here (before the check
         // answers, so the page's queue starts them right after it), run by the page.
@@ -1074,10 +1193,24 @@ export class MangaService {
     }
     const dates = list.map((c) => c.date).filter((x): x is number => typeof x === 'number');
     if (dates.length) entry.latestChapterAt = dates.reduce((a, b) => (b > a ? b : a), dates[0] ?? 0);
+    // A source without chapter dates: Last Updated sorts by when a check found the newest chapter.
+    else if (found > 0) entry.latestChapterAt = this.d.now();
     await this.recount(ref, entry);
-    void this.known.save();
-    void this.library.save();
+    this.saveSoon(this.known);
+    this.saveSoon(this.library);
     return found;
+  }
+
+  /** Save now, or at the running update check's next flush. */
+  private saveSoon(f: JsonFile<unknown>): void {
+    if (this.batched) this.batched.add(f);
+    else void f.save();
+  }
+
+  private async flushBatched(): Promise<void> {
+    const files = this.batched ? [...this.batched] : [];
+    this.batched?.clear();
+    await Promise.all(files.map((f) => f.save().catch(() => undefined)));
   }
 
   async checkUpdates(opts: MangaUpdateRunOptions = {}): Promise<{ checked: number; newChapters: number; failed: number }> {
@@ -1089,17 +1222,40 @@ export class MangaService {
    * What the update check covers: library series on installed sources that are turned on (a parked, retired or removed
    * source is not installed); with `ongoingOnly`, series the source marks completed or cancelled are skipped.
    */
-  async updateUnits(opts: Pick<MangaUpdateRunOptions, 'disabled' | 'ongoingOnly'> = {}): Promise<(UpdateUnit & { entry: MangaLibraryEntry })[]> {
+  async updateUnits(opts: Pick<MangaUpdateRunOptions, 'disabled' | 'ongoingOnly' | 'skip'> = {}): Promise<(UpdateUnit & { entry: MangaLibraryEntry })[]> {
     const installed = new Set((await this.sources()).map((s) => s.id));
     const lib = await this.library.get();
+    const skip = opts.skip ?? {};
+    const progress = skip.skipUnstarted ? (await this.progress.get()).series : {};
+    // Started: a chapter read (or marked read), or one opened (lastChapterKey / lastReadAt).
+    const started = (e: MangaLibraryEntry): boolean => {
+      const p = progress[mangaRef(e.sourceId, e.key)];
+      return e.lastReadAt !== undefined || p?.lastChapterKey !== undefined || Object.values(p?.chapters ?? {}).some((c) => c.read || c.page > 0);
+    };
     return Object.values(lib.entries)
       .filter((e) => installed.has(e.sourceId) && !opts.disabled?.has(e.sourceId) && !(opts.ongoingOnly === true && (e.status === 'completed' || e.status === 'cancelled')))
+      .filter((e) => !skipForUpdate({ started: !skip.skipUnstarted || started(e), unread: e.unread ?? 0, categories: e.categories }, skip))
       .map((entry) => ({ id: mangaRef(entry.sourceId, entry.key), entry }));
   }
 
   /** One series: its chapter list from the source; chapters not seen before become update rows. */
   async checkSeries(e: MangaLibraryEntry): Promise<UnitFindings> {
     const src = await this.source(e.sourceId);
+    // About once a week the series' details too: a series that finished is then skipped by Only Ongoing Series and
+    // listed under the Library's Completed filter. A failure here never fails the check.
+    if (this.d.now() - (e.detailsAt ?? 0) > DETAILS_EVERY_MS) {
+      try {
+        const d = await this.browse(e.sourceId, () => src.getMangaDetails({ key: e.key, title: e.title }));
+        const lib = await this.library.get();
+        const entry = lib.entries[mangaRef(e.sourceId, e.key)];
+        if (entry) {
+          this.freshen(entry, d);
+          this.saveSoon(this.library);
+        }
+      } catch (err) {
+        this.d.log('info', `manga: details not refreshed in the update check: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     const list = await this.browse(e.sourceId, () => src.getChapterList({ key: e.key, title: e.title }));
     const ref = mangaRef(e.sourceId, e.key);
     const items = await this.noteChapters(ref, list, true);
@@ -1113,16 +1269,31 @@ export class MangaService {
   async runUpdateCheck(opts: MangaUpdateRunOptions = {}): Promise<RoundRobinResult> {
     const units = await this.updateUnits(opts);
     const sleep = this.d.sleep?.bind(this.d);
-    return runRoundRobin({
-      units,
-      cursor: opts.cursor,
-      concurrency: opts.concurrency ?? UPDATE_CONCURRENCY,
-      deadline: opts.deadline,
-      now: () => this.d.now(),
-      ...(sleep ? { sleep } : {}),
-      check: (u) => this.checkSeries(u.entry),
-      onError: (u, err) => this.d.log('warn', `manga: update check failed for ${u.entry.title}: ${err instanceof Error ? err.message : String(err)}`),
-    });
+    // A second check while one runs (pull-to-refresh during the background run) shares the batch; the first flushes it.
+    const owner = this.batched === null;
+    if (owner) this.batched = new Set();
+    let done = 0;
+    try {
+      return await runRoundRobin({
+        units,
+        cursor: opts.cursor,
+        concurrency: opts.concurrency ?? UPDATE_CONCURRENCY,
+        deadline: opts.deadline,
+        now: () => this.d.now(),
+        ...(sleep ? { sleep } : {}),
+        check: async (u) => {
+          const r = await this.checkSeries(u.entry);
+          if (++done % UPDATE_FLUSH_EVERY === 0) await this.flushBatched();
+          return r;
+        },
+        onError: (u, err) => this.d.log('warn', `manga: update check failed for ${u.entry.title}: ${err instanceof Error ? err.message : String(err)}`),
+      });
+    } finally {
+      if (owner) {
+        await this.flushBatched();
+        this.batched = null;
+      }
+    }
   }
 }
 
@@ -1131,6 +1302,8 @@ export interface MangaUpdateRunOptions {
   /** Sources turned off (Settings › Manhwa): never checked. */
   disabled?: ReadonlySet<string>;
   ongoingOnly?: boolean;
+  /** Settings › Manhwa › Update Checks: skip unstarted / unread series and chosen categories (section-updates.ts). */
+  skip?: UpdateSkipRules;
   cursor?: string;
   deadline?: number;
   concurrency?: number;

@@ -1,5 +1,6 @@
 /**
- * Anime › Library: the lists (Watching · Plan to Watch · Completed · Paused · Dropped) as tabs, a cover grid with
+ * Anime › Library: the user's lists as tabs (Watching · Plan to Watch · Completed · Paused · Dropped to start; Anime ›
+ * More › Lists makes, renames, reorders and deletes them), a cover grid with
  * the next episode on each cover and how far into it. Select (or a long-press) enters select mode: check circles,
  * All / Invert, and a toolbar: Watched, Unwatched, List, Download (unwatched episodes), Migrate, Remove (with Undo).
  * On top: New Episodes of the shows in the library (there is no Updates tab; "See All" opens the full list by day)
@@ -9,7 +10,8 @@
  */
 import type { VNode } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { BarButton } from '@v1/ui/components/controls.tsx';
+import { BarButton, SearchField } from '@v1/ui/components/controls.tsx';
+import { Sheet } from '@v1/ui/components/sheet.tsx';
 import { EmptyState, ErrorState, SkeletonGrid } from '@v1/ui/components/feedback.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
@@ -18,26 +20,34 @@ import { UnderlineTab } from '@v1/ui/screens/library.tsx';
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import { tabBarHidden } from '@v1/ui/state/ui.ts';
-import { ANIME_LISTS, type AnimeLibraryEntry, type AnimeList, type AnimeUpdateEntry } from '../../core/anime/contract.ts';
+import type { AnimeLibraryEntry, AnimeList, AnimeUpdateEntry } from '../../core/anime/contract.ts';
 import { DiscoverRow } from '../discover/home.tsx';
 import { pushV2 } from '../shell/routes.tsx';
 import { selectAnimeTab } from '../shell/sections.ts';
 import { goneItems, SOURCE_REMOVED } from '../shell/source-removed.ts';
 import { AnimeGrid, animeImage, DemoNote, nameOf, Poster, ProgressBar, relSeconds, useAnimeReselect, useAsync, type TileItem } from './common.tsx';
-import { animeCall, animeChanged, animeLibrary, animeNewEpisodes, animeSources, animeVersion, countNewAnime, loadAnimeLibrary, loadAnimeSources } from './data.ts';
+import { animeCall, animeChanged, animeLibrary, animeListName, animeLists, animeNewEpisodes, animeSources, animeVersion, countNewAnime, currentAnimeLists, loadAnimeLibrary, loadAnimeSources } from './data.ts';
 import { playEpisode } from './player.ts';
 import { afterAnimeUpdateCheck } from './downloads.ts';
 import { newFilterRequest } from '../shell/new-chapters.ts';
 import { downloadUnwatched, markShowsWatched, selectionToast } from './library-select.ts';
 import { invertKeys } from '../shell/select-range.ts';
+import { onBackupRestored } from '../shell/backup-restored.ts';
+import { CountBar } from '../discover/count-bar.tsx';
+import { countFilters, countPasses, rangeLabel, setCountFilter } from '../discover/count-filter.ts';
+import { CountFilterSheet } from '../discover/count-sheet.tsx';
+import { maxAgeFor, useCountView } from '../discover/count-ui.tsx';
+import { animeCountJob, animeCounts, libraryAnimeCount } from './counts.ts';
+import { updateCheckText } from '../shell/update-result.ts';
+import { AnimeLibraryOptionsLazy } from './more.tsx';
+import { readAnimeView, saveAnimeView, showMatches, showPasses, sortShows, type AnimeView } from './library-view.ts';
 
-export const LIST_LABEL: Record<AnimeList, string> = { watching: 'Watching', planning: 'Plan to Watch', completed: 'Completed', paused: 'Paused', dropped: 'Dropped' };
 const LIST_KEY = 'tachinovel.v2.anime.libraryList';
 
+/** The last-open tab's list id (checked against the lists when shown: a deleted one falls back to the first tab). */
 function savedList(): AnimeList {
   try {
-    const v = localStorage.getItem(LIST_KEY);
-    return ANIME_LISTS.includes(v as AnimeList) ? (v as AnimeList) : 'watching';
+    return localStorage.getItem(LIST_KEY) ?? 'watching';
   } catch {
     return 'watching';
   }
@@ -65,7 +75,32 @@ function tileOf(e: AnimeLibraryEntry, gone = false): TileItem & { lib: AnimeLibr
 export function AnimeLibraryScreen(): VNode {
   const lib = animeLibrary.value;
   const [error, setError] = useState<ReturnType<typeof toUiError> | null>(null);
-  const [list, setListState] = useState<AnimeList>(savedList);
+  const lists = animeLists.value ?? currentAnimeLists();
+  const [wanted, setListState] = useState<AnimeList>(savedList);
+  const list = lists.some((l) => l.id === wanted) ? wanted : (lists[0]?.id ?? 'watching');
+  const listName = animeListName(list, lists);
+  // Continue Watching sits on Watching's tab (on the first tab once Watching is deleted).
+  const continueList = lists.some((l) => l.id === 'watching') ? 'watching' : (lists[0]?.id ?? 'watching');
+  // Sort & Filter (library-view.ts), search, and the sheet.
+  const [view, setViewState] = useState<AnimeView>(readAnimeView);
+  const setView = (patch: Partial<AnimeView>): void => {
+    const next = { ...view, ...patch };
+    setViewState(next);
+    saveAnimeView(next);
+  };
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const q = search.trim().toLowerCase();
+  // A restore brought the backup's last-open list (and sort and filters) back.
+  useEffect(
+    () =>
+      onBackupRestored(() => {
+        setListState(savedList());
+        setViewState(readAnimeView());
+      }),
+    [],
+  );
   /** Select mode: the picked tile ids (null = not selecting). */
   const [selected, setSelected] = useState<Set<string> | null>(null);
   const selecting = selected !== null;
@@ -112,26 +147,47 @@ export function AnimeLibraryScreen(): VNode {
     }
   };
 
-  const counts = useMemo(() => {
-    const c: Record<AnimeList, number> = { watching: 0, planning: 0, completed: 0, paused: 0, dropped: 0 };
-    for (const e of lib ?? []) c[e.list]++;
-    return c;
-  }, [lib]);
+  // The episode-count filter (count-filter.ts): a show counted out of the range isn't counted in its tab either.
+  const range = countFilters.value['anime.library'] ?? null;
+  const countAge = maxAgeFor(range);
+  const countVersion = animeCounts.version.value;
+  const [countOpen, setCountOpen] = useState(false);
+  const freshRefs = useMemo(() => new Set(fresh.map(ref)), [fresh]);
   // Shows from a source that is gone ("Source removed"): kept with their progress, not playable.
   const srcList = animeSources.value;
   useEffect(() => {
     if (!animeSources.peek()) void loadAnimeSources().catch(() => undefined);
   }, []);
   const gone = useMemo(() => new Set(goneItems(lib ?? [], srcList ? new Set(srcList.map((s) => s.id)) : null).map(ref)), [lib, srcList]);
-  const shown = useMemo(() => (lib ?? []).filter((e) => e.list === list).map((e) => tileOf(e, gone.has(ref(e)))), [lib, list, gone]);
-  // Continue Watching: started episodes first, newest first (the Watching list only).
+  const passes = (e: AnimeLibraryEntry): boolean => showPasses(e, view.filters, { ref: ref(e), fresh: freshRefs, gone });
+  // What each tab would show under the filters (and the episode-count range).
+  const counts = useMemo(() => {
+    const c: Record<AnimeList, number> = {};
+    for (const e of lib ?? []) if (passes(e) && (!range || countPasses(range, libraryAnimeCount(e, countAge)) !== false)) c[e.list] = (c[e.list] ?? 0) + 1;
+    return c;
+  }, [lib, range, countVersion, view.filters, freshRefs, gone]);
+  // Searching, New Since Last Check and Source Missing look through every list.
+  const everyList = q !== '' || view.filters.includes('new') || view.filters.includes('gone');
+  const all = useMemo(
+    () => sortShows((lib ?? []).filter((e) => (everyList || e.list === list) && showMatches(e, q) && passes(e)), view.sort, view.reverse).map((e) => tileOf(e, gone.has(ref(e)))),
+    [lib, list, gone, everyList, q, view, freshRefs],
+  );
+  // Under a range: shows whose count passes and those still being counted ("Counting…"; a gone source can't be).
+  const countView = useCountView(animeCounts, 'anime.library', all, (t, age) => ({ count: libraryAnimeCount(t.lib, age), job: t.gone ? null : animeCountJob(t.lib.sourceId, t.lib.key) }));
+  const shown = range
+    ? (countView.items ?? all).map((t) => {
+        const c = libraryAnimeCount(t.lib, countAge);
+        return { ...t, sub: c !== undefined ? `${c} ep${c === 1 ? '' : 's'} · ${t.sub ?? ''}` : `Counting… · ${t.sub ?? ''}` };
+      })
+    : all;
+  // Continue Watching: started episodes first, newest first (the Watching list only, else the first list).
   const resume = useMemo(
     () =>
       (lib ?? [])
-        .filter((e) => e.list === 'watching' && e.nextEpisode !== undefined && e.lastWatchedAt && !gone.has(ref(e)))
+        .filter((e) => e.list === continueList && e.nextEpisode !== undefined && e.lastWatchedAt && !gone.has(ref(e)))
         .sort((a, b) => (b.lastWatchedAt ?? 0) - (a.lastWatchedAt ?? 0))
         .slice(0, 10),
-    [lib, gone],
+    [lib, gone, continueList],
   );
 
   /** A show from a source that's gone: migrate it (watched marks, bookmarks, list and history follow), or remove it. */
@@ -190,12 +246,12 @@ export function AnimeLibraryScreen(): VNode {
   }
   const moveTo = (): Promise<void> =>
     bulk(async (sel) => {
-      const others = ANIME_LISTS.filter((l) => l !== list);
-      const j = await actionSheet({ title: sel.length === 1 ? `Move ${sel[0]?.name ?? ''} to` : `Move ${sel.length} shows to`, actions: others.map((l) => ({ title: LIST_LABEL[l] })) });
+      const others = lists.filter((l) => l.id !== list);
+      const j = await actionSheet({ title: sel.length === 1 ? `Move ${sel[0]?.name ?? ''} to` : `Move ${sel.length} shows to`, actions: others.map((l) => ({ title: l.name })) });
       const to = others[j];
       if (!to) return null;
-      for (const e of sel) await animeCall('anime.library.setList', { sourceId: e.sourceId, key: e.key, list: to });
-      return `Moved to ${LIST_LABEL[to]}`;
+      for (const e of sel) await animeCall('anime.library.setList', { sourceId: e.sourceId, key: e.key, list: to.id });
+      return `Moved to ${to.name}`;
     });
   const migrate = (): void => {
     const sel = picked();
@@ -204,6 +260,41 @@ export function AnimeLibraryScreen(): VNode {
     setSelected(null);
     pushV2({ name: 'anime', to: { screen: 'migrate', sourceId: one.sourceId, key: one.key, title: one.name, ...(sel.length > 1 ? { keys: sel.map(ref) } : {}) } });
   };
+
+  /** The update check (pull to refresh, ⋯ › Update Library: the background run's code path), then what it found. */
+  async function checkUpdates(): Promise<void> {
+    const r = await animeCall<{ newChapters?: number; failed?: number }>('anime.updates.check').catch(() => null);
+    await loadAnimeLibrary().catch((e: unknown) => setError(toUiError(e)));
+    animeChanged();
+    void afterAnimeUpdateCheck();
+    if (r) showToast(updateCheckText(r, 'episode', 'show'));
+    else errorToast('Couldn’t check for new episodes');
+  }
+  const [updating, setUpdating] = useState(false);
+  /** ⋯ (the same set as Web Novels' and Manhwa's): Update Library, Select, New Episodes by date, Search All Sources. */
+  async function moreMenu(): Promise<void> {
+    const has = shown.length > 0;
+    const acts: { title: string; run: () => void }[] = [
+      ...((lib?.length ?? 0) > 0
+        ? [
+            {
+              title: 'Update Library',
+              run: () => {
+                if (updating) return;
+                setUpdating(true);
+                showToast('Checking for new episodes…');
+                void checkUpdates().finally(() => setUpdating(false));
+              },
+            },
+          ]
+        : []),
+      ...(has ? [{ title: 'Select Shows', run: () => setSelected(new Set()) }] : []),
+      { title: 'New Episodes by Date', run: () => pushV2({ name: 'anime', to: { screen: 'updates' } }) },
+      { title: 'Search All Sources', run: () => pushV2({ name: 'anime', to: { screen: 'search', ...(search.trim() ? { query: search.trim() } : {}) } }) },
+    ];
+    const i = await actionSheet({ actions: acts.map((a) => ({ title: a.title })) });
+    acts[i]?.run();
+  }
 
   let body: VNode;
   if (!lib && error) body = <ErrorState error={error} onRetry={() => void loadAnimeLibrary().then(() => setError(null), (e: unknown) => setError(toUiError(e)))} />;
@@ -237,7 +328,7 @@ export function AnimeLibraryScreen(): VNode {
             </button>
           )}
         />
-        {list === 'watching' && resume.length > 0 && (
+        {list === continueList && resume.length > 0 && (
           <section class="an-shelf" data-testid="anime-continue">
             <h2 class="an-shelf-title">Continue Watching</h2>
             <div class="an-hrow hscroll">
@@ -256,8 +347,15 @@ export function AnimeLibraryScreen(): VNode {
             </div>
           </section>
         )}
-        {shown.length === 0 ? (
-          <EmptyState icon="tv" title={`Nothing in ${LIST_LABEL[list]}`} message="Select shows (or long-press one), then List moves them here." testId="anime-list-empty" />
+        {all.length > 0 && !selecting && <CountBar view={countView} unit="ep" onEdit={() => setCountOpen(true)} onClear={() => setCountFilter('anime.library', null)} testId="anime-library-count" />}
+        {range && all.length > 0 && shown.length === 0 ? (
+          <EmptyState icon="number" title="No Shows Match" message={`Nothing in ${listName} has ${rangeLabel(range, 'ep', true).replace(/^E/, 'e')}.`} action={{ label: 'Clear Filter', onClick: () => setCountFilter('anime.library', null) }} testId="anime-library-count-empty" />
+        ) : shown.length === 0 && q ? (
+          <EmptyState icon="magnifyingglass" title="No Results" message={`Nothing in your library matches “${search.trim()}”.`} testId="anime-library-search-empty" />
+        ) : shown.length === 0 && view.filters.length > 0 ? (
+          <EmptyState icon="line.3.horizontal.decrease" title="Nothing Here" message="No shows match these filters." action={{ label: 'Clear Filters', onClick: () => setView({ filters: [] }) }} testId="anime-library-filter-empty" />
+        ) : shown.length === 0 ? (
+          <EmptyState icon="tv" title={`Nothing in ${listName}`} message="Select shows (or long-press one), then List moves them here." testId="anime-list-empty" />
         ) : (
           <AnimeGrid
             items={shown}
@@ -281,9 +379,13 @@ export function AnimeLibraryScreen(): VNode {
       right={
         selecting ? (
           <BarButton text="Done" bold onClick={() => setSelected(null)} testId="anime-select-done" />
-        ) : shown.length > 0 ? (
-          <BarButton icon="checkmark.circle" label="Select" onClick={() => setSelected(new Set())} testId="anime-library-select" />
-        ) : undefined
+        ) : (
+          <>
+            {(lib?.length ?? 0) > 0 && <BarButton icon="magnifyingglass" label="Search library" active={searchOpen} onClick={() => setSearchOpen(true)} testId="anime-library-search-btn" />}
+            {(lib?.length ?? 0) > 0 && <BarButton icon="line.3.horizontal.decrease" label="Sort and filter" active={view.filters.length > 0 || range !== null} onClick={() => setOptionsOpen(true)} testId="anime-library-options" />}
+            <BarButton icon="ellipsis" iconClass="is-vertical" label="More" onClick={() => void moreMenu()} testId="anime-library-more" />
+          </>
+        )
       }
       {...(selected
         ? {
@@ -307,21 +409,33 @@ export function AnimeLibraryScreen(): VNode {
         : {})}
       scrollRef={scroller}
       testId="screen-anime-library"
-      onRefresh={async () => {
-        // Pull to refresh is the update check (the background run's code path), then the library and its row reload.
-        await animeCall('anime.updates.list', { refresh: true }).catch(() => undefined);
-        await loadAnimeLibrary().catch((e: unknown) => setError(toUiError(e)));
-        animeChanged();
-        void afterAnimeUpdateCheck();
-      }}
+      onRefresh={checkUpdates}
       accessory={
         lib && lib.length > 0 && !selecting ? (
-          <div class="tabs-underline hscroll" role="tablist" data-testid="anime-list-tabs">
-            <div class="tabs-underline-inner">
-              {ANIME_LISTS.map((l) => (
-                <UnderlineTab key={l} label={LIST_LABEL[l]} count={counts[l]} active={l === list} onClick={() => setList(l)} testId={`anime-list-${l}`} />
-              ))}
-            </div>
+          <div>
+            {searchOpen && (
+              <SearchField
+                value={search}
+                onInput={setSearch}
+                onSubmit={(v) => v.trim() && pushV2({ name: 'anime', to: { screen: 'search', query: v.trim() } })}
+                onCancel={() => {
+                  setSearch('');
+                  setSearchOpen(false);
+                }}
+                placeholder="Search library"
+                autoFocus
+                testId="anime-library-search"
+              />
+            )}
+            {!q && (
+              <div class="tabs-underline hscroll" role="tablist" data-testid="anime-list-tabs">
+                <div class="tabs-underline-inner">
+                  {lists.map((l) => (
+                    <UnderlineTab key={l.id} label={l.name} count={counts[l.id] ?? 0} active={l.id === list} onClick={() => setList(l.id)} testId={`anime-list-${l.id}`} />
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         ) : undefined
       }
@@ -329,6 +443,24 @@ export function AnimeLibraryScreen(): VNode {
       <DemoNote />
       {body}
       <div class="list-bottom-pad" />
+      <CountFilterSheet open={countOpen} unit="ep" value={range} onApply={(r) => setCountFilter('anime.library', r)} onClose={() => setCountOpen(false)} testId="anime-library-count-sheet" />
+      <Sheet open={optionsOpen} onClose={() => setOptionsOpen(false)} title="Library" detents={['fit']} testId="anime-library-sheet">
+        {optionsOpen && (
+          <AnimeLibraryOptionsLazy
+            view={view}
+            onChange={setView}
+            countLabel={range ? rangeLabel(range, 'ep') : 'Any'}
+            onCount={() => {
+              setOptionsOpen(false);
+              setCountOpen(true);
+            }}
+            onNewEpisodes={() => {
+              setOptionsOpen(false);
+              pushV2({ name: 'anime', to: { screen: 'updates' } });
+            }}
+          />
+        )}
+      </Sheet>
     </Screen>
   );
 }

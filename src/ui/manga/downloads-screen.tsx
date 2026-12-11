@@ -182,7 +182,7 @@ export function MangaDownloadSettings(props: { embedded?: boolean }): VNode {
     ...keeps.map((n) => ({ value: `keep${n}`, label: n === 1 ? 'Keep Last Read' : `Keep Last ${n} Read` })),
   ];
   return (
-    <Section header="Downloads" footer="Delete After Reading never touches unread chapters. Auto-download runs after the update check, for series in your library.">
+    <Section header="Downloads" footer="Delete After Reading never touches unread chapters. Download New Chapters queues what an update check finds in your library; chapters found while the app is closed download the next time you open it.">
       <SwitchRow title="Wi-Fi Only" subtitle="Waits for Wi-Fi; never uses cellular data" checked={s.wifiOnly} onChange={(v) => set({ wifiOnly: v })} testId="mangaset-dl-wifi" />
       <SwitchRow title="Download New Chapters" subtitle="Of series in your library" checked={s.autoNew} onChange={(v) => set({ autoNew: v })} testId="mangaset-dl-auto" />
       <SelectRow

@@ -163,6 +163,12 @@ function DownloadSheet(props: DownloadRequest & { onDone: () => void }) {
           />
         </div>
       )}
+      {props.selected && props.selected.length > 0 && n < props.selected.length && (
+        // Locked chapters (coins, paywall) are never downloaded: say so instead of a silent "0 Chapters".
+        <p class="list-footnote" data-testid="audio-locked-note">
+          {n === 0 ? 'The chapters you picked are locked: they can’t be downloaded.' : `${props.selected.length - n} of the chapters you picked ${props.selected.length - n === 1 ? 'is' : 'are'} locked and won’t download.`}
+        </p>
+      )}
       <Section footer="Audio is made on this iPhone, never while you’re listening. It pauses if the iPhone gets hot.">
         <SwitchRow title="Include Narration Audio" subtitle={voice ? (voice.ok ? voice.line : 'Her voice isn’t on this iPhone yet') : '…'} checked={include} onChange={setInclude} testId="audio-include" />
         {include && voice?.ok === false && (

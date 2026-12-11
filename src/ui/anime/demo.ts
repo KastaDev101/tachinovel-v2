@@ -28,6 +28,7 @@ import { animeWireError } from '../../core/anime/wire.ts';
 import { AnimeSourceError } from '../../core/anime/errors.ts';
 import type { MediaHttpResponse } from '../../core/media/contract.ts';
 import { clearDemoStore, DEMO_FS_PREFIX as FS_PREFIX } from './demo-store.ts';
+import { callCore } from '../capacitor-client.ts';
 
 export const DEMO_HOST = 'https://demo.invalid';
 const EP_SECONDS = 24 * 60;
@@ -223,13 +224,16 @@ function entryOf(s: Show): AnimeEntry {
     counts: { sub: s.aired, ...(s.dub ? { dub: Math.max(0, s.aired - 2) } : {}) },
     duration: s.format === 'MOVIE' ? 110 : 24,
     ids: { mal: s.mal, anilist: s.mal - 800000 },
+    // Lists name each title's genres (like anime site 1's): genre grids check them (genre-match.ts).
+    genres: [...s.genres],
     ...(s.status === 'RELEASING' ? { nextAiring: { episode: s.aired + 1, at: Math.floor(Date.now() / 1000) + 3 * 86400 } } : {}),
   };
 }
 
 const FILTERS: AnimeFilterDef[] = [
   { id: 'sort', name: 'Sort', kind: 'sort', default: 'trending', options: [{ id: 'trending', name: 'Trending' }, { id: 'score', name: 'Score' }, { id: 'newest', name: 'Newest' }, { id: 'title', name: 'Title' }] },
-  { id: 'genres', name: 'Genres', kind: 'multi', options: [...new Set(SHOWS.flatMap((s) => s.genres))].sort().map((g) => ({ id: g, name: g })) },
+  // Really filters by each title's genres (filtered() below), as the live genre audit would confirm.
+  { id: 'genres', name: 'Genres', kind: 'multi', verified: true, options: [...new Set(SHOWS.flatMap((s) => s.genres))].sort().map((g) => ({ id: g, name: g })) },
   { id: 'season', name: 'Season', kind: 'select', options: SEASONS.map((s) => ({ id: s, name: s[0] + s.slice(1).toLowerCase() })) },
   { id: 'year', name: 'Year', kind: 'range', min: 2020, max: 2026 },
   { id: 'format', name: 'Format', kind: 'select', options: [{ id: 'TV', name: 'TV' }, { id: 'MOVIE', name: 'Movie' }, { id: 'OVA', name: 'OVA' }, { id: 'ONA', name: 'ONA' }] },
@@ -559,6 +563,7 @@ export async function demoCall<T>(method: string, raw: unknown): Promise<T> {
     'anime.library.get': () => s.libraryGet(),
     'anime.library.add': () => s.libraryAdd(a.sourceId, a['entry'], a['list']),
     'anime.library.setList': () => s.setList(a.sourceId, a.key, a['list']),
+    'anime.library.setLists': () => s.setLists(a['lists'], a['moveTo']),
     'anime.library.remove': () => s.libraryRemove(a.sourceId, a.key),
     'anime.progress.set': () => s.progressSet(a as never),
     'anime.progress.get': () => s.progressGet(a.sourceId, a.key),
@@ -568,6 +573,11 @@ export async function demoCall<T>(method: string, raw: unknown): Promise<T> {
     'anime.history.list': () => s.historyList(a['limit'] as number),
     'anime.history.remove': () => s.historyRemove(a),
     'anime.updates.list': () => s.updates(a['refresh'] === true),
+    // Settings › Anime › Update Checks apply to the demo's check too (ongoing only, skip unstarted / episodes left).
+    'anime.updates.check': async () => {
+      const set = await callCore<{ ongoingOnly?: boolean; skipUnstarted?: boolean; skipUnread?: boolean }>('updates.sections.get', { section: 'anime' }).catch(() => null);
+      return s.checkNow({ ongoingOnly: set?.ongoingOnly === true, skip: { skipUnstarted: set?.skipUnstarted === true, skipUnread: set?.skipUnread === true } });
+    },
     'anime.prefs.get': () => s.prefsGet(a.sourceId, a.key),
     'anime.prefs.set': () => s.prefsSet(a.sourceId, a.key, a['prefs']),
     'anime.settings.get': () => s.settings(),

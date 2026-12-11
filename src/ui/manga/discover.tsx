@@ -18,28 +18,25 @@
  * first answers settle, new tiles only go at the end, so nothing jumps).
  */
 import type { VNode } from 'preact';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { toUiError, type UiError } from '@v1/ui/bridge/client.ts';
-import { BarButton, Row, SearchField, Section, Spinner } from '@v1/ui/components/controls.tsx';
 import { Cover } from '@v1/ui/components/cover.tsx';
-import { EmptyState, ErrorState, SkeletonGrid } from '@v1/ui/components/feedback.tsx';
-import { Icon } from '@v1/ui/components/icon.tsx';
-import { Screen } from '@v1/ui/components/screen.tsx';
 import { createFanout, type Fanout, homeSources, TASTE_SOURCES } from '../discover/fanout.ts';
 import { cachedCoverHash, coverHashes } from '../discover/cover-hash.ts';
-import { exactTitleHit, mergeSeriesInterleaved, queryMatches, SeriesMerger, type MergedSeries, type MergerOptions, type SeriesView } from '../discover/series-match.ts';
+import { exactTitleHit, mergeSeriesInterleaved, SeriesMerger, type MergedSeries, type MergerOptions, type SeriesView } from '../discover/series-match.ts';
 import { orderGenres, tasteQueries, tasteRank, type TasteHit } from '../discover/taste.ts';
 import { pushV2 } from '../shell/routes.tsx';
-import { mangaBrowseGroup, setMangaBrowseGroup } from './browse-group.ts';
+import { mangaBrowseGroup } from './browse-group.ts';
 import { rememberSeries } from './also-on.ts';
-import { DemoNote, SourceBadge } from './common.tsx';
-import { GroupChips } from './group-chips.tsx';
-import { loadMangaLibrary, loadMangaSources, mangaCall, mangaEnabledSources, mangaLibrary, mangaLibraryKeys, mangaSources } from './data.ts';
+import { SourceBadge } from './common.tsx';
+import { CountBadge } from '../discover/count-ui.tsx';
+import { mangaCounts, seriesCount } from './counts.ts';
+import { createGenreLookup, genreFilterOf, keepGenre } from './genre-grid.ts';
+import { mangaCall, mangaEnabledSources, mangaLibrary, mangaLibraryKeys, mangaSources } from './data.ts';
 import { mangaPrefs } from './prefs.ts';
 import { isPreferred, mangaPreferred } from './preferred.ts';
-import { readRecent, withRecent, writeRecent } from './recent-searches.ts';
-import { browseGroups, effectiveGroup, GROUP_LABEL, sourcesForBrowse, type BrowseGroup } from './source-groups.ts';
-import type { MangaFilter, MangaHistoryEntry, MangaLibraryEntry, MangaListPage, MangaSource, MangaSummary } from './types.ts';
+import { browseGroups, effectiveGroup, sourcesForBrowse, type BrowseGroup } from './source-groups.ts';
+import type { MangaDetails, MangaFilter, MangaHistoryEntry, MangaLibraryEntry, MangaListPage, MangaSource, MangaSummary } from './types.ts';
 
 export const idOf = (m: Pick<MangaSummary, 'sourceId' | 'key'>): string => `${m.sourceId}:${m.key}`;
 const openSeries = (m: MangaSummary): void => pushV2({ name: 'mangaSeries', sourceId: m.sourceId, key: m.key, preview: m });
@@ -166,7 +163,10 @@ function filtersOf(s: MangaSource): Promise<MangaFilter[]> {
   return p;
 }
 
-export const genreFilterOf = (defs: readonly MangaFilter[]): MangaFilter | null => defs.find((f) => f.type === 'multi' && /genre|tag/i.test(`${f.id} ${f.name}`) && f.options.length > 0) ?? null;
+export { genreFilterOf };
+
+/** Genres from series details, for genre grids over sources whose genre filter isn't audited (genre-grid.ts; the genre grid itself is in search.tsx). */
+export const genreLookup = createGenreLookup((m) => mangaCall<MangaDetails>('manga.details', { sourceId: m.sourceId, key: m.key, title: m.title }));
 
 export function listingFor(s: MangaSource, kind: 'popular' | 'latest'): string | null {
   const re = kind === 'popular' ? /popular|hot|trend|top|view/i : /latest|updat|new|recent/i;
@@ -179,17 +179,11 @@ export const list = (sourceId: string, args: { listing?: string; query?: string;
 // ---- Browse modes ----
 
 /** The enabled sources, the Browse mode in effect and the sources it uses (`search`: 'mixed' ones join General). */
-function useBrowseScope(search = false): { visible: MangaSource[] | null; group: BrowseGroup; groups: BrowseGroup[]; sources: MangaSource[] | null } {
+export function useBrowseScope(search = false): { visible: MangaSource[] | null; group: BrowseGroup; groups: BrowseGroup[]; sources: MangaSource[] | null } {
   const visible = mangaEnabledSources.value;
   const groups = browseGroups(visible ?? []);
   const group = effectiveGroup(mangaBrowseGroup.value, visible ?? []);
   return { visible, group, groups, sources: visible ? sourcesForBrowse(visible, group, search) : null };
-}
-
-/** The mode switcher (hidden while General is the only mode with sources). */
-function BrowseModes(props: { groups: readonly BrowseGroup[]; group: BrowseGroup }): VNode | null {
-  if (props.groups.length < 2) return null;
-  return <GroupChips groups={props.groups} value={props.group} onChange={setMangaBrowseGroup} label="Browse" testId="manga-browse-groups" />;
 }
 
 // ---- Continue Reading ----
@@ -282,7 +276,9 @@ export async function loadHome(all: readonly MangaSource[], library: readonly Ma
     await Promise.allSettled(
       sources.slice(0, TASTE_SOURCES).map(async (s, i) => {
         const def = genreFilterOf(defs[i] ?? []);
-        if (!def) return;
+        // Only filters that passed the live genre audit: the row says why each title is here (its genres), so an
+        // unchecked filter (one that may answer its default list) is left out (genre-grid.ts).
+        if (!def?.verified) return;
         const queries = tasteQueries(
           def.options.map((o) => ({ id: o.value, name: o.label })),
           { adult, max: 4 },
@@ -293,7 +289,8 @@ export async function loadHome(all: readonly MangaSource[], library: readonly Ma
         const boost = isPreferred(s.id, pre) ? PREFERRED_WEIGHT : 1;
         for (const r of pages) {
           if (r.status !== 'fulfilled') continue;
-          for (const m of r.value.p.items) raw.push({ m, weight: r.value.q.weight * boost, genres: r.value.q.names });
+          // A series whose list entry names its genres stays only if they include the queried ones.
+          for (const m of await keepGenre(r.value.p.items, r.value.q.names, true, genreLookup)) raw.push({ m, weight: r.value.q.weight * boost, genres: r.value.q.names });
         }
       }),
     );
@@ -338,6 +335,8 @@ export interface Grid {
   more: () => void;
   reload: () => void;
   sources: GridSource[];
+  /** Sources in scope that weren't asked (a genre grid: they don't have that genre), named on the screen. */
+  skipped: { id: string; name: string }[];
 }
 
 /** After the first answer, tiles settle this long; then new ones only go at the end (nothing on screen moves). */
@@ -353,6 +352,7 @@ interface GridState {
   ranks: WeakMap<MangaSummary, number>;
   pages: Map<string, number | null>;
   sources: GridSource[];
+  skipped: { id: string; name: string }[];
   answered: number;
   loading: boolean;
   error: UiError | null;
@@ -378,7 +378,7 @@ export function useMergedGrid(key: string, request: (s: MangaSource, defs: Manga
   const leadKey = lead.map(idOf).join(',');
   const [, setTick] = useState(0);
   const bump = (): void => setTick((n) => n + 1);
-  const st = useRef<GridState>({ seq: 0, merger: null, log: [], ranks: new WeakMap(), pages: new Map(), sources: [], answered: 0, loading: false, error: null, fan: null, settleTimer: null, frozen: false, leadKey: '' });
+  const st = useRef<GridState>({ seq: 0, merger: null, log: [], ranks: new WeakMap(), pages: new Map(), sources: [], skipped: [], answered: 0, loading: false, error: null, fan: null, settleTimer: null, frozen: false, leadKey: '' });
   const S = st.current;
   const sourceKey = (sources ?? []).map((s) => s.id).join(',');
   const adultOk = (items: MangaSummary[]): MangaSummary[] => (mangaPrefs.peek().adult ? items : items.filter((m) => !m.nsfw));
@@ -459,11 +459,13 @@ export function useMergedGrid(key: string, request: (s: MangaSource, defs: Manga
     S.leadKey = leadKey;
     S.merger = makeMerger();
     S.sources = [];
+    S.skipped = [];
     bump();
     const all = await Promise.all((sources ?? []).map(async (s) => ({ s, req: request(s, await filtersOf(s)) })));
     if (seq !== S.seq) return;
     const active = all.filter((x): x is { s: MangaSource; req: Req } => x.req !== null);
     S.sources = active.map((x) => ({ id: x.s.id, name: x.s.name, state: 'loading' }));
+    S.skipped = all.filter((x) => x.req === null).map((x) => ({ id: x.s.id, name: x.s.name }));
     bump();
     let failed = 0;
     let lastErr: unknown = null;
@@ -558,12 +560,16 @@ export function useMergedGrid(key: string, request: (s: MangaSource, defs: Manga
     more: () => void more(),
     reload: () => void start(),
     sources: S.sources,
+    skipped: S.skipped,
   };
 }
 
-export function GridTile({ g }: { g: Tile }): VNode {
+/** A grid tile; its chapter count bottom-left when known, "Counting…" (`counting`: a count filter is on) until then. */
+export function GridTile({ g, counting }: { g: Tile; counting?: boolean }): VNode {
   const lib = useLibraryTwin(g);
   const m = g.shown;
+  void mangaCounts.version.value;
+  const count = seriesCount(g.items);
   return (
     <div class={`grid-item${lib ? ' is-in-library' : ''}`}>
       <button type="button" class="grid-hit tap tap-scale" data-key={g.key} aria-label={tileLabel(g, lib)} onClick={() => openTile(g, lib)} data-testid="manga-grid-tile">
@@ -575,6 +581,7 @@ export function GridTile({ g }: { g: Tile }): VNode {
             </span>
           )}
           <SourceCorner g={g} />
+          <CountBadge count={count} unit="ch" {...(counting && !mangaCounts.failed(idOf(m)) ? { counting: true } : {})} />
         </span>
         <span class="grid-text">
           <span class="grid-title clamp-2">{m.title}</span>
@@ -582,160 +589,5 @@ export function GridTile({ g }: { g: Tile }): VNode {
         </span>
       </button>
     </div>
-  );
-}
-
-function MergedGrid(props: { grid: Grid; empty: VNode; testId: string }): VNode {
-  const { grid } = props;
-  const sentinel = useRef<HTMLDivElement>(null);
-  const cb = useRef(grid.more);
-  cb.current = grid.more;
-  useEffect(() => {
-    const el = sentinel.current;
-    if (!el || !grid.hasMore || grid.loading) return;
-    const io = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && cb.current(), { rootMargin: '600px 0px' });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [grid.hasMore, grid.loading, grid.tiles?.length]);
-  const tiles = grid.tiles;
-  if (!tiles && grid.error) return <ErrorState error={grid.error} onRetry={grid.reload} />;
-  if (!tiles) return <SkeletonGrid count={9} columns={3} />;
-  if (tiles.length === 0) {
-    if (grid.loading) return <SkeletonGrid count={9} columns={3} />;
-    return grid.error ? <ErrorState error={grid.error} onRetry={grid.reload} /> : props.empty;
-  }
-  return (
-    <>
-      <div class="novel-grid is-comfortable" style={{ '--cols': '3' }} data-testid={props.testId}>
-        {tiles.map((g) => (
-          <GridTile key={g.key} g={g} />
-        ))}
-      </div>
-      <div ref={sentinel} class="mg-more">
-        {grid.loading ? <Spinner /> : grid.hasMore ? null : <span class="list-footnote">End of the list</span>}
-      </div>
-    </>
-  );
-}
-
-/** "Results from 5 of 6 sources", and (tap) the sources that couldn't be searched, with why. */
-function SourcesLine({ grid }: { grid: Grid }): VNode | null {
-  const [open, setOpen] = useState(false);
-  const all = grid.sources;
-  if (all.length < 2) return null;
-  const ok = all.filter((s) => s.state === 'ok').length;
-  const waiting = all.filter((s) => s.state === 'loading').length;
-  const failed = all.filter((s) => s.state === 'error');
-  return (
-    <div class="mg-gs-line" data-testid="manga-gs-sources">
-      <span class="mg-gs-count tabular">
-        Results from {ok} of {all.length} sources{waiting > 0 ? ` · ${waiting} still searching` : ''}
-      </span>
-      {failed.length > 0 && (
-        <>
-          <button type="button" class="mg-gs-fails tap tap-dim" aria-expanded={open} onClick={() => setOpen(!open)} data-testid="manga-gs-failed">
-            {failed.length} couldn’t be searched
-            <Icon name={open ? 'chevron.up' : 'chevron.down'} size={11} />
-          </button>
-          {open && (
-            <ul class="mg-gs-errors" data-testid="manga-gs-errors">
-              {failed.map((s) => (
-                <li key={s.id}>
-                  <strong>{s.name}</strong>: {s.error?.offline ? 'No connection' : s.error?.message || 'Didn’t answer'}
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
-
-/**
- * Search every source of the Browse mode at once: one grid, one tile per series. Library matches first (typo-tolerant:
- * "lantren" finds "Lantern"), then exact titles, preferred sources and the rest, streaming in. Recent searches show
- * while the field is empty.
- */
-export function MangaGlobalSearchScreen(props: { query?: string }): VNode {
-  const [text, setText] = useState(props.query ?? '');
-  const [query, setQuery] = useState(props.query ?? '');
-  const [recent, setRecent] = useState<string[]>(readRecent);
-  useEffect(() => {
-    if (!mangaSources.peek()) void loadMangaSources().catch(() => undefined);
-    if (!mangaLibrary.peek()) void loadMangaLibrary().catch(() => undefined);
-    if (props.query?.trim()) setRecent(writeRecent(withRecent(readRecent(), props.query)));
-  }, []);
-  const entries = mangaLibrary.value?.entries;
-  const lib = useMemo(() => (query ? (entries ?? []).filter((e) => queryMatches(query, e.title) || (e.altTitles ?? []).some((t) => queryMatches(query, t))) : []), [query, entries]);
-  const grid = useMergedGrid(query, (s) => (query ? (page) => list(s.id, { query }, page) : null), 'search', { lead: lib, query });
-  const { group, groups } = useBrowseScope(true);
-  const submit = (v: string): void => {
-    const q = v.trim();
-    setText(q);
-    setQuery(q);
-    if (q) setRecent(writeRecent(withRecent(recent, q)));
-  };
-  let body: VNode;
-  if (query)
-    body = (
-      <>
-        <SourcesLine grid={grid} />
-        <MergedGrid grid={grid} testId="manga-search-grid" empty={<EmptyState icon="magnifyingglass" title="No Results" message={`Nothing for “${query}”. Try fewer words, or another spelling.`} testId="manga-gs-empty" />} />
-      </>
-    );
-  else if (recent.length > 0)
-    body = (
-      <div class="grouped" data-testid="manga-recent-searches">
-        <Section header="Recent Searches" headerAction={<BarButton text="Clear" onClick={() => setRecent(writeRecent([]))} testId="manga-recent-clear" />}>
-          {recent.map((r) => (
-            <Row key={r} title={r} leading={<Icon name="clock" size={16} class="mg-recent-icon" />} onClick={() => submit(r)} testId="manga-recent-item" />
-          ))}
-        </Section>
-      </div>
-    );
-  else body = <EmptyState icon="magnifyingglass" title="Search Manhwa" message={groups.length > 1 ? `Every ${GROUP_LABEL[group]} source is searched at once.` : 'Every source is searched at once.'} />;
-  return (
-    <Screen
-      title="Search"
-      back
-      testId="screen-manga-search"
-      accessory={
-        <div class="mg-browse-acc">
-          <SearchField value={text} onInput={setText} onSubmit={submit} placeholder="Search manhwa" autoFocus={!props.query} testId="manga-gs-field" />
-          <BrowseModes groups={groups} group={group} />
-        </div>
-      }
-    >
-      <DemoNote />
-      {body}
-    </Screen>
-  );
-}
-
-/**
- * A genre's grid: every source of the Browse mode whose genre filter has it, merged. `adult` (the old ERO genre link,
- * kept for saved routes): the popular lists of the enabled 18+ sources only (none while Show 18+ Titles is off).
- */
-export function MangaGenreScreen(props: { genre: string; adult?: boolean }): VNode {
-  useEffect(() => {
-    if (!mangaSources.peek()) void loadMangaSources().catch(() => undefined);
-  }, []);
-  const want = props.genre.toLowerCase().replace(/[^a-z0-9]/g, '');
-  const grid = useMergedGrid(props.adult ? `adult:${props.genre}` : props.genre, (s, defs) => {
-    if (props.adult) {
-      const listing = listingFor(s, 'popular') ?? '';
-      return s.nsfw && mangaPrefs.peek().adult ? (page) => list(s.id, { listing }, page) : null;
-    }
-    const def = genreFilterOf(defs);
-    const opt = def?.options.find((o) => o.label.toLowerCase().replace(/[^a-z0-9]/g, '') === want);
-    const listing = listingFor(s, 'popular') ?? '';
-    return def && opt ? (page) => list(s.id, { listing, filters: { [def.id]: [opt.value] } }, page) : null;
-  }, props.adult ? 'all' : 'genre');
-  return (
-    <Screen title={props.genre} back testId="screen-manga-genre">
-      <DemoNote />
-      <MergedGrid grid={grid} testId="manga-genre-grid" empty={<EmptyState icon="book" title="Nothing Here Yet" message={`No ${props.genre} series right now.`} testId="manga-genre-empty" />} />
-    </Screen>
   );
 }

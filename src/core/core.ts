@@ -11,7 +11,7 @@
  */
 import { type App, createApp } from '@v1/script/app.ts';
 import { challengeProvider } from '@v1/plugin-host/cloudflare.ts';
-import { IPHONE_SAFARI_UA } from '@v1/plugin-host/net.ts';
+import { IPHONE_SAFARI_UA, toNetworkError } from '@v1/plugin-host/net.ts';
 import { errorMessage, toBridgeError } from '@v1/script/lib/errors.ts';
 import { novelKeyString, type ChapterMeta } from '@v1/shared/contracts/domain.ts';
 import type { MethodHandlers, RequestEnvelope, ResponseEnvelope } from '@v1/shared/contracts/protocol.ts';
@@ -46,18 +46,23 @@ import { readExtras, restoredList, withExtras, type BackupExtras } from './backu
 import { ALL_BACKUP_UI_KEYS } from './backup/ui-keys.ts';
 import { SourceSwitches } from './source-switches.ts';
 import { TrialVerdicts, type TrialVerdict } from './trial-verdicts.ts';
-import { type FollowEntry, type GenresResult, type HistoryEntry, type MediaHostLib, type MediaListPage, type ListPage, type MixPage, type MixPart, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, type EnhanceCleanup, MediaService, type MediaSourceInfo } from './media/service.ts';
+import { type FollowEntry, type GenresResult, type HistoryEntry, type MediaHostLib, type MediaListPage, type ListPage, type MixPage, type MixPart, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, type EnhanceCleanup, MediaService, type MediaSourceInfo, type HomeFeedPage, type HomeFollow, type HomeWatch } from './media/service.ts';
 import { createRenderQueue } from './render-queue.ts';
 import type { RoundRobinResult } from './updates/round-robin.ts';
 import {
+  afterNovelRun,
   afterRun,
   dueReason,
+  isSettingsSection,
   isUpdateSection,
+  refreshHours,
   SectionUpdateStore,
   type SectionUpdateSettings,
+  type SettingsSection,
   UPDATE_SECTIONS,
   updateNotice,
   type UpdateSection,
+  type UpdateSkipRules,
 } from './updates/section-updates.ts';
 
 /** v2-only methods (not in v1's BridgeMethods). Same envelope format. */
@@ -92,20 +97,22 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'narration.pcImport': { args: { descriptor: unknown }; result: PcImportResult };
   /** PC sync: reading positions and the next chapters per recently read library novel (pc-sync.ts). */
   'pcsync.state': { args: void; result: PcSyncState };
-  /** BGAppRefreshTask: check library updates within the time budget, then flush. */
   /**
-   * BGAppRefreshTask: check library updates within the time budget, then flush. Web Novels always; Manhwa and Anime
+   * BGAppRefreshTask: check library updates within the time budget, then flush. Web Novels, Manhwa and Anime each
    * when on and due (src/core/updates/section-updates.ts; `network` from native for their Wi-Fi-only setting).
    * `notices`: one local notification per section that found something (its running total since Updates was opened).
+   * `refreshHours`: when to ask iOS for the next run (updates.refreshPlan).
    */
   'updates.backgroundCheck': {
     args: { budgetMs?: number; network?: string };
-    result: { newChapters: number; checked: boolean; notices?: { section: UpdateSection; title: string; body: string }[] };
+    result: { newChapters: number; checked: boolean; notices?: { section: UpdateSection; title: string; body: string }[]; refreshHours: number };
   };
-  /** Settings › Manhwa / Anime › Update Checks (personal flavor). */
-  'updates.sections.get': { args: { section: UpdateSection }; result: SectionUpdateSettings };
-  'updates.sections.set': { args: { section: UpdateSection; settings: Partial<SectionUpdateSettings> }; result: SectionUpdateSettings };
-  /** The section's Updates screen was opened: its notification total starts over. */
+  /** When BackgroundRefresh.swift asks iOS for the next background run: the soonest a section that is on is due (refreshHours). */
+  'updates.refreshPlan': { args: void; result: { refreshHours: number } };
+  /** Settings › Manhwa / Anime › Update Checks (personal flavor) and Settings › Library › Updates (Web Novels, both flavors). */
+  'updates.sections.get': { args: { section: SettingsSection }; result: SectionUpdateSettings };
+  'updates.sections.set': { args: { section: SettingsSection; settings: Partial<SectionUpdateSettings> }; result: SectionUpdateSettings };
+  /** The section's new chapters / episodes were seen (Library's New Chapters, New Episodes): the notification total starts over. */
   'updates.sections.seen': { args: { section: UpdateSection }; result: void };
   /** App moved to background: flush debounced state now (native holds a background task assertion). */
   'app.background': { args: void; result: void };
@@ -227,6 +234,14 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   /** compact: categories carry memberKeys only; since: the version held (unchanged → { unchanged: true }, empty lists). */
   'media.genres': { args: { refresh?: boolean; compact?: boolean; since?: string } | undefined; result: GenresResult };
   'media.follow': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: { following: boolean } };
+  /** ERO › Home (media/home.ts): Continue Watching + Following across every source, filtered by the type pill. */
+  'media.home': { args: { type?: string; all?: boolean } | undefined; result: { watching: HomeWatch[]; following: HomeFollow[] } };
+  /** ERO › Home: a source's newest posts behind the pill; page 1 carries its "new since the last visit" count. */
+  'media.homeFeed': { args: { sourceId: string; type?: string; page?: number; lane?: string; refresh?: boolean }; result: HomeFeedPage };
+  /** ERO › Home › Following: new posts of one followed group since it was last opened (null = no dates). */
+  'media.followNew': { args: { sourceId: string; group: MediaGroupRef; type?: string }; result: { count: number | null; more: boolean; cover?: string } };
+  /** A source (no group) or a followed group was opened: its posts stop counting as new on ERO Home. */
+  'media.markSeen': { args: { sourceId: string; group?: MediaGroupRef }; result: { at: number | null } };
   /** Sources turned off in Settings › Manhwa (kept installed; Browse skips them). Synced, and in backups. */
   'manga.sources.disabled': { args: void; result: string[] };
   'manga.sources.setEnabled': { args: { sourceId: string; on: boolean }; result: string[] };
@@ -328,7 +343,9 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   // requests pass directly); a check that needs a person throws CLOUDFLARE and media.verify shows it.
   const siteGet = async (url: string, headers: Record<string, string>, body?: string): Promise<{ status: number; url: string; text: string; headers: Record<string, string> }> => {
     const req = { url, headers: { 'User-Agent': IPHONE_SAFARI_UA, ...headers }, ...(body !== undefined ? { method: 'POST' as const, body } : {}) };
-    let r = await platform.http.request(req);
+    let r = await platform.http.request(req).catch((err: unknown) => {
+      throw toNetworkError(err, url);
+    });
     let provider = challengeProvider({ status: r.status, headers: r.headers, body: r.body });
     // The hidden browser only repeats GETs; a challenged POST goes straight to Verify Site.
     if (provider && body === undefined) {
@@ -353,7 +370,9 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     loadLib: () => platform.importLazyModule<MediaHostLib>('media-host'),
     get: siteGet,
     getBytes: async (url, headers) => {
-      const r = await platform.http.requestBytes({ url, headers: { 'User-Agent': IPHONE_SAFARI_UA, ...headers } });
+      const r = await platform.http.requestBytes({ url, headers: { 'User-Agent': IPHONE_SAFARI_UA, ...headers } }).catch((err: unknown) => {
+        throw toNetworkError(err, url);
+      });
       return { status: r.status, headers: r.headers, base64: r.base64 };
     },
     pickFile: (types) => platform.native.pickFile(types),
@@ -375,17 +394,23 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   const manga = new MangaService({
     local: platform.local,
     synced: platform.synced,
+    // A library / progress save that failed (a full iPhone): one notice per session, like the novels' (v1 storage alarm).
+    writeFailed: (err) => app.services.storageAlarm.stateWriteFailed(err),
     loadLib: () => platform.importLazyModule<MangaHostLib>('manga-host'),
     get: siteGet,
     getBytes: async (req) => {
       const method = req.method === 'POST' || req.method === 'PUT' || req.method === 'DELETE' || req.method === 'HEAD' ? req.method : 'GET';
-      const r = await platform.http.requestBytes({
-        url: req.url,
-        method,
-        headers: { 'User-Agent': IPHONE_SAFARI_UA, ...req.headers },
-        ...(req.body !== undefined ? { body: req.body } : {}),
-        ...(req.timeoutMs ? { timeoutMs: req.timeoutMs } : {}),
-      });
+      const r = await platform.http
+        .requestBytes({
+          url: req.url,
+          method,
+          headers: { 'User-Agent': IPHONE_SAFARI_UA, ...req.headers },
+          ...(req.body !== undefined ? { body: req.body } : {}),
+          ...(req.timeoutMs ? { timeoutMs: req.timeoutMs } : {}),
+        })
+        .catch((err: unknown) => {
+          throw toNetworkError(err, req.url);
+        });
       // A site that answers plain HTTP on the PC can still challenge the phone: GETs retry in the hidden browser.
       if ((r.status === 403 || r.status === 503 || r.status === 429) && method === 'GET' && platform.browserFetch) {
         const head = utf8Decode(b64Bytes(r.base64.slice(0, 8000)));
@@ -488,6 +513,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       lib.createAnimeService({
         local: platform.local,
         synced: platform.synced,
+        writeFailed: (err) => app.services.storageAlarm.stateWriteFailed(err),
         get: siteGet,
         // A page the site only serves to its own script: the hidden web view loads it once (no challenge solving).
         warmBrowser: async (url) => {
@@ -546,10 +572,14 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   // Manhwa / Anime update checks (src/core/updates/section-updates.ts): one runner for the pull-to-refresh and the
   // background run; the sources turned off and the ongoing-only setting apply to both.
   const sectionUpdates = new SectionUpdateStore({ synced: platform.synced, local: platform.local });
-  const sectionRunOpts = async (section: UpdateSection): Promise<{ disabled: ReadonlySet<string>; ongoingOnly: boolean }> => ({
-    disabled: new Set(await (section === 'manga' ? mangaOff : animeOff).disabled()),
-    ongoingOnly: (await sectionUpdates.settings(section)).ongoingOnly,
-  });
+  const sectionRunOpts = async (section: UpdateSection): Promise<{ disabled: ReadonlySet<string>; ongoingOnly: boolean; skip: UpdateSkipRules }> => {
+    const s = await sectionUpdates.settings(section);
+    return {
+      disabled: new Set(await (section === 'manga' ? mangaOff : animeOff).disabled()),
+      ongoingOnly: s.ongoingOnly,
+      skip: { skipUnstarted: s.skipUnstarted, skipUnread: s.skipUnread, skipCategories: s.skipCategories },
+    };
+  };
   /** A finished check: round-robin state (+ the notification total for background runs). */
   const recordRun = async (section: UpdateSection, r: RoundRobinResult, o: { fullPass: boolean; notify: boolean }): Promise<void> => {
     await sectionUpdates.setState(section, afterRun(await sectionUpdates.state(section), r, platform.now(), o)).catch((err: unknown) => platform.log('warn', `${section} update check: state not saved: ${errorMessage(err)}`));
@@ -577,6 +607,18 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     personal();
     if (!isUpdateSection(v?.section)) throw Object.assign(new Error('section must be manga or anime'), { code: 'INVALID_ARGS' });
     return v.section;
+  };
+  /** Settings: Web Novels in both flavors, Manhwa / Anime in the personal one. */
+  const settingsSection = (v: { section?: unknown } | undefined): SettingsSection => {
+    if (v?.section === 'novels') return 'novels';
+    if (!isSettingsSection(v?.section)) throw Object.assign(new Error('section must be novels, manga or anime'), { code: 'INVALID_ARGS' });
+    return updateSection(v);
+  };
+  /** The next background run (BackgroundRefresh.swift): Web Novels always count; Manhwa / Anime once their library exists. */
+  const refreshPlan = async (): Promise<{ refreshHours: number }> => {
+    const secs: SettingsSection[] = ['novels', ...(__FLAVOR__ === 'personal' ? UPDATE_SECTIONS.filter((s) => platform.synced.exists(`${s}/library.json`)) : [])];
+    const plans = await Promise.all(secs.map(async (s) => ({ settings: await sectionUpdates.settings(s), state: await sectionUpdates.state(s) })));
+    return { refreshHours: refreshHours(plans, platform.now()) };
   };
   const mangaTrial = new TrialVerdicts(platform.synced, (line) => platform.log('info', line));
   // One log line per launch with the verdicts so far (the coordinator reads them from app.log).
@@ -632,7 +674,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       await media.flush().then(() => media.savedKeys()).catch(() => undefined);
       const r = await (await mangaLib()).restoreBackup(stores, extras.data, mode);
       await Promise.all([manga.reloadState(), media.reloadState(), animeService ? (await animeService).reloadState() : null, mangaTrial.reset()]);
-      if (Object.keys(r.ui).length) host.emit('v2.backupRestored', JSON.stringify({ mode, ui: r.ui }));
+      // Always: the page writes the screen settings back (when there are any) and reloads what its open screens show.
+      host.emit('v2.backupRestored', JSON.stringify({ mode, ui: r.ui }));
     }
   }
   /** v1's backup.* with v2's block added to the file (create, through the write hook above) and applied (restore). */
@@ -802,6 +845,18 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       // Manhwa and Anime alongside, stopping a moment before the budget so their files are written in time.
       const deadline = platform.now() + Math.max(500, budget - 1500);
       const network = typeof args?.network === 'string' ? args.network : undefined;
+      // Web Novels: v1's whole-library check when on, due and allowed on this network (Settings › Library › Updates).
+      const novelStart = platform.now();
+      const novelState = await sectionUpdates.state('novels');
+      const novelWhy = dueReason(await sectionUpdates.settings('novels'), novelState, novelStart, network);
+      if (novelWhy !== 'due') platform.log('info', `novels update check skipped (${novelWhy})`);
+      const novels =
+        novelWhy === 'due'
+          ? Promise.race([check({}).catch(() => null), timedOut]).then(async (r) => {
+              await sectionUpdates.setState('novels', afterNovelRun(novelState, novelStart, r !== null, platform.now())).catch((err: unknown) => platform.log('warn', `novels update check: state not saved: ${errorMessage(err)}`));
+              return r;
+            })
+          : Promise.resolve(null);
       const sections =
         __FLAVOR__ === 'personal'
           ? Promise.all(
@@ -813,15 +868,17 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
               ),
             )
           : Promise.resolve([]);
-      const [result, found] = await Promise.all([Promise.race([check({}).catch(() => null), timedOut]), Promise.race([sections, platform.sleep(budget).then(() => [])])]);
+      const [result, found] = await Promise.all([novels, Promise.race([sections, platform.sleep(budget).then(() => [])])]);
       const notices: { section: UpdateSection; title: string; body: string }[] = [];
       for (const n of found) if (n) notices.push(n);
       if (ota) await Promise.race([ota.check({ now: Date.now() }), platform.sleep(5000)]);
       await app.flush();
-      return { ...(result ? { newChapters: result.newChapters, checked: true } : { newChapters: 0, checked: false }), ...(notices.length ? { notices } : {}) };
+      const plan = await refreshPlan().catch(() => ({ refreshHours: 4 }));
+      return { ...(result ? { newChapters: result.newChapters, checked: true } : { newChapters: 0, checked: false }), ...(notices.length ? { notices } : {}), ...plan };
     },
-    'updates.sections.get': (args) => sectionUpdates.settings(updateSection(args)),
-    'updates.sections.set': (args) => sectionUpdates.setSettings(updateSection(args), args?.settings),
+    'updates.refreshPlan': () => refreshPlan(),
+    'updates.sections.get': (args) => sectionUpdates.settings(settingsSection(args)),
+    'updates.sections.set': (args) => sectionUpdates.setSettings(settingsSection(args), args?.settings),
     'updates.sections.seen': async (args) => {
       await sectionUpdates.seen(updateSection(args));
     },
@@ -940,6 +997,10 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       return { passed };
     },
     'media.follow': (args) => media.follow(sid(args), args.group, args.on),
+    'media.home': (args) => (personal(), media.home(args?.type, args?.all === true)),
+    'media.homeFeed': (args) => (personal(), media.homeFeed(sid(args), args.type, args.page, { lane: args.lane, refresh: args.refresh })),
+    'media.followNew': (args) => (personal(), media.followNew(sid(args), args.group, args.type)),
+    'media.markSeen': (args) => (personal(), media.markSeen(sid(args), args.group)),
     'manga.sources': () => mw(() => (personal(), manga.sources())),
     'manga.icons': () => mw(() => (personal(), Promise.resolve(manga.icons()))),
     'manga.add': (args) => mw(() => (personal(), manga.add(args))),
@@ -948,7 +1009,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     // Browse's merged home asks with background: its page renders wait behind the screens the owner opened.
     'manga.list': (args) => mw(() => manga.tracked(sid(args), args.background === true ? 'background' : 'user', () => manga.list(args))),
     'manga.details': (args) => mw(() => manga.tracked(sid(args), 'user', () => manga.details(sid(args), args.manga))),
-    'manga.chapters': (args) => mw(() => manga.tracked(sid(args), 'user', () => manga.chapters(sid(args), args.manga))),
+    // The count filter's background counting (src/ui/discover/count-cache.ts) renders behind the screens the owner opened.
+    'manga.chapters': (args) => mw(() => manga.tracked(sid(args), args.background === true ? 'background' : 'user', () => manga.chapters(sid(args), args.manga))),
     'manga.pages': (args) => mw(() => manga.tracked(sid(args), 'user', () => manga.pages(sid(args), args.manga, args.chapter))),
     'manga.image': (args) => mw(() => manga.image(sid(args), args.url, args.headers, args.fallback)),
     'manga.verify': (args) => mw(() => manga.tracked(sid(args), 'user', () => manga.verify(sid(args), args.url))),
@@ -1007,6 +1069,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'anime.library.get': () => aw((a) => a.libraryGet()),
     'anime.library.add': (args) => aw((a) => a.libraryAdd(sid(args), args.entry, args.list)),
     'anime.library.setList': (args) => aw((a) => a.setList(sid(args), args.key, args.list)),
+    'anime.library.setLists': (args) => aw((a) => a.setLists(args?.lists, args?.moveTo)),
     'anime.library.remove': (args) => aw((a) => a.libraryRemove(sid(args), args.key)),
     'anime.progress.set': (args) => aw((a) => (sid(args), a.progressSet(args))),
     'anime.progress.get': (args) => aw((a) => a.progressGet(sid(args), args.key)),
@@ -1020,6 +1083,11 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
         const refresh = args?.refresh === true;
         const opts = await sectionRunOpts('anime');
         return a.updates(refresh, refresh ? { ...opts, onRun: (r) => void recordRun('anime', r, { fullPass: true, notify: false }) } : opts);
+      }),
+    'anime.updates.check': () =>
+      aw(async (a) => {
+        const opts = await sectionRunOpts('anime');
+        return a.checkNow({ ...opts, onRun: (r) => void recordRun('anime', r, { fullPass: true, notify: false }) });
       }),
     'anime.prefs.get': (args) => aw((a) => a.prefsGet(sid(args), args.key)),
     'anime.prefs.set': (args) => aw((a) => a.prefsSet(sid(args), args.key, args.prefs)),

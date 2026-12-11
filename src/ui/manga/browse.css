@@ -17,6 +17,25 @@
   opacity: max(0, calc(1 - var(--mg-fold-p, 0) * 1.6));
 }
 
+/* the search box lines up with the pills and the content below (the accessory already has the gutter) */
+.mg-c-search.mg-browse-acc {
+  padding-inline: 0;
+}
+
+/* The bar's small title only once the large one (in the search block) has folded away. */
+.mg-c > .navbar .navbar-title {
+  opacity: 0;
+}
+
+.mg-c:has(.mg-c-search[aria-hidden='true']) > .navbar .navbar-title {
+  opacity: 1;
+}
+
+/* The large title (design A) folds away with the search field. */
+.mg-c-search > .lt-block {
+  padding: 0 0 12px;
+}
+
 .mg-c-search[aria-hidden='true'] {
   visibility: hidden;
 }
@@ -31,7 +50,13 @@
   padding: 0;
 }
 
+/* One balanced group (owner 2026-12-11): equal-width pills filling the row between the screen's gutters, so the gaps
+   and both margins match whatever the labels; a label wider than its share (more groups, bigger text) makes the row
+   scroll sideways instead of squeezing. */
 .mg-pill-row {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(max-content, 1fr);
   gap: 8px;
   margin: -4px calc(-1 * var(--gutter));
   padding: 4px var(--gutter);
@@ -39,12 +64,16 @@
 
 .mg-pill {
   position: relative;
-  height: 36px;
-  /* 16 px on a 440 pt phone; a little tighter on narrower ones so all four still fit (393 pt and up). */
-  padding: 0 clamp(12px, 3.6vw, 16px);
+  justify-content: center;
+  min-height: 36px;
+  /* The pill's share sets its width; this keeps a label off the edges. 15 px text from 417 pt, 14 px below, so four
+     equal pills still fit at 375 pt (each ~80 pt there, "Romance" the widest label). In rem, so Dynamic Type grows
+     it (the row then scrolls sideways). */
+  padding: 0 clamp(8px, 2.2vw, 12px);
   border-radius: 18px;
-  font-size: 15px;
+  font-size: clamp(0.8235rem, 3.6vw, 0.8824rem);
   font-weight: 600;
+  text-align: center;
 }
 
 .mg-pill::after {
@@ -53,9 +82,15 @@
   inset: -4px 0;
 }
 
+/* Design A (DECISION.md §4 Pills): monochrome selection, the tint stays for the tab bar and progress. */
+.mg-pill {
+  background: var(--fill);
+  color: var(--label);
+}
+
 .mg-pill.is-selected {
-  background: var(--tint);
-  color: var(--on-tint);
+  background: var(--label);
+  color: var(--bg);
 }
 
 /* the context bar under the pills, once the grid is reached */
@@ -92,7 +127,7 @@
   flex: 1;
   min-width: 0;
   color: var(--label);
-  font-size: 15px;
+  font-size: var(--fs-subhead);
   font-weight: 600;
 }
 
@@ -107,7 +142,7 @@
   border-radius: 15px;
   background: var(--fill-3);
   color: var(--label);
-  font-size: 14px;
+  font-size: min(0.8235rem, 22.4px);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -123,13 +158,27 @@
   opacity: 0.7;
 }
 
+/* the context bar's chapter-count button: just "#" until a range is on, then the range, tinted */
+.mg-ctx-count {
+  padding: 0 10px;
+}
+
+.mg-ctx-count.is-on {
+  background: var(--tint-container);
+  color: var(--on-tint-container);
+}
+
+.mg-ctx-count.is-on .icon {
+  opacity: 1;
+}
+
 /* ---- one group's scroll: the home, then everything ---- */
 .mg-feed:not(.is-active) {
   display: none;
 }
 
 .mg-everything {
-  margin: 18px 0 0;
+  margin: 20px 0 0;
   padding-top: 6px;
   border-top: var(--hairline) solid var(--separator);
 }
@@ -144,7 +193,8 @@
 
 /* one virtual row: three fixed 2:3 covers and a fixed text box, so every row is the same height (gridRowHeight) */
 .novel-grid.mg-vrow {
-  padding: 0 10px;
+  padding: 0 20px;
+  column-gap: 12px;
 }
 
 .mg-vrow .grid-text {
@@ -163,7 +213,7 @@
   border-radius: 10px;
   background: color-mix(in srgb, #d6336c 16%, transparent);
   color: var(--label-2);
-  font-size: 13px;
+  font-size: var(--fs-footnote);
 }
 
 .mg-adult-note .icon {

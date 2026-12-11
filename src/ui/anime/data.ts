@@ -10,16 +10,20 @@ import { computed, effect, signal } from '@preact/signals';
 import { stack } from '@v1/ui/state/nav.ts';
 import { callCore } from '../capacitor-client.ts';
 import { withPackedIcons } from '../shell/packed-icons.ts';
+import { onBackupRestored } from '../shell/backup-restored.ts';
 import { createSourceSwitches } from '../shell/source-switches.ts';
-import type { AnimeLibrary, AnimeLibraryEntry, AnimeSourceInfo, AnimeUpdateEntry } from '../../core/anime/contract.ts';
+import type { AnimeLibrary, AnimeLibraryEntry, AnimeListInfo, AnimeSourceInfo, AnimeUpdateEntry } from '../../core/anime/contract.ts';
+import { ANIME_STARTER_LISTS, defaultListId } from '../../core/anime/lists.ts';
+import { errorToast } from '@v1/ui/state/toast.ts';
+import { toUiError } from '@v1/ui/bridge/client.ts';
 import type { AnimeDemoApi } from './demo-entry.ts';
 import { clearDemoStore } from './demo-store.ts';
 import { lazyScript } from '../shell/lazy-script.tsx';
 import { countNewEpisodes } from './updates-badge.ts';
 import { activeSection, animeTab } from '../shell/sections.ts';
-import { ANIME_DEMO_KEY, animeDemo, animeDemoChosen, animeLibrary, animeNewEpisodes, animeSources, animeVersion } from './state.ts';
+import { ANIME_DEMO_KEY, animeDemo, animeDemoChosen, animeLibrary, animeLists, animeNewEpisodes, animeSources, animeVersion } from './state.ts';
 
-export { animeDemo, animeDemoChosen, animeLibrary, animeLibraryKeys, animeNewEpisodes, animeSources, animeVersion } from './state.ts';
+export { animeDemo, animeDemoChosen, animeLibrary, animeLibraryKeys, animeLists, animeNewEpisodes, animeSources, animeVersion } from './state.ts';
 
 function noEngine(err: unknown): boolean {
   const e = err as { code?: string; message?: string } | null;
@@ -56,6 +60,7 @@ export function setAnimeDemo(on: boolean): void {
   animeDemo.value = on;
   animeSources.value = null;
   animeLibrary.value = null;
+  animeLists.value = null;
   void loadAnimeSources().catch(() => undefined);
   animeChanged();
 }
@@ -70,8 +75,61 @@ export function resetAnimeDemo(): void {
 
 export async function loadAnimeLibrary(): Promise<AnimeLibraryEntry[]> {
   const lib = await animeCall<AnimeLibrary>('anime.library.get');
-  animeLibrary.value = lib.entries;
+  showAnimeLibrary(lib);
   return lib.entries;
+}
+
+function showAnimeLibrary(lib: AnimeLibrary): void {
+  animeLibrary.value = lib.entries;
+  animeLists.value = lib.lists?.length ? lib.lists : ANIME_STARTER_LISTS.map((l) => ({ ...l }));
+}
+
+/** The lists in tab order (the starting lists until the library has loaded). */
+export function currentAnimeLists(): readonly AnimeListInfo[] {
+  return animeLists.peek() ?? ANIME_STARTER_LISTS;
+}
+
+/** A list's name (a starting list's own name when the library hasn't loaded yet). */
+export function animeListName(id: string, lists: readonly AnimeListInfo[] | null = animeLists.value): string {
+  return lists?.find((l) => l.id === id)?.name ?? ANIME_STARTER_LISTS.find((l) => l.id === id)?.name ?? 'Library';
+}
+
+/**
+ * Saves the whole list of lists (Anime › More › Lists; a series page's New List…): optimistic, put back with an
+ * error toast if it fails. Shows on a deleted list move to `moveTo[id]`.
+ */
+export async function saveAnimeLists(next: AnimeListInfo[], moveTo?: Record<string, string>): Promise<boolean> {
+  const before = animeLists.peek();
+  animeLists.value = next;
+  try {
+    showAnimeLibrary(await animeCall<AnimeLibrary>('anime.library.setLists', { lists: next, ...(moveTo ? { moveTo } : {}) }));
+    animeChanged();
+    return true;
+  } catch (err) {
+    animeLists.value = before;
+    errorToast(toUiError(err).message);
+    return false;
+  }
+}
+
+/** The list the last Add to Library used (kept on this device and in backups: src/core/backup/ui-keys.ts). */
+const LAST_LIST_KEY = 'tachinovel.v2.anime.lastList';
+/** The last-used list if it still exists, else Plan to Watch, else the first list. */
+export function lastAnimeList(lists: readonly AnimeListInfo[] = currentAnimeLists()): string {
+  let v: string | null = null;
+  try {
+    v = localStorage.getItem(LAST_LIST_KEY);
+  } catch {
+    // storage blocked: the default below
+  }
+  return v && lists.some((l) => l.id === v) ? v : defaultListId(lists.length ? lists : ANIME_STARTER_LISTS);
+}
+export function rememberAnimeList(id: string): void {
+  try {
+    localStorage.setItem(LAST_LIST_KEY, id);
+  } catch {
+    // storage full: not remembered
+  }
 }
 
 export async function loadAnimeSources(): Promise<AnimeSourceInfo[]> {
@@ -145,6 +203,12 @@ export function animeChanged(): void {
   void loadAnimeLibrary().catch(() => undefined);
   void refreshAnimeBadge();
 }
+
+// A restore replaced or merged the library, progress, history and source switches in the core: reload what's shown.
+onBackupRestored(() => {
+  void loadAnimeSourceSwitches();
+  animeChanged();
+});
 
 /**
  * Titles a site took down (`sourceId\u0001key`), seen on their series page: Browse leaves them out from then on (a

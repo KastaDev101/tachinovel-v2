@@ -70,6 +70,8 @@ export function wireBackToTop(scroller: HTMLElement, btn: HTMLElement, title?: H
   scroller.addEventListener('scroll', onScroll, { passive: true });
   btn.addEventListener('click', go);
   title?.addEventListener('click', go);
+  // Marks the title as a scroll-to-top control (the UI crawler counts a tap on it at the top as nothing to do).
+  title?.setAttribute('data-back-to-top', '');
   return () => {
     scroller.removeEventListener('scroll', onScroll);
     btn.removeEventListener('click', go);

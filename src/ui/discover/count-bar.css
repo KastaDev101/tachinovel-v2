@@ -1,0 +1,87 @@
+/* The count filter's bar and chip (count-bar.tsx). */
+
+.cf-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 var(--gutter);
+}
+
+/* "Chapters ▾": the same pill as the grid's sort button */
+.cf-pick {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 15px;
+  background: var(--fill-3);
+  color: var(--label);
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.cf-pick::after,
+.cf-chip-t::after,
+.cf-chip-x::after {
+  content: '';
+  position: absolute;
+  inset: -7px -2px;
+}
+
+.cf-pick .icon,
+.cf-chip .icon {
+  margin: 0;
+}
+
+.cf-pick .icon:last-child {
+  opacity: 0.7;
+}
+
+/* the picked range: tinted, with its own clear button */
+.cf-chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 30px;
+  border-radius: 15px;
+  background: var(--tint);
+  color: var(--on-tint);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.cf-chip-t {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 4px 0 12px;
+  color: inherit;
+}
+
+.cf-chip-x {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 100%;
+  color: inherit;
+  opacity: 0.85;
+}
+
+.cf-status {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--label-2);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

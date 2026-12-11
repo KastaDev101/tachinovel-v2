@@ -260,8 +260,22 @@ export function panel(title: string, testId: string, opts: { host?: HTMLElement 
     root.classList.toggle('has-big', !!big);
     if (big) root.classList.toggle('big-gone', big.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top + 4);
   };
+  // A tab (embedded) is a root screen: an iOS large title at the top of its content (design A, DECISION.md §4);
+  // the bar's small title fades in once it has scrolled away (has-big / big-gone). Screens redraw their body with
+  // innerHTML, so the title block is put back first whenever it was replaced (before paint: a microtask).
+  const big = embedded ? document.createElement('div') : null;
+  if (big) {
+    big.className = 'tn-v-lt';
+    big.dataset.bigTitle = '';
+    big.innerHTML = '<h2 class="tn-v-lt-title" aria-hidden="true"></h2>';
+    (big.firstElementChild as HTMLElement).textContent = title;
+    scroller.prepend(big);
+  }
   scroller.addEventListener('scroll', syncBar, { passive: true });
-  new MutationObserver(syncBar).observe(scroller, { childList: true });
+  new MutationObserver(() => {
+    if (big && scroller.firstElementChild !== big) scroller.prepend(big);
+    syncBar();
+  }).observe(scroller, { childList: true });
   if (!embedded)
     requestAnimationFrame(() => {
       root.classList.add('is-open');
@@ -292,6 +306,7 @@ export function panel(title: string, testId: string, opts: { host?: HTMLElement 
     close,
     setTitle: (t) => {
       h1.textContent = t;
+      if (big) (big.firstElementChild as HTMLElement).textContent = t;
       root.setAttribute('aria-label', t);
     },
     onClose: (fn) => void closers.push(fn),

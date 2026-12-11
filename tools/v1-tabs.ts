@@ -9,7 +9,9 @@
  *  - Library: a "New Chapters" filter (series with unread chapters an update check found this week), turned on by a
  *    tapped notification too; it looks through the whole library like a search (`globalThis.__TN_NOVEL_NEW__`,
  *    src/ui/shell/new-chapters.ts);
- *  - Help and the intro say new chapters show in the Library.
+ *  - Help and the intro say new chapters show in the Library;
+ *  - Settings › Library › Updates: the background check's own switch, interval and Wi-Fi rows
+ *    (`globalThis.__TN_NOVEL_UPDATES__`, src/ui/shell/novel-updates.tsx).
  */
 import type { Patch } from './v1.ts';
 
@@ -26,6 +28,9 @@ const ITEMS = `  const items = useMemo(
   );`;
 const FILTER_COUNT = 'const filterCount = activeFilterCount(lib.filter);';
 const CATEGORY_EMPTY = 'activeFilterCount(lib.filter) === 0 && category !== null';
+const UPDATES_SECTION = `<Section header="Updates" footer="Updates are checked while the app is open, a few novels at a time.">
+          <SwitchRow title="Check for updates on launch" checked={lib.updateOnOpen} onChange={(updateOnOpen) => patchSettings({ library: { updateOnOpen } })} />
+        </Section>`;
 const HELP_ADD = 'New chapters of library novels show up in Updates.';
 const INTRO_ADD = 'New chapters show up in Updates, and your place is saved as you read.';
 const DOWNLOADED_ROW =
@@ -48,8 +53,8 @@ export function tabPatches(): Patch[] {
     {
       file: 'ui/screens/settings.tsx',
       find: lit(DL_SCREEN),
-      replace: rep("title=\"Downloads\" back={tab ? false : 'More'} testId={tab ? 'screen-novel-downloads' : 'screen-downloads'}"),
-      why: 'Downloads tab: a root screen (no back button)',
+      replace: rep("title=\"Downloads\" back={tab ? false : 'More'} large={tab} testId={tab ? 'screen-novel-downloads' : 'screen-downloads'}"),
+      why: 'Downloads tab: a root screen (no back button, a large title like every other tab)',
     },
     {
       file: 'ui/screens/library.tsx',
@@ -81,13 +86,27 @@ export function tabPatches(): Patch[] {
       file: 'ui/screens/library.tsx',
       find: lit(DOWNLOADED_ROW),
       replace: rep(`${DOWNLOADED_ROW}
-          {globalThis.__TN_NOVEL_NEW__ ? <CheckRow title="New Chapters" checked={globalThis.__TN_NOVEL_NEW__.on()} onClick={() => globalThis.__TN_NOVEL_NEW__?.toggle()} testId="filter-new" variant="checkbox" /> : null}`),
+          {globalThis.__TN_NOVEL_NEW__ ? <CheckRow title="New Since Last Check" checked={globalThis.__TN_NOVEL_NEW__.on()} onClick={() => globalThis.__TN_NOVEL_NEW__?.toggle()} testId="filter-new" variant="checkbox" /> : null}`),
       why: 'Library: the New Chapters filter row',
+    },
+    {
+      // The background task (BackgroundRefresh.swift -> core updates.backgroundCheck) checks library novels too, by
+      // its own settings (src/ui/shell/novel-updates.tsx: on/off, how often, Wi-Fi only, and a footer that says so).
+      file: 'ui/screens/settings.tsx',
+      find: lit(UPDATES_SECTION),
+      replace: rep(`{globalThis.__TN_NOVEL_UPDATES__ ? (
+          <globalThis.__TN_NOVEL_UPDATES__ launch={lib.updateOnOpen} onLaunch={(updateOnOpen) => patchSettings({ library: { updateOnOpen } })} />
+        ) : (
+          <Section header="Updates" footer="Checked on launch when this is on, a few novels at a time. Library novels are also checked in the background while the app is closed (iOS picks the times), with one notification when new chapters turn up.">
+            <SwitchRow title="Check for updates on launch" checked={lib.updateOnOpen} onChange={(updateOnOpen) => patchSettings({ library: { updateOnOpen } })} />
+          </Section>
+        )}`),
+      why: 'Settings: Web Novels background check switch, interval and Wi-Fi (novel-updates.tsx)',
     },
     {
       file: 'ui/lib/help-data.ts',
       find: lit(HELP_ADD),
-      replace: rep('New chapters of library novels show on their covers in the Library (Sort & Filter › New Chapters lists them).'),
+      replace: rep('New chapters of library novels show on their covers in the Library (Sort & Filter › New Since Last Check lists them; Unread lists every novel with a chapter left).'),
       why: 'Help: new chapters are in the Library',
     },
     {

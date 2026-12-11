@@ -107,6 +107,8 @@ export async function startPcShell(opts: {
   beforeLoad?: (core: CoreHarness) => Promise<void>;
   /** localStorage entries set before the UI boots (e.g. v1's one-time reader tips). */
   initStorage?: Record<string, string>;
+  /** Extra script run before the page's own (e.g. timer and listener counters, tests/shell/robustness.shell.ts). */
+  initScript?: string;
 }): Promise<PcShell> {
   let page: Page | null = null;
   let developer: DeveloperOptions | null = null;
@@ -218,6 +220,7 @@ export async function startPcShell(opts: {
     }, opts.initStorage);
   }
   await page.addInitScript(headersScript());
+  if (opts.initScript) await page.addInitScript(opts.initScript);
   await page.goto(`http://127.0.0.1:${port}/`);
 
   const shell: PcShell = {

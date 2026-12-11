@@ -1,0 +1,1364 @@
+/*
+ * Design direction A, "Refined Native" (docs/design/directions/DECISION.md): the token layer and the shared
+ * components. Loaded after vendor/v1/src/ui/styles/*.css and shell.css (imported last by app.tsx), so it restyles v1's
+ * classes without editing the vendored files. Section CSS that loads with the lazy scripts (manga.css, anime.css,
+ * discover.css, browse.css) is injected later; their own A styling lives in those files.
+ *
+ * Rules (§3): one 20 pt margin, 4 pt steps; system type scale; neutral chrome with the periwinkle accent only for the
+ * selected tab, unread badges, the primary button, progress and new-dots; Liquid Glass only on floating controls (nav
+ * buttons, tab bar, reader bars), never on content.
+ */
+
+/* ===== 3. Tokens ===== */
+:root {
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-7: 32px;
+  --sp-8: 40px;
+  --gutter: 20px;
+  --sec-gap: 26px;
+  --head-gap: 10px;
+  --row-gap: 12px;
+  --fs-hero: min(1.53rem, 41.6px);
+  --radius-cover: 10px;
+  --radius-s: 8px;
+  --radius-m: 14px;
+  --radius-l: 22px;
+  --nav-h: 52px;
+  --tab-h: 62px;
+  --tab-inset: 20px;
+
+  /* light */
+  --bg: #ffffff;
+  --bg-2: #f2f2f7;
+  /* Grouped lists: white page, #f2f2f7 cards (§3, §7: grouped inset lists on --bg-2), as in v1. */
+  --bg-grouped: #ffffff;
+  --bg-grouped-2: #f2f2f7;
+  --label: #000000;
+  --label-2: rgba(60, 60, 67, 0.66);
+  --label-3: rgba(60, 60, 67, 0.32);
+  --separator: rgba(60, 60, 67, 0.2);
+  --fill: rgba(120, 120, 128, 0.14);
+  --fill-2: rgba(120, 120, 128, 0.1);
+  --tint: #4552b0;
+  --on-tint: #ffffff;
+  --tab-selected: rgba(120, 120, 128, 0.14);
+  --sheet-bg: #f2f2f7;
+  /* Light status colours that pass AA on white and grouped white (audit A3: 4.95:1 and 4.81:1). */
+  --ok-green: #1f7a40;
+  --red: #c4302b;
+  --green: #1f7a40;
+
+  --glass-bg: rgba(255, 255, 255, 0.62);
+  --glass-filter: blur(22px) saturate(190%);
+  --glass-shadow: 0 8px 28px rgba(0, 0, 40, 0.13), inset 0 0.5px 0 rgba(255, 255, 255, 0.7), inset 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-appearance='light']) {
+    --bg: #000000;
+    --bg-2: #1c1c1e;
+    --bg-3: #2c2c2e;
+    --bg-grouped: #000000;
+    --bg-grouped-2: #1c1c1e;
+    --label: #ffffff;
+    --label-2: rgba(235, 235, 245, 0.62);
+    --label-3: rgba(235, 235, 245, 0.32);
+    --separator: rgba(84, 84, 88, 0.55);
+    --fill: rgba(120, 120, 128, 0.24);
+    --fill-2: rgba(120, 120, 128, 0.16);
+    --tint: #a8b4ff;
+    --on-tint: #0f1650;
+    --tab-selected: rgba(120, 120, 128, 0.24);
+    --sheet-bg: #1c1c1e;
+    --ok-green: #4fd17c;
+    --glass-bg: rgba(30, 30, 34, 0.56);
+    --glass-shadow: 0 8px 28px rgba(0, 0, 0, 0.42), inset 0 0.5px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  }
+}
+
+:root[data-appearance='dark'] {
+  --bg: #000000;
+  --bg-2: #1c1c1e;
+  --bg-3: #2c2c2e;
+  --bg-grouped: #000000;
+  --bg-grouped-2: #1c1c1e;
+  --label: #ffffff;
+  --label-2: rgba(235, 235, 245, 0.62);
+  --label-3: rgba(235, 235, 245, 0.32);
+  --separator: rgba(84, 84, 88, 0.55);
+  --fill: rgba(120, 120, 128, 0.24);
+  --fill-2: rgba(120, 120, 128, 0.16);
+  --tint: #a8b4ff;
+  --on-tint: #0f1650;
+  --tab-selected: rgba(120, 120, 128, 0.24);
+  --sheet-bg: #1c1c1e;
+  --ok-green: #4fd17c;
+  --glass-bg: rgba(30, 30, 34, 0.56);
+  --glass-shadow: 0 8px 28px rgba(0, 0, 0, 0.42), inset 0 0.5px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+
+/* ===== 4. Nav bar ===== */
+/* No bar background at rest; once content scrolls under it, a scroll-edge fade (not an opaque bar, no hairline). */
+.navbar-bg {
+  bottom: -28px;
+  border-bottom: 0;
+  background: linear-gradient(to bottom, var(--bg) 0, var(--bg) calc(100% - 64px), color-mix(in srgb, var(--bg) 78%, transparent) calc(100% - 36px), transparent);
+  opacity: 0;
+}
+
+.navbar.is-collapsed .navbar-bg {
+  background: linear-gradient(to bottom, var(--bg) 0, var(--bg) calc(100% - 64px), color-mix(in srgb, var(--bg) 78%, transparent) calc(100% - 36px), transparent);
+  border-bottom-color: transparent;
+  opacity: 1;
+}
+
+.screen.is-grouped > .navbar .navbar-bg {
+  background: linear-gradient(to bottom, var(--bg-grouped) 0, var(--bg-grouped) calc(100% - 64px), color-mix(in srgb, var(--bg-grouped) 78%, transparent) calc(100% - 36px), transparent);
+}
+
+.navbar-row {
+  padding: 0 var(--gutter);
+}
+
+/* Inline title: 17 pt semibold, centred (pushed screens; root screens once the large title scrolled away). */
+.navbar-title {
+  font-size: var(--fs-body);
+  line-height: 1.294;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.screen.has-lt > .navbar .navbar-title {
+  opacity: 0;
+}
+
+.screen.has-lt > .navbar.is-collapsed .navbar-title {
+  opacity: 1;
+}
+
+/* Large title (tools/v1-design.ts): 34/41 bold, left at the margin, optional one-line subtitle. */
+.lt-block {
+  padding: 2px var(--gutter) 12px;
+}
+
+.lt-title {
+  margin: 0;
+  font-size: var(--fs-large-title);
+  line-height: 1.206;
+  font-weight: 700;
+  letter-spacing: -0.028em;
+  color: var(--label);
+}
+
+.lt-subtitle {
+  display: block;
+  margin: 2px 0 0;
+  font-size: var(--fs-subhead);
+  line-height: 1.333;
+  color: var(--label-2);
+}
+
+/* In an accessory screen the block sits above the accessory and folds up with the scroll (--lt-fold). */
+.navbar-accessory > .lt-block {
+  padding: 0 0 12px;
+  opacity: max(0, calc(1 - var(--lt-fold-p, 0) * 1.5));
+}
+
+.screen.has-lt:not(.mg-c) > .navbar > .navbar-accessory,
+.screen.has-lt:not(.mg-c) > .navbar > .navbar-bg {
+  translate: 0 calc(-1 * var(--lt-fold, 0px));
+}
+
+/* Bar buttons. Root screens: one glass capsule on the right (44 tall, 42-wide buttons). */
+.screen.is-root > .navbar .navbar-right:not(:empty) {
+  height: 44px;
+  padding: 0 2px;
+  gap: 0;
+  border-radius: 22px;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  box-shadow: var(--glass-shadow);
+}
+
+.screen.is-root > .navbar .navbar-right > .bar-btn {
+  min-width: 42px;
+  height: 44px;
+  color: var(--label);
+}
+
+.screen.is-root > .navbar .navbar-right > .bar-btn:not(.is-icon) {
+  padding: 0 12px;
+  color: var(--tint);
+}
+
+.screen.is-root > .navbar .navbar-right > .bar-btn.is-active {
+  height: 36px;
+  margin: 0 4px;
+  background: var(--tint-container);
+  color: var(--on-tint-container);
+}
+
+/* Pushed screens: a glass circle back button, actions as glass circles (text actions as glass capsules). */
+.screen:not(.is-root) > .navbar .navbar-side > .bar-btn,
+.screen.is-root > .navbar .navbar-left > .bar-btn {
+  min-width: 44px;
+  height: 44px;
+  border-radius: 22px;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  box-shadow: var(--glass-shadow);
+}
+
+.screen:not(.is-root) > .navbar .navbar-side > .bar-btn:not(.is-icon):not(.bar-back) {
+  padding: 0 16px;
+}
+
+.screen:not(.is-root) > .navbar .navbar-side {
+  gap: 10px;
+}
+
+.bar-back {
+  color: var(--label);
+}
+
+/* ===== 3.4 Scroll-edge fade under the floating tab bar (G10): content softens behind the bar. ===== */
+.tabbar.sb::before {
+  content: '';
+  position: absolute;
+  left: calc(-1 * (var(--tab-inset) + var(--safe-left)));
+  right: calc(-1 * (var(--tab-inset) + var(--safe-right)));
+  bottom: calc(-1 * max(calc(var(--safe-bottom) - 12px), 12px));
+  height: 150px;
+  z-index: -1;
+  background: linear-gradient(to bottom, transparent, color-mix(in srgb, var(--bg) 82%, transparent) 55%, var(--bg));
+  pointer-events: none;
+}
+
+/* ===== 4. Tab bar: a section circle + a 5-tab capsule (two floating glass pieces, G2) ===== */
+.tabbar.sb {
+  left: calc(var(--tab-inset) + var(--safe-left));
+  right: calc(var(--tab-inset) + var(--safe-right));
+  height: var(--tab-h);
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+
+.tabbar.sb .sb-row {
+  inset: 0;
+  gap: 0;
+  padding: 4px;
+  transition:
+    opacity 220ms ease,
+    transform 350ms var(--ease-ios),
+    visibility 0s linear 0s;
+}
+
+.tabbar.sb .sb-row.is-off {
+  visibility: hidden;
+  transition:
+    opacity 220ms ease,
+    transform 350ms var(--ease-ios),
+    visibility 0s linear 350ms;
+}
+
+.no-animations .tabbar.sb .sb-row {
+  transition: none;
+}
+
+/* The sections row (switcher open, or Settings): one glass capsule. */
+.tabbar.sb .sb-sections {
+  border-radius: calc(var(--tab-h) / 2);
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  box-shadow: var(--glass-shadow);
+}
+
+/* The tabs row: the circle on the left, the capsule after a 10 pt gap. */
+.tabbar.sb .sb-tabs {
+  padding-left: calc(var(--tab-h) + 10px + 4px);
+}
+
+.tabbar.sb .sb-tabs::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 calc(var(--tab-h) + 10px);
+  border-radius: calc(var(--tab-h) / 2);
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  box-shadow: var(--glass-shadow);
+  pointer-events: none;
+}
+
+.tabbar.sb .sb-switch {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: var(--tab-h);
+  height: var(--tab-h);
+  flex: none;
+  border-radius: 50%;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  box-shadow: var(--glass-shadow);
+  color: var(--label);
+}
+
+.tabbar.sb .sb-switch::after,
+.tabbar.sb .sb-switch::before {
+  display: none;
+}
+
+.tabbar.sb .sb-switch .tabbar-label {
+  display: none;
+}
+
+.tabbar.sb .sb-pill {
+  top: 4px;
+  bottom: 4px;
+  border-radius: 27px;
+  background: var(--fill-2);
+}
+
+.tabbar.sb .tabbar-item {
+  gap: 2px;
+  border-radius: 27px;
+  color: var(--label);
+}
+
+.tabbar.sb .tabbar-item::before {
+  background: var(--fill-2);
+}
+
+.tabbar.sb .tabbar-item.is-active {
+  color: var(--tint);
+}
+
+.tabbar.sb .tabbar-icon {
+  height: 26px;
+}
+
+.tabbar.sb .tabbar-icon > .icon,
+.tabbar.sb .tabbar-icon > svg {
+  width: 23px;
+  height: 23px;
+}
+
+.tabbar.sb .sb-switch .tabbar-icon > .icon,
+.tabbar.sb .sb-switch .tabbar-icon > svg {
+  width: 26px;
+  height: 26px;
+}
+
+.tabbar.sb .tabbar-label {
+  font-size: 10px;
+  line-height: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.tabbar.sb .tabbar-dot {
+  top: 0;
+  left: auto;
+  right: -4px;
+  width: 9px;
+  height: 9px;
+  box-shadow: none;
+}
+
+.tabbar.sb .tabbar-badge {
+  left: auto;
+  right: -12px;
+}
+
+/* ===== 4. Pills: categories / filters / groups (36 tall, monochrome selection) ===== */
+.tabs-underline-inner {
+  margin: 0;
+  gap: 8px;
+  padding: 4px 0 12px;
+}
+
+.tabs-underline {
+  padding: 0 var(--gutter);
+}
+
+/* 36 to see, 44 to tap (a clear band above and below; v1's ::after underline is off). */
+.uline-tab {
+  position: relative;
+  min-height: 36px;
+  padding: 0 16px;
+  gap: 6px;
+  border-radius: 18px;
+  background: var(--fill);
+  font-size: var(--fs-subhead);
+  line-height: 1.333;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--label);
+}
+
+.uline-tab::after {
+  display: none;
+}
+
+.uline-tab::before {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+}
+
+/* Segmented controls (§4, audit A6): drawn 32 tall, a 44 pt band to tap. */
+.segmented {
+  height: 44px;
+  margin-block: -6px;
+  padding: 0 2px;
+  background: none;
+}
+
+.segmented::before {
+  content: '';
+  position: absolute;
+  inset: 6px 0;
+  border-radius: 9px;
+  background: var(--fill-3);
+}
+
+.segmented-thumb {
+  top: 8px;
+  bottom: 8px;
+}
+
+.uline-tab.is-active {
+  background: var(--label);
+  color: var(--bg);
+}
+
+.uline-count {
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  font-size: var(--fs-subhead);
+  font-weight: 400;
+  line-height: 1.333;
+  color: inherit;
+  opacity: 0.55;
+}
+
+/* 18+ marker inside a pill (§4): 11 pt bold on a soft red. */
+.pill-18 {
+  display: inline-block;
+  margin-left: 2px;
+  padding: 0 4px;
+  border-radius: 5px;
+  background: rgba(255, 90, 90, 0.2);
+  color: #ff8a80;
+  font-size: var(--fs-caption-2);
+  line-height: 1.364;
+  font-weight: 700;
+  vertical-align: 1px;
+}
+
+.is-selected > .pill-18 {
+  background: rgba(220, 40, 40, 0.16);
+  color: #d93a32;
+}
+
+.tabs-underline.is-even .uline-tab {
+  justify-content: center;
+}
+
+/* Chips (genres on a series page, filters): 30 tall, quiet fill; selected = monochrome. */
+.chip {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 15px;
+  background: var(--fill-2);
+  font-size: var(--fs-subhead);
+  font-weight: 500;
+  letter-spacing: -0.015em;
+}
+
+.chip.is-selected {
+  background: var(--label);
+  color: var(--bg);
+}
+
+/* Search field: 40 tall capsule, 17 pt placeholder. */
+.search-box {
+  height: 40px;
+  padding: 0 10px 0 12px;
+  gap: 8px;
+  border-radius: 20px;
+  background: var(--fill);
+}
+
+/* ===== 4. Cover tiles ===== */
+.novel-grid {
+  gap: 22px 12px;
+  padding: 4px var(--gutter) 8px;
+}
+
+.novel-grid.is-compact {
+  gap: 12px;
+}
+
+.cover::after {
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+}
+
+.grid-text {
+  padding: 8px 0 0;
+}
+
+.grid-title {
+  font-size: var(--fs-footnote);
+  line-height: 1.231;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.grid-subtitle {
+  margin-top: 2px;
+  font-size: var(--fs-caption);
+  line-height: 1.333;
+  color: var(--label-2);
+}
+
+/* Badges top-right, smaller (G4); the continue button moves to the free corner of compact tiles. */
+.grid-cover-wrap > .badges,
+.grid-hit .badges {
+  top: 6px;
+  right: 6px;
+  left: auto;
+}
+
+.novel-grid.is-selecting .badges {
+  right: auto;
+  left: 6px;
+}
+
+.badge {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 11px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.badge-unread {
+  background: var(--tint);
+  color: var(--on-tint);
+}
+
+.badge-downloaded {
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+
+.is-compact .continue-btn {
+  right: auto;
+  left: 6px;
+}
+
+.grid-compact-title {
+  font-size: var(--fs-footnote);
+  line-height: 1.231;
+  font-weight: 600;
+}
+
+/* ===== 4. Section headers, grouped lists, rows ===== */
+.group-body {
+  border-radius: 12px;
+  background: var(--bg-grouped-2);
+}
+
+.group-header,
+.group-header-row > .group-header {
+  font-size: var(--fs-footnote);
+  line-height: 1.385;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--label-2);
+}
+
+.row {
+  min-height: 44px;
+}
+
+.row-chevron {
+  color: var(--label-3);
+}
+
+/* Chapter / episode rows: 17 pt title, 13 pt meta, separators inset at the text. */
+.chapter-title {
+  font-size: var(--fs-body);
+  line-height: 1.294;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+}
+
+.chapter-sub {
+  font-size: var(--fs-footnote);
+  line-height: 1.385;
+}
+
+.chapter-row.is-read .chapter-title {
+  font-weight: 400;
+}
+
+.chapter-lock {
+  color: var(--label-3);
+}
+
+/* ===== 4. Buttons ===== */
+.btn-large {
+  height: 52px;
+  border-radius: 26px;
+}
+
+.btn-medium {
+  height: 40px;
+  border-radius: 20px;
+}
+
+/* ===== 4. Sheets: radius 22, solid surface, 36x5 grabber ===== */
+.sheet-panel {
+  border-radius: 22px 22px 0 0;
+  background: var(--sheet-bg);
+}
+
+.sheet-handle {
+  padding-top: 8px;
+}
+
+.sheet-grabber {
+  width: 36px;
+  height: 5px;
+  border-radius: 2.5px;
+  background: var(--label-3);
+}
+
+.sheet-header {
+  padding: 2px var(--gutter) 6px;
+}
+
+.sheet-title {
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+
+.sheet-body .group {
+  margin: 0 var(--gutter) 24px;
+}
+
+/* ===== 5. Series page (Web Novels + Manhwa share v1's novel-page classes) ===== */
+/* Ambient cover: blurred, 62 %, fading into the page. */
+.novel-hero .hero-bg-img {
+  filter: blur(46px) saturate(1.4);
+  opacity: 0.62;
+}
+
+.novel-hero .hero-bg::after {
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--bg) 10%, transparent) 0%, color-mix(in srgb, var(--bg) 45%, transparent) 55%, var(--bg) 100%);
+}
+
+.novel-hero {
+  padding-bottom: 20px;
+}
+
+.hero-content {
+  gap: 16px;
+}
+
+.hero-cover {
+  width: 128px;
+  border-radius: var(--radius-cover);
+}
+
+.hero-title {
+  font-size: min(1.4118rem, 38.4px);
+  line-height: 1.208;
+  font-weight: 700;
+  letter-spacing: -0.024em;
+}
+
+.hero-author {
+  font-size: var(--fs-subhead);
+  line-height: 1.333;
+  color: var(--label-2);
+  opacity: 1;
+}
+
+.hero-meta {
+  font-size: var(--fs-footnote);
+  line-height: 1.385;
+}
+
+/* Actions: the primary Continue capsule on its own row, then tonal tiles (§4 Buttons). */
+.novel-actions {
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 0 var(--gutter) 20px;
+}
+
+.novel-actions > .novel-action {
+  flex: 1 1 0;
+}
+
+.novel-action {
+  height: 58px;
+  gap: 4px;
+  border-radius: 16px;
+  background: var(--fill-2);
+  color: var(--label);
+  font-size: var(--fs-caption);
+  line-height: 1.333;
+  font-weight: 600;
+}
+
+.novel-action > .icon {
+  color: var(--tint);
+}
+
+.novel-action.is-on {
+  background: var(--fill-2);
+}
+
+.novel-action:disabled > .icon {
+  color: var(--label-3);
+}
+
+.mg-actions .novel-action {
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--fs-caption);
+}
+
+.novel-actions > .novel-action.mg-resume-action {
+  flex: 1 0 100%;
+  order: -1;
+  flex-direction: row;
+  gap: 10px;
+  height: 52px;
+  border-radius: 26px;
+  background: var(--tint);
+  color: var(--on-tint);
+}
+
+.novel-actions > .mg-resume-action > .icon {
+  color: inherit;
+}
+
+.novel-actions > .mg-resume-action .fab-text {
+  display: flex;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.novel-actions > .mg-resume-action .fab-label {
+  font-size: var(--fs-body);
+  font-weight: 600;
+}
+
+.novel-actions > .mg-resume-action .fab-sub {
+  font-size: var(--fs-subhead);
+  font-weight: 400;
+  opacity: 0.72;
+}
+
+/* Anime series: the same header as Web Novels / Manhwa (03-series): a 128 pt cover, and the library control as a
+   tonal tile (icon over label) beside the Sub/Dub switch. Kept here: ui-anime.js is at its size budget. */
+.an-series .an-head {
+  gap: 16px;
+}
+
+.an-series .an-head-cover {
+  width: 128px;
+}
+
+.an-series .an-actions {
+  gap: 10px;
+  padding: 10px var(--gutter) 20px;
+}
+
+.an-series .an-actions > .an-action:not(.is-seg) {
+  flex: 1 1 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  height: 58px;
+  padding: 0 12px;
+  border-radius: 16px;
+  color: var(--label);
+  font-size: var(--fs-caption);
+  line-height: 1.333;
+}
+
+.an-series .an-actions > .an-action:not(.is-seg) > .icon {
+  color: var(--tint);
+}
+
+.an-series .an-actions > .an-action:disabled > .icon {
+  color: var(--label-3);
+}
+
+.novel-actions > .mg-resume-action.is-empty {
+  display: none;
+}
+
+.summary-text {
+  line-height: 1.4;
+  color: var(--label-2);
+}
+
+.genre-row {
+  padding-bottom: 6px;
+}
+
+.chapters-header {
+  margin: 0;
+  padding: var(--sec-gap) var(--gutter) 6px;
+  border-top: 0;
+}
+
+.chapters-count {
+  font-size: var(--fs-title-2);
+  line-height: 1.273;
+  font-weight: 700;
+  letter-spacing: -0.022em;
+}
+
+.chapter-tools .tool-btn {
+  width: 40px;
+  color: var(--tint);
+}
+
+/* Manhwa / Anime chapter headers use BarButton: the same tint icons as the Web Novels tools (03-series). */
+.chapter-tools .bar-btn:not(.is-active) {
+  color: var(--tint);
+}
+
+/* The floating Start / Resume button: a tint capsule. */
+.fab {
+  border-radius: 26px;
+}
+
+/* ===== 6. Reader bars (DECISION.md §4): floating glass, never page-coloured =====
+   Web Novels reader (v1 reader.tsx). The glass follows the reader's own theme (--rd-bar), so Light/Sepia/Dark/Black
+   each get matching bars. Top: back circle, title capsule, find + bookmark capsule. Bottom: the slider capsule, then
+   the tool capsule (icons; their labels stay for VoiceOver). Bars slide + fade. */
+.reader {
+  /* More opaque than over art: the bars float over running text, which must not read through them. */
+  --rd-glass: color-mix(in srgb, var(--rd-bar) 92%, transparent);
+  --rd-glass-filter: blur(22px) saturate(190%);
+  --rd-glass-shadow: 0 8px 28px rgba(0, 0, 0, 0.32), inset 0 0.5px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px color-mix(in srgb, var(--rd-fg) 10%, transparent);
+}
+
+.rd-top,
+.rd-bottom {
+  background: transparent;
+  border: 0;
+  opacity: 0;
+  transition: transform 280ms var(--ease-ios), opacity 180ms ease;
+}
+
+.bars-visible .rd-top,
+.bars-visible .rd-bottom {
+  opacity: 1;
+}
+
+.rd-top {
+  gap: 10px;
+  height: calc(var(--safe-top) + 56px);
+  padding: var(--safe-top) var(--gutter) 0;
+}
+
+.rd-top > .rd-icon-btn,
+.rd-top-titles,
+.rd-top > .rd-find {
+  height: 44px;
+  border-radius: 22px;
+  background: var(--rd-glass);
+  box-shadow: var(--rd-glass-shadow);
+  -webkit-backdrop-filter: var(--rd-glass-filter);
+  backdrop-filter: var(--rd-glass-filter);
+}
+
+.rd-top-titles {
+  justify-content: center;
+  padding: 0 16px;
+}
+
+/* Two buttons after the title read as one capsule (find + bookmark). */
+.rd-top > .rd-top-titles + .rd-icon-btn:not(:last-child) {
+  border-radius: 22px 0 0 22px;
+}
+
+.rd-top > .rd-icon-btn + .rd-icon-btn {
+  margin-left: -10px;
+  border-radius: 0 22px 22px 0;
+}
+
+/* Title first (15 semibold), chapter under it (12, secondary). */
+.rd-top-titles > .rd-top-chapter {
+  order: 2;
+  font-size: var(--fs-caption);
+  line-height: 1.25;
+  font-weight: 400;
+  color: var(--rd-fg2);
+}
+
+.rd-top-titles > .rd-top-novel {
+  font-size: var(--fs-subhead);
+  line-height: 1.267;
+  font-weight: 600;
+  color: var(--rd-fg);
+}
+
+.rd-top > .rd-find {
+  padding: 0 0 0 4px;
+}
+
+.rd-top > .rd-find .rd-find-field {
+  height: 34px;
+  border-radius: 17px;
+}
+
+.rd-bottom {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 var(--gutter) max(calc(var(--safe-bottom) - 8px), 12px);
+}
+
+.rd-progress-row,
+.rd-tools,
+.rd-auto-row,
+.rd-progress-caption:not(:empty),
+.rd-jump-back {
+  background: var(--rd-glass);
+  box-shadow: var(--rd-glass-shadow);
+  -webkit-backdrop-filter: var(--rd-glass-filter);
+  backdrop-filter: var(--rd-glass-filter);
+}
+
+.rd-progress-row,
+.rd-tools {
+  height: 56px;
+  padding: 0 8px;
+  border-radius: 28px;
+}
+
+.rd-progress-row {
+  gap: 6px;
+}
+
+/* Track 4 pt with a white fill (in the reader's foreground colour on light pages), 26 pt white thumb. */
+.rd-slider {
+  --tint: var(--rd-fg);
+  margin: 0 6px;
+}
+
+.rd-slider::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, var(--rd-fg) var(--pct), color-mix(in srgb, var(--rd-fg) 22%, transparent) var(--pct));
+}
+
+.rd-slider::-webkit-slider-thumb {
+  width: 26px;
+  height: 26px;
+  margin-top: -11px;
+}
+
+.rd-tools {
+  align-items: center;
+  justify-content: space-around;
+  padding-top: 0;
+}
+
+.rd-tool {
+  position: relative;
+  justify-content: center;
+  width: 64px;
+  height: 46px;
+  padding: 0;
+  border-radius: 23px;
+}
+
+.rd-tool > span {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* The tool that is on sits on a fill circle (like the selected reading mode in the mockup). */
+.rd-tool.is-on {
+  background: color-mix(in srgb, var(--rd-fg) 16%, transparent);
+}
+
+.rd-auto-row {
+  align-self: center;
+  height: 48px;
+  padding: 0 6px 0 4px;
+  border-radius: 24px;
+}
+
+.rd-auto-play {
+  width: 38px;
+  height: 38px;
+}
+
+.rd-jump-row {
+  padding: 0;
+}
+
+.rd-jump-back {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 17px;
+}
+
+.rd-progress-caption {
+  align-self: center;
+  min-height: 0;
+  padding: 4px 12px;
+  border-radius: 12px;
+  color: var(--rd-fg);
+}
+
+.rd-progress-caption:empty {
+  display: none;
+}
+
+/* ===== 7. Settings / More menus (v1 .mlist, Settings home): grouped inset cards (§4 Lists) ===== */
+.mlist {
+  padding: 4px var(--gutter) 0;
+}
+
+.mgroup {
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--bg-2);
+}
+
+.mgroup + .mgroup {
+  margin-top: var(--sec-gap);
+  padding-top: 0;
+  border-top: 0;
+}
+
+.mrow {
+  position: relative;
+  gap: 12px;
+  height: auto;
+  min-height: 52px;
+  padding: 0 12px 0 16px;
+}
+
+/* Inset separator from the text, not the icon (iOS). */
+.mrow + .mrow::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 52px;
+  border-top: var(--hairline) solid var(--separator);
+}
+
+.mrow-icon {
+  flex: none;
+  width: 24px;
+  color: var(--tint);
+  opacity: 1;
+}
+
+.mrow-title {
+  font-size: var(--fs-body);
+  line-height: 1.294;
+  letter-spacing: -0.41px;
+}
+
+.mrow-title {
+  flex: 1 0 auto;
+}
+
+.mrow-value {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Section headers above a list: 13 pt uppercase secondary (§4), lined up with the text inside the cards. */
+.list-header {
+  font-size: var(--fs-footnote);
+  line-height: 1.385;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--label-2);
+}
+
+.list-header.sx-header {
+  padding: 6px calc(var(--gutter) + 16px) 8px;
+}
+
+/* ===== 8. ERO screens other than Home (panel.ts .tn-v views: pushed over the tab, and the Saved / Downloads /
+   History tabs built into their pane, .is-embedded) =====
+   The panel CSS is injected at runtime, so these win on specificity, not order. Only the ERO views (media-ui.ts
+   mediaPanel: test ids media-*); Voices, Developer and the other native panels keep their own look. The bar rules
+   are per kind (pushed: back circle; tab: large title, §8b); the content rules below cover both. */
+.tn-v.is-open:not(.is-embedded)[data-testid^="media-"] > .hd {
+  padding-inline: max(var(--gutter), var(--safe-left)) max(var(--gutter), var(--safe-right));
+}
+
+.tn-v.is-open:not(.is-embedded)[data-testid^="media-"] > .hd > .back,
+.tn-v.is-open:not(.is-embedded)[data-testid^="media-"] > .hd > .hd-r:not(:empty) {
+  min-height: 44px;
+  border-radius: 22px;
+  background: var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  color: var(--label);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
+
+.tn-v.is-open:not(.is-embedded)[data-testid^="media-"] > .hd > .back {
+  justify-content: center;
+  width: 44px;
+  padding: 0;
+}
+
+.tn-v.is-open:not(.is-embedded)[data-testid^="media-"] > .hd > .hd-r:not(:empty) {
+  min-width: 44px;
+  padding: 0 1px;
+}
+
+.tn-v.is-open:not(.is-embedded)[data-testid^="media-"] > .hd > .hd-r > button {
+  justify-content: center;
+  min-width: 42px;
+  padding: 0 4px;
+  color: var(--label);
+}
+
+.tn-v.is-open:not(.is-embedded)[data-testid^="media-"] > .hd > h1 {
+  font-size: var(--fs-body);
+  font-weight: 600;
+  letter-spacing: -0.41px;
+}
+
+/* Section headers over shelves/grids: 22/28 bold (§4); over a settings card: 13 pt uppercase secondary. */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .sec:not(:has(+ .card)) {
+  padding-inline: 4px;
+  color: var(--label);
+  font-size: var(--fs-title-2);
+  line-height: 1.273;
+  font-weight: 700;
+  letter-spacing: -0.022em;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .sec:has(+ .card),
+.sx-ero .sec.sec {
+  color: var(--label-2);
+  font-size: var(--fs-footnote);
+  line-height: 1.385;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+/* Kind pills (All / Videos / Photos / Both): 36 tall, fill, monochrome selection. */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-chip.tn-m-chip {
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 18px;
+  background: var(--fill);
+  font-weight: 600;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-chip.tn-m-chip.on {
+  background: var(--label);
+  color: var(--bg);
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-fbtn.tn-m-fbtn {
+  height: 40px;
+  width: 44px;
+  border-radius: 20px;
+  background: var(--fill);
+  color: var(--label);
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-fbtn.tn-m-fbtn.on {
+  background: var(--label);
+  color: var(--bg);
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-wbtn.tn-m-wbtn {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 20px;
+}
+
+/* The 20 pt page margin (§3.1); edge-to-edge rows bleed by the same amount. */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] > .body {
+  padding-inline: max(var(--gutter), var(--safe-left)) max(var(--gutter), var(--safe-right));
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-chips {
+  margin-inline: calc(-1 * var(--gutter));
+  padding-inline: var(--gutter);
+  scroll-padding-inline: var(--gutter);
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-chipwrap .tn-m-chips {
+  margin-right: 0;
+  padding-right: 8px;
+}
+
+/* ----- 8b. The ERO tabs built into their pane (Saved / Downloads / History: .tn-v.is-embedded) are root screens:
+   the bar row holds only the glass action capsule (History's Clear, 44 pt tall), the 34 pt large title starts the
+   content at the 20 pt margin (panel.ts .tn-v-lt), and the bar's 17 pt title fades in once it has scrolled away. */
+.tn-v.is-embedded[data-testid^="media-"] > .hd {
+  padding-inline: max(var(--gutter), var(--safe-left)) max(var(--gutter), var(--safe-right));
+}
+
+.tn-v.is-embedded[data-testid^="media-"] > .hd > h1 {
+  font-size: var(--fs-headline, 17px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.tn-v.is-embedded[data-testid^="media-"] > .hd > .hd-r:has(> :not([hidden])) {
+  min-height: 44px;
+  border-radius: 22px;
+  background: var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+}
+
+.tn-v.is-embedded[data-testid^="media-"] > .hd > .hd-r > button {
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 16px;
+  color: var(--label);
+  font-size: var(--fs-body, 17px);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.tn-v.is-embedded[data-testid^="media-"] > .hd > .hd-r > button[hidden] {
+  display: none;
+}
+
+.tn-v-lt {
+  padding: 2px 0 4px;
+}
+
+.tn-v-lt-title {
+  margin: 0;
+  font-size: var(--fs-large-title);
+  line-height: 1.206;
+  font-weight: 700;
+  letter-spacing: -0.028em;
+  color: var(--label);
+}
+
+/* The first header / pills under the large title sit at the §3.1 rhythm (not the bar-row offset). */
+.tn-v.is-embedded[data-testid^="media-"] > .body > .tn-v-lt + .sec {
+  margin-top: 16px;
+}
+
+/* History rows: a 44 pt delete button (was 40). */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-hdel {
+  width: 44px;
+  height: 44px;
+  margin-right: -10px;
+  color: var(--label-2);
+}
+
+/* Secondary buttons and pickers in the ERO views (Download All, Remove, Download on …): A pills, 36 tall, fill. */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-dlall .btn.btn,
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-dlsel {
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 18px;
+  background: var(--fill);
+  color: var(--label);
+  font-size: var(--fs-subhead, 15px);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-dlall .btn.btn .icon {
+  color: var(--tint);
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-dlall .btn.btn:disabled {
+  color: var(--label-3);
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-dlall .btn.btn:disabled .icon {
+  color: inherit;
+}
+
+/* Tile badges (§6 tile styles): 20 pt dark glass pills, 11.5 bold tabular white; the length pill moves clear of the
+   saved bookmark when both are on a tile. */
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] :is(.tn-m-badge, .tn-m-meta) {
+  top: 6px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.55);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-badge {
+  left: 6px;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-meta {
+  right: 6px;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile:has(.tn-m-tdl.on, .tn-m-tdl.run) .tn-m-meta,
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile:has(.tn-m-tsave.on) .tn-m-meta {
+  right: 38px;
+}
+
+:is(.tn-v.is-open:not(.is-embedded), .tn-v.is-embedded)[data-testid^="media-"] .tn-m-tile:has(.tn-m-tsave.on):has(.tn-m-tdl.on, .tn-m-tdl.run) .tn-m-meta {
+  right: 68px;
+}

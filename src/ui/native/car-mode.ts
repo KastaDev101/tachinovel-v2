@@ -10,11 +10,13 @@
  *  - Speed: a slider (0.5–2.5×, 0.05 steps) with preset chips (a chip snaps the slider; the slider lights up
  *    the chip it sits on), and "Voice volume" (0–150 %; a limiter keeps it clean above 100 %). Both are
  *    saved natively and apply to every voice (Nephis, Kokoro, the system voice, prepared audio).
+ *  - Sleep timer: Off / 15 / 30 / 45 / 60 min chips (NarrationPlugin.setOptions {sleepMinutes}: native pauses
+ *    listening when it runs out); the line above them counts down ("Pauses in 12 min").
  * Lock screen, Control Center, headphones and car Bluetooth controls work without this screen (native).
  * Opened from the mini player and from More › Listen.
  */
 import { sharedClient } from '../capacitor-client.ts';
-import { formatSpeed, presetFor, snapSpeed, SPEED_MAX, SPEED_MIN, SPEED_PRESETS, SPEED_STEP, VOLUME_MAX_PERCENT, volumePercent } from './listen-controls.ts';
+import { formatSpeed, presetFor, sleepChip, sleepLabel, SLEEP_PRESETS, snapSpeed, SPEED_MAX, SPEED_MIN, SPEED_PRESETS, SPEED_STEP, VOLUME_MAX_PERCENT, volumePercent } from './listen-controls.ts';
 import { Narration, type NarrationState } from './narration.ts';
 import { closeVoicePanels, icon } from './panel.ts';
 import { openVoicePicker, voiceLabel } from './voices-ui.ts';
@@ -114,6 +116,10 @@ export function installCarMode(): CarMode {
   /** Listen speed and "Voice volume" (saved natively, see listen-controls.ts). */
   let rate = 1;
   let volume = 1;
+  /** The sleep timer: its chip (minutes) and when native pauses listening (0 = off). Kept for the app's run, like native's. */
+  let sleepMin = 0;
+  let sleepUntil = 0;
+  const sleepOn = (): number => (sleepUntil > Date.now() ? sleepMin : 0);
   /** A slider is being dragged: nothing may touch it under the finger (its value or its element). */
   let dragging = false;
   /** Speed and volume go to native while dragging (~10/s) and on release. */
@@ -172,6 +178,8 @@ export function installCarMode(): CarMode {
       <div class="spd" role="group" aria-label="Speed presets">${SPEED_PRESETS.map((s) => `<button type="button" data-act="speed" data-v="${s}" class="${s === chip ? 'on is-selected' : ''}" aria-pressed="${s === chip}">${s}×</button>`).join('')}</div>
       <div class="lc-row"><label for="tn-volume">Voice volume</label><span class="lc-v" data-volume-val>${pct}%</span></div>
       <input id="tn-volume" type="range" class="lc-sld" data-act="volume" min="0" max="${VOLUME_MAX_PERCENT}" step="5" value="${pct}" aria-valuetext="${pct}%">
+      <div class="lc-row"><label>Sleep timer</label><span class="lc-v" data-sleep-val>${sleepLabel(sleepUntil, Date.now())}</span></div>
+      <div class="spd" role="group" aria-label="Sleep timer" data-testid="listen-sleep">${SLEEP_PRESETS.map((m) => `<button type="button" data-act="sleep" data-v="${m}" class="${m === sleepOn() ? 'on is-selected' : ''}" aria-pressed="${m === sleepOn()}">${sleepChip(m)}</button>`).join('')}</div>
     </div>`;
   }
 
@@ -196,6 +204,15 @@ export function installCarMode(): CarMode {
     const vv = root.querySelector('[data-volume-val]');
     if (vv) vv.textContent = `${volumePercent(volume)}%`;
     root.querySelector('[data-act="volume"]')?.setAttribute('aria-valuetext', `${volumePercent(volume)}%`);
+    const sl = root.querySelector('[data-sleep-val]');
+    const sleepText = sleepLabel(sleepUntil, Date.now());
+    if (sl && sl.textContent !== sleepText) sl.textContent = sleepText;
+    for (const b of root.querySelectorAll<HTMLElement>('[data-act="sleep"]')) {
+      const on = Number(b.dataset.v) === sleepOn();
+      b.classList.toggle('on', on);
+      b.classList.toggle('is-selected', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
   }
 
   /** Throttled to ~10/s while dragging; `final` (release) always sends the last value. */
@@ -310,6 +327,15 @@ export function installCarMode(): CarMode {
         void Narration.setVoiceSettings({ speed: rate }).catch(() => undefined);
         render();
         return;
+      case 'sleep': {
+        // Native pauses listening when the timer runs out (0 cancels it); the chip and the countdown follow here.
+        const m = Math.max(0, Number(el.dataset.v) || 0);
+        sleepMin = m;
+        sleepUntil = m > 0 ? Date.now() + m * 60_000 : 0;
+        void Narration.setOptions({ sleepMinutes: m }).catch(() => undefined);
+        reflectControls();
+        return;
+      }
       case 'seek': {
         if (!state.duration) return;
         const r = el.getBoundingClientRect();

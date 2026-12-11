@@ -154,11 +154,11 @@
  * 44-pt hit areas for compact controls (QA 2026-12-10). The control looks the same; a clear ::after grows the area
  * that takes the tap to at least 44 x 44, centred on it (sides that are already 44 or more stay as they are).
  */
-:is(.chip, .dc-btn, .sheet-close, .an-sort, .an-action:not(.is-seg), .mg-trial-btn, .mg-select-bar .btn-plain) {
+:is(.chip, .dc-btn, .sheet-close, .an-sort, .an-action:not(.is-seg), .mg-trial-btn, .mg-select-bar .btn-plain, .search-cancel, .an-chip, .tn-car .spd button, .tn-m-fbar button, .tn-m-fbtn) {
   position: relative;
 }
 
-:is(.chip, .dc-btn, .sheet-close, .an-sort, .an-action:not(.is-seg), .mg-trial-btn, .mg-select-bar .btn-plain)::after {
+:is(.chip, .dc-btn, .sheet-close, .an-sort, .an-action:not(.is-seg), .mg-trial-btn, .mg-select-bar .btn-plain, .search-cancel, .an-chip, .tn-car .spd button, .tn-m-fbar button, .tn-m-fbtn)::after {
   content: '';
   position: absolute;
   inset: min(0px, calc(50% - 22px));
@@ -189,6 +189,18 @@
 :is(.an-action.is-seg, .mg-src-groups) .segmented-thumb {
   top: 8px;
   bottom: 8px;
+}
+
+/* Diagnostics: "No problems logged" is a result, not a dead control, so it reads at secondary contrast (design audit 2026-12-11). */
+[data-testid='diagnostics-no-problems'] .row-title {
+  color: var(--label-2);
+}
+
+/* A switch row's explanation wraps instead of being cut off ("Show 18+ Titles" in Settings › Manhwa / Anime; design audit 2026-12-11). */
+.row-switch .row-subtitle {
+  overflow: visible;
+  white-space: normal;
+  text-overflow: clip;
 }
 
 /* Settings › Manhwa › Candidates: the explanation wraps instead of being cut off. */
@@ -281,4 +293,40 @@
   border: 0;
   background: none;
   color: var(--red, #ff3b30);
+}
+
+/*
+ * Reduce Motion (design audit 2026-12-11): v1's screens honour it through --dur-push, but the v2 sheets, overlays,
+ * players and gallery screens animate with their own transitions. With the setting on, every transition and one-shot
+ * animation finishes at once; spinners keep turning so loading still reads as loading.
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 1ms !important;
+    transition-delay: 0s !important;
+    scroll-behavior: auto !important;
+  }
+
+  :not(:is([class*='spin'], [class*='spin'] *, [class*='load'], [class*='skel'], [class*='shimmer'], .is-counting)) {
+    animation-duration: 1ms !important;
+    animation-delay: 0s !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
+/* Web Novels › Downloads › On This iPhone (novel-downloads-list.tsx), sized like Manhwa's. */
+.tn-novel-dl-cover {
+  flex: none;
+  width: 34px;
+  height: 51px;
+  border-radius: 6px;
+}
+
+/* A sheet is open: toasts show at the top instead, so they never sit over the sheet's own buttons (Remove from
+   Library, Save, Download…) while they fade. Found by the whole-app crawler (docs/qa/2026-12-11/BUTTONS.md). */
+body:has(.sheet-wrap:not(.is-closing)) .toast-host {
+  top: calc(var(--safe-top) + 8px);
+  bottom: auto;
 }

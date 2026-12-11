@@ -151,7 +151,8 @@ const PROBE = String.raw`(() => {
     P.hasLoAF = PerformanceObserver.supportedEntryTypes.includes('long-animation-frame');
   } catch (e) {}
   const clone = (o) => JSON.parse(JSON.stringify(o));
-  const top = () => { const v = document.querySelectorAll('.tn-v.is-open'); return v[v.length - 1] || null; };
+  // A pushed gallery screen, else the list in the shown ERO tab (Saved, Downloads, History are tabs).
+  const top = () => { const v = document.querySelectorAll('.tn-v.is-open, .tn-ero-pane.is-active .tn-v.is-embedded'); return v[v.length - 1] || null; };
   P.top = top;
   P.snap = () => ({ t: now(), nodes: document.getElementsByTagName('*').length, imgs: document.images.length, blobImgs: document.querySelectorAll('img[src^="blob:"]').length, videos: document.getElementsByTagName('video').length, slides: document.querySelectorAll('[data-slide]').length, tiles: document.querySelectorAll('.tn-m-tile[data-post],.tn-m-tile[data-x]').length, mut: (window.__qaProbe || {}).mutations || 0, heap: performance.memory ? performance.memory.usedJSHeapSize : null, io: clone(P.io), mo: clone(P.mo), dw: clone(P.dw), gbcr: P.gbcr, lt: P.lt.length, loaf: P.loaf.length, big: P.big.length });
   const vis = (el) => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth && r.width > 0; };
@@ -467,6 +468,12 @@ async function runEngine(engine: 'webkit' | 'chrome'): Promise<Json> {
     const snap = (): Promise<Snap> => page.evaluate<Snap>('window.__perf.snap()');
     const ev = <T>(expr: string): Promise<T> => page.evaluate<T>(expr);
     const back = async (): Promise<void> => {
+      if ((await page.locator('.tn-v.is-open').count()) === 0) {
+        // A list in an ERO tab (Saved, Downloads, History): back = the Home tab.
+        await page.locator('[data-testid="ero-tab-home"]').click().catch(() => undefined);
+        await sleep(700);
+        return;
+      }
       await page.locator('.tn-v.is-open').last().locator('.hd [data-act="close"]').first().click({ timeout: 3000 }).catch(() => undefined);
       await sleep(700);
     };
@@ -611,17 +618,17 @@ async function runEngine(engine: 'webkit' | 'chrome'): Promise<Json> {
     await settle();
     await back();
     await back();
-    phases.push(await phase('open: Saved (300 posts)', async () => withFrames(await ev<Json>(`window.__perf.open('[data-media-saved]')`))));
+    phases.push(await phase('open: Saved (300 posts)', async () => withFrames(await ev<Json>(`window.__perf.open('[data-testid="ero-tab-saved"]')`))));
     await settle();
     // 1b. Saved: scroll the whole list, then a tile save (the Saved watcher redraws the list).
     phases.push(await phase('scroll: Saved 300', async () => withFrames(await ev<Json>(`window.__perf.scroll({ target: 1, toEnd: true, speed: 3000, maxMs: 30000 })`))));
     phases.push(await phase('watcher: tile save inside Saved', async () => withFrames(await ev<Json>(`window.__perf.clickCost('.tn-m-grid .tn-m-tile [data-tsave]', 1500)`))));
     await settle();
     await back();
-    phases.push(await phase('open: Downloads (120)', async () => withFrames(await ev<Json>(`window.__perf.open('[data-media-downloads]', { tileSel: '.tn-m-tile[data-x]' })`))));
+    phases.push(await phase('open: Downloads (120)', async () => withFrames(await ev<Json>(`window.__perf.open('[data-testid="ero-tab-downloads"]', { tileSel: '.tn-m-tile[data-x]' })`))));
     await settle();
     await back();
-    phases.push(await phase('open: History (120)', async () => withFrames(await ev<Json>(`window.__perf.open('[data-media-history]', { tileSel: '[data-hidx]' })`))));
+    phases.push(await phase('open: History (120)', async () => withFrames(await ev<Json>(`window.__perf.open('[data-testid="ero-tab-recent"]', { tileSel: '[data-hidx]' })`))));
     await settle();
     await back();
 

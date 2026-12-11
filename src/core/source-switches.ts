@@ -51,9 +51,19 @@ export class SourceSwitches {
     }
   }
 
-  /** The list in the file now, or null when it is missing or unreadable. */
-  private async read(): Promise<string[] | null> {
-    const text = await this.store.readText(this.path).catch(() => null);
+  /**
+   * The list in the file now, or null when it is missing or unreadable. `strict` (right before a write): a file that
+   * can't be read right now (iCloud offline, not downloaded yet) is an error, never an empty list, or one switch would
+   * turn every other source back on (QA track 4).
+   */
+  private async read(strict = false): Promise<string[] | null> {
+    let text: string | null;
+    try {
+      text = await this.store.readText(this.path);
+    } catch (err) {
+      if (!strict) return null;
+      throw Object.assign(new Error(`Couldn't read the source switches right now (${err instanceof Error ? err.message : String(err)}). Try again.`), { code: 'STORAGE', retryable: true });
+    }
     if (!text) return null;
     try {
       const parsed = JSON.parse(text) as { schemaVersion?: unknown; disabled?: unknown };
@@ -68,7 +78,7 @@ export class SourceSwitches {
     if (typeof id !== 'string' || !id) throw Object.assign(new Error('sourceId is required'), { code: 'INVALID_ARGS' });
     await this.disabled();
     return this.queue(async () => {
-      const set = new Set((await this.read()) ?? this.value ?? []);
+      const set = new Set((await this.read(true)) ?? this.value ?? []);
       if (on === false) set.add(id);
       else set.delete(id);
       return cleanIds([...set]);

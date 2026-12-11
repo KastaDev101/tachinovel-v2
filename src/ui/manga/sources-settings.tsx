@@ -145,7 +145,13 @@ function SourceRow(props: { s: MangaSource; editing: boolean; trial?: boolean })
         {props.editing || props.trial ? null : <Icon name="safari" size={18} class="mg-src-browse" />}
       </button>
       {!props.editing && !props.trial && <PreferredStar s={s} />}
-      {!props.editing && (props.trial ? <TrialButtons s={s} /> : <Switch checked={on} onChange={(on2) => setMangaSourceEnabled(s.id, on2)} label={`Use ${s.name}`} />)}
+      {!props.editing &&
+        (props.trial ? (
+          <TrialButtons s={s} />
+        ) : (
+          // A candidate already kept or dropped: the switch is that verdict (one truth: badge, count and switch agree).
+          <Switch checked={on} onChange={(on2) => (s.trial && v ? void setTrialVerdict(s.id, on2 ? 'keep' : 'drop').catch(() => setMangaSourceEnabled(s.id, on2)) : setMangaSourceEnabled(s.id, on2))} label={`Use ${s.name}`} />
+        ))}
     </div>
   );
 }

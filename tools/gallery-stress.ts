@@ -69,7 +69,8 @@ const PROBE = String.raw`(() => {
   P.start = () => { P.frames = []; P.rec = true; };
   P.stop = () => { P.rec = false; const f = P.frames.slice().sort((a, b) => a - b); const sum = f.reduce((a, b) => a + b, 0);
     return { n: f.length, max: Math.round(f[f.length - 1] || 0), p95: Math.round(f[Math.floor(f.length * 0.95)] || 0), over34: f.filter((x) => x > 34).length, over50: f.filter((x) => x > 50).length, over100: f.filter((x) => x > 100).length, blockedMs: Math.round(f.filter((x) => x > 50).reduce((a, b) => a + b - 16.7, 0)), spanMs: Math.round(sum) }; };
-  const top = () => { const v = document.querySelectorAll('.tn-v.is-open'); return v[v.length - 1] || null; };
+  // A pushed gallery screen, else the list in the shown ERO tab (Saved, Downloads, History are tabs).
+  const top = () => { const v = document.querySelectorAll('.tn-v.is-open, .tn-ero-pane.is-active .tn-v.is-embedded'); return v[v.length - 1] || null; };
   P.top = top;
   P.snap = () => { let dec = 0, loaded = 0; for (const im of document.images) if (im.complete && im.naturalWidth) { loaded++; dec += im.naturalWidth * im.naturalHeight * 4; }
     const ids = [...((top() || document).querySelectorAll('.tn-m-tile[data-post],.tn-m-tile[data-x]'))].map((e) => e.dataset.post || e.dataset.x);
@@ -202,6 +203,9 @@ async function main(): Promise<void> {
         if (!closed) await page.keyboard.press('Escape');
         await sleep(600);
       }
+      // ERO › Home tab (Saved, Downloads and History are tabs beside it).
+      if ((await page.locator('[data-testid="ero-tab-home"][aria-selected="true"]').count()) === 0) await page.locator('[data-testid="ero-tab-home"]').click().catch(() => undefined);
+      await sleep(300);
     };
     const scrollBottom = async (times: number, gap = 700): Promise<number[]> => {
       const tiles: number[] = [];
@@ -379,7 +383,7 @@ async function main(): Promise<void> {
     // 8. Saved 5,000, Downloads 1,000, History 300.
     await scenario('saved:open', async (r) => {
       await toHome();
-      const res = await run('[data-media-saved]', { sel: '.tn-m-tile[data-x]', min: 1, newScreen: true }, 60_000);
+      const res = await run('[data-testid="ero-tab-saved"]', { sel: '.tn-m-tile[data-x]', min: 1, newScreen: true }, 60_000);
       r.ms = res.ms;
       await sleep(2000);
     });
@@ -401,13 +405,13 @@ async function main(): Promise<void> {
     });
     await scenario('downloads:open', async (r) => {
       await toHome();
-      const res = await run('[data-media-downloads]', { sel: '.tn-m-tile', min: 1, newScreen: true }, 60_000);
+      const res = await run('[data-testid="ero-tab-downloads"]', { sel: '.tn-m-tile', min: 1, newScreen: true }, 60_000);
       r.ms = res.ms;
       await sleep(2000);
     });
     await scenario('history:open', async (r) => {
       await toHome();
-      const res = await run('[data-media-history]', { sel: 'img, .tn-m-tile, [data-post]', min: 1, newScreen: true }, 30_000);
+      const res = await run('[data-testid="ero-tab-recent"]', { sel: 'img, .tn-m-tile, [data-post]', min: 1, newScreen: true }, 30_000);
       r.ms = res.ms;
       await sleep(1500);
     });
@@ -415,7 +419,7 @@ async function main(): Promise<void> {
     // 9. Watch (mixed feed over every source; ids collide across sources) and swipes.
     await scenario('watch:open', async (r) => {
       await toHome();
-      const res = await run('[data-media-watch]', { sel: '[data-slide]', min: 1, newScreen: true }, 60_000);
+      const res = await run('[data-testid="ero-tab-watch"]', { sel: '[data-slide]', min: 1, newScreen: true }, 60_000);
       r.ms = res.ms;
       await sleep(2000);
     });

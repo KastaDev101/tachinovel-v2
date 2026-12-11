@@ -213,7 +213,7 @@ export function MigrateSearch(props: { adapter: MigrateAdapter; from: MigrateFro
             <span>Searching {plural(results.size - done, 'source')}…</span>
           </div>
         )}
-        {!searching && ranked.length === 0 && failed.length === 0 && <EmptyState icon="magnifyingglass" title="No Results" message={`No source has anything called “${query}”. Try a shorter or different title.`} testId="migrate-no-results" />}
+        {!searching && ranked.length === 0 && failed.length === 0 && <EmptyState icon="magnifyingglass" title="No Results" message={`No other source has anything called “${query}”. Try a shorter or different title.`} testId="migrate-no-results" />}
         {failed.length > 0 && (
           <Section header="Couldn’t search">
             {failed.map((t) => {

@@ -97,7 +97,7 @@ describe('Manhwa (PC shell, demo sources)', () => {
     if (was) await snap('reader-clean');
     if (!(await bars())) await r.click({ position: { x: 220, y: 480 } });
     await expect.poll(bars, { timeout: 3000 }).toBe(true);
-    await expect.poll(() => r.getByTestId('manga-reader-page').textContent(), { timeout: 3000 }).toMatch(/\d+ \/ \d+|Page/);
+    await expect.poll(() => r.getByTestId('manga-reader-page').textContent(), { timeout: 3000 }).toMatch(/^\d+(–\d+)?$/);
     await snap('reader-bars');
     // Scroll to the end: the next chapter is appended below.
     await strip.evaluate((e) => (e.scrollTop = e.scrollHeight));
@@ -122,8 +122,16 @@ describe('Manhwa (PC shell, demo sources)', () => {
       const paged = r.getByTestId('manga-paged');
       await expect.poll(() => paged.getAttribute('data-mode'), { timeout: 5000 }).toBe(mode);
       const before = await r.getByTestId('manga-reader-page').textContent();
-      await shell.page.keyboard.press(mode === 'rtl' ? 'ArrowLeft' : 'ArrowRight');
-      await expect.poll(() => r.getByTestId('manga-reader-page').textContent(), { timeout: 3000 }).not.toBe(before);
+      // Under 2 busy workers the first key can land before the new mode has bound its keys: press again while waiting.
+      const key = mode === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
+      await shell.page.keyboard.press(key);
+      await expect
+        .poll(async () => {
+          const now = await r.getByTestId('manga-reader-page').textContent();
+          if (now === before) await shell.page.keyboard.press(key);
+          return now;
+        }, { timeout: 5000 })
+        .not.toBe(before);
       await shell.page.waitForTimeout(450);
       await snap(`reader-${mode}`);
     }

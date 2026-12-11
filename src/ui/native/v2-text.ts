@@ -58,7 +58,7 @@ export const V2_WHATS_NEW: WhatsNewRelease[] = [
         icon: 'clock.arrow.circlepath',
         color: 'var(--blue)',
         title: 'Bring your library along',
-        detail: 'More › Backup & Restore › Restore from Files… reads a backup from the previous version: library, progress and settings.',
+        detail: 'Settings › Backup & Restore › Restore from Files… reads a backup from the previous version: library, progress and settings.',
       },
       {
         icon: 'folder',

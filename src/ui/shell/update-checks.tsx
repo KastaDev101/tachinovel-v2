@@ -6,28 +6,26 @@
  */
 import type { VNode } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { Section, SelectRow, SwitchRow } from '@v1/ui/components/controls.tsx';
+import { CheckRow, Section, SelectRow, SwitchRow } from '@v1/ui/components/controls.tsx';
 import { errorToast } from '@v1/ui/state/toast.ts';
 import { callCore } from '../capacitor-client.ts';
+import { UPDATE_INTERVAL_OPTIONS } from './update-intervals.ts';
 
 export interface UpdateCheckSettings {
   enabled: boolean;
   intervalHours: number;
   wifiOnly: boolean;
   ongoingOnly: boolean;
+  /** Older cores lack these three (then their rows are hidden). */
+  skipUnstarted?: boolean;
+  skipUnread?: boolean;
+  /** Manhwa category ids never checked ('' = Default). */
+  skipCategories?: string[];
 }
 
-/** The core's steps (UPDATE_INTERVALS_H): 4 h is Web Novels' own background pacing, the shortest iOS is asked for. */
-export const UPDATE_INTERVAL_OPTIONS: readonly { value: string; label: string }[] = [
-  { value: '4', label: 'Every 4 Hours' },
-  { value: '6', label: 'Every 6 Hours' },
-  { value: '12', label: 'Every 12 Hours' },
-  { value: '24', label: 'Daily' },
-  { value: '48', label: 'Every 2 Days' },
-  { value: '168', label: 'Weekly' },
-];
 
-export function UpdateChecksSection(props: { section: 'manga' | 'anime'; testPrefix: string }): VNode | null {
+/** `categories`: Manhwa's (Default is added here), for Skip Categories; Anime's lists have their own switch. */
+export function UpdateChecksSection(props: { section: 'manga' | 'anime'; testPrefix: string; categories?: readonly { id: string; name: string }[] }): VNode | null {
   const [s, setS] = useState<UpdateCheckSettings | null>(null);
   const manga = props.section === 'manga';
   useEffect(() => {
@@ -51,10 +49,14 @@ export function UpdateChecksSection(props: { section: 'manga' | 'anime'; testPre
       });
   };
   const what = manga ? 'chapters' : 'episodes';
+  const skipCats = s.skipCategories ?? [];
+  const cats = props.categories ? [{ id: '', name: 'Default' }, ...props.categories] : [];
+  const toggleCat = (id: string): void => patch({ skipCategories: skipCats.includes(id) ? skipCats.filter((c) => c !== id) : [...skipCats, id] });
   return (
+    <>
     <Section
       header="Update Checks"
-      footer={`Checks your library for new ${what} while the app is closed and sends one notification with the total. iOS picks the exact times; sources that are off are skipped. Pull down on ${manga ? 'Updates' : 'New Episodes'} to check now.`}
+      footer={`Checks your library for new ${what} while the app is closed and sends one notification with the total (it arrives quietly in Notification Center unless banners are on in iOS Settings › Notifications › TachiNovel). iOS picks the exact times; sources that are off are skipped${manga ? '' : ', and so are lists with Check for New Episodes off (Anime › More › Lists)'}. Pull down in the Library to check now.`}
     >
       <SwitchRow title="Check in the Background" checked={s.enabled} onChange={(v) => patch({ enabled: v })} testId={`${props.testPrefix}-upd-enabled`} />
       {s.enabled && (
@@ -70,6 +72,32 @@ export function UpdateChecksSection(props: { section: 'manga' | 'anime'; testPre
         onChange={(v) => patch({ ongoingOnly: v })}
         testId={`${props.testPrefix}-upd-ongoing`}
       />
+      {s.skipUnstarted !== undefined && (
+        <SwitchRow
+          title={manga ? 'Skip Series Not Started' : 'Skip Shows Not Started'}
+          subtitle={manga ? 'Nothing read or opened yet' : 'Nothing watched yet'}
+          checked={s.skipUnstarted}
+          onChange={(v) => patch({ skipUnstarted: v })}
+          testId={`${props.testPrefix}-upd-unstarted`}
+        />
+      )}
+      {s.skipUnread !== undefined && (
+        <SwitchRow
+          title={manga ? 'Skip Series With Unread Chapters' : 'Skip Shows With Episodes Left'}
+          subtitle="Checked again once you catch up"
+          checked={s.skipUnread}
+          onChange={(v) => patch({ skipUnread: v })}
+          testId={`${props.testPrefix}-upd-unread`}
+        />
+      )}
     </Section>
+    {manga && s.skipCategories !== undefined && cats.length > 1 && (
+      <Section header="Don’t Check These Categories" footer="Series only in checked categories are skipped by the background check and by pulling down in the Library. A series in several categories is skipped only when all of them are checked.">
+        {cats.map((c) => (
+          <CheckRow key={c.id || 'default'} variant="checkbox" title={c.name} checked={skipCats.includes(c.id)} onClick={() => toggleCat(c.id)} testId={`${props.testPrefix}-upd-skipcat-${c.id || 'default'}`} />
+        ))}
+      </Section>
+    )}
+    </>
   );
 }

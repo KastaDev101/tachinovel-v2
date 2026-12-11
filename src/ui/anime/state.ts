@@ -3,7 +3,7 @@
  * it before the Anime screens (a separate script, lazy.tsx) have loaded, and those screens use the same signals.
  */
 import { computed, signal } from '@preact/signals';
-import type { AnimeLibraryEntry, AnimeSourceInfo } from '../../core/anime/contract.ts';
+import type { AnimeLibraryEntry, AnimeListInfo, AnimeSourceInfo } from '../../core/anime/contract.ts';
 
 export const ANIME_DEMO_KEY = 'tachinovel.v2.anime.demoOn';
 
@@ -20,6 +20,8 @@ export const animeDemo = signal(demoSaved());
 /** The user's Demo Sources switch (not the no-engine fallback). */
 export const animeDemoChosen = signal(demoSaved());
 export const animeLibrary = signal<AnimeLibraryEntry[] | null>(null);
+/** The library's lists in tab order (Anime › More › Lists), loaded with the library. */
+export const animeLists = signal<AnimeListInfo[] | null>(null);
 export const animeSources = signal<AnimeSourceInfo[] | null>(null);
 /** New episodes found since the Library was last on screen (the Library tab's dot). */
 export const animeNewEpisodes = signal(0);

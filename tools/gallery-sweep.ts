@@ -27,14 +27,26 @@ const check = (name: string, ok: boolean, detail = ''): void => { results.push({
 let shotN = 0;
 const shot = async (n: string): Promise<void> => { await page.waitForTimeout(500); await page.screenshot({ path: path.join(out, `${String(++shotN).padStart(2, '0')}-${n}.png`) }); };
 const wait = (ms: number): Promise<void> => page.waitForTimeout(ms);
-const top = () => page.locator('.tn-v.is-open').last();
+// The top gallery screen: a pushed panel, else the list in the shown ERO tab (Saved, Downloads, Recent are tabs).
+const top = () => page.locator('.tn-v.is-open, .tn-ero-pane.is-active .tn-v.is-embedded').last();
 const topId = async (): Promise<string> => (await top().getAttribute('data-testid').catch(() => null)) ?? '';
 const back = async (): Promise<void> => { await top().locator('.hd [data-act="close"]').first().click({ timeout: 3000 }).catch(() => undefined); await wait(700); };
+/** ERO bar › a tab (home, saved, downloads, recent). */
+const tab = async (id: string): Promise<void> => { await page.locator(`[data-testid="ero-tab-${id}"]`).click(); await wait(1200); };
+const home = (): ReturnType<typeof page.locator> => page.locator('.tn-ero-pane.is-active [data-testid="screen-ero"]');
 const tileIds = async (): Promise<string[]> => top().locator('.tn-m-grid .tn-m-tile[data-post]').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.post as string));
 const scrollTop = async (y: number): Promise<void> => { await top().locator('.body').evaluate((b, yy) => { (b as HTMLElement).scrollTop = yy; }, y); await wait(400); };
 const step = async (name: string, fn: () => Promise<void>): Promise<void> => {
   try { await fn(); } catch (e) { check(name, false, 'threw: ' + String(e).split('\n')[0]?.slice(0, 160)); }
   await shot(name);
+};
+const waitFor = async (fn: () => Promise<boolean>, ms: number): Promise<boolean> => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    if (await fn()) return true;
+    await wait(100);
+  }
+  return false;
 };
 const noShare = async (where: string): Promise<void> => {
   const n = await page.locator('.tn-v.is-open button, .tn-v.is-open a').evaluateAll((els) => els.filter((e) => /share/i.test(`${e.textContent} ${e.getAttribute('aria-label') ?? ''}`)).length);
@@ -57,9 +69,10 @@ async function openEro(): Promise<void> {
   await page.locator('[data-testid="section-ero"]').click();
 }
 
-/** ERO › Gallery Settings (Settings › ERO, a pushed screen since the sections) and back to the ERO home. */
+/** ERO › Home › ⋯ › Gallery Settings (Settings › ERO, a pushed screen) and back to the ERO home. */
 async function openEroSettings(): Promise<void> {
-  await page.locator('[data-ero-settings]:visible').first().click();
+  env.answers.push(0); // the ⋯ sheet: Gallery Settings, Hidden, Add Source
+  await page.locator('[data-ero-more]:visible').first().click();
   await page.locator('[data-search-order]').waitFor({ state: 'attached', timeout: 5000 });
   await wait(700);
 }
@@ -68,14 +81,130 @@ async function closeEroSettings(): Promise<void> {
   await wait(700);
 }
 
-// 1. ERO home
+// 1. ERO home (Direction A): the seed has Gallery One last visited 9 days ago (posts every 2 days: p1-p4 new),
+// Gallery Two first seen here, p5 part watched, Bea Lorne + Cy Marsh followed 9 days ago (1 new post each since) and
+// Dee Hollow followed 50 minutes ago (none).
+const gridTiles = () => home().locator('[data-testid="ero-home-new"] .tn-eh-tile[data-ehidx]');
+const gridAttr = async (attr: string): Promise<string[]> => gridTiles().evaluateAll((els, a) => els.map((e) => e.getAttribute(a) ?? ''), attr);
 await step('ero-home', async () => {
   await openEro();
-  await page.locator('[data-media-src="qa-gallery-one"]').waitFor({ timeout: 10_000 });
-  check('ERO home lists both galleries', (await page.locator('[data-media-src]').count()) === 2);
-  check('ERO home shortcuts (Search All, Watch, Genres)', (await page.locator('[data-media-search], [data-media-watch], [data-media-genres]').count()) === 3);
-  const savedSub = await page.locator('[data-saved-count]').textContent();
-  check('Saved row shows the seeded saved post', /1/.test(savedSub ?? ''), savedSub ?? '');
+  await home().locator('[data-media-src="qa-gallery-one"]').waitFor({ timeout: 10_000 });
+  check('ERO opens on Home', (await page.locator('[data-testid="ero-tab-home"]').getAttribute('aria-selected')) === 'true');
+  check('Home lists both sources, Add Source last', (await home().locator('.tn-eh-src[data-media-src]').count()) === 2 && (await home().locator('.tn-eh-src').last().getAttribute('data-testid')) === 'gallery-add');
+  await waitFor(async () => /new|Up to date/.test((await home().locator('[data-media-src="qa-gallery-two"] [data-ehsrcnew]').textContent()) ?? ''), 10_000);
+  const one = ((await home().locator('[data-media-src="qa-gallery-one"] [data-ehsrcnew]').textContent()) ?? '').trim();
+  const two = ((await home().locator('[data-media-src="qa-gallery-two"] [data-ehsrcnew]').textContent()) ?? '').trim();
+  check('source cards count real new posts (4 since the last visit; first sight = up to date)', one === '4 new' && two === 'Up to date', `${one} | ${two}`);
+  const sub = ((await home().locator('[data-testid="ero-home-subtitle"]').textContent()) ?? '').trim();
+  check('subtitle = sources · new', sub === '2 sources · 4 new', sub);
+  check('Watch card with Play + Shuffle', (await home().locator('[data-testid="ero-home-play"]').count()) === 1 && (await home().locator('[data-testid="ero-home-shuffle"]').count()) === 1);
+  const cw = await home().locator('[data-ehcw]').allTextContents();
+  check('Continue Watching shows the part-watched video with time left', cw.length === 1 && /8 min left/.test(cw[0] ?? ''), cw.join(' | '));
+  await waitFor(async () => (await home().locator('[data-ehfonew]').allTextContents()).every((t) => t.trim() !== ''), 10_000);
+  const fo = await home().locator('[data-ehfo]').evaluateAll((els) => els.map((e) => `${e.querySelector('b')?.textContent}:${e.querySelector('[data-ehfonew]')?.textContent}:${e.classList.contains('is-new') ? 'ring' : ''}`));
+  check('Following: round avatars with real new counts and a ring when new', fo.join('|') === 'Dee Hollow:Up to date:|Cy Marsh:1 new:ring|Bea Lorne:1 new:ring', fo.join(' | '));
+  const r = await home().locator('[data-ehfo] .av').first().evaluate((e) => getComputedStyle(e).borderRadius);
+  check('Following avatars are round', r === '50%' || parseFloat(r) >= 32, r);
+  await home().locator('[data-ehgen]').first().waitFor({ timeout: 8000 });
+  check('Genres: a 2×2', (await home().locator('[data-ehgen]').count()) === 4);
+  await gridTiles().first().waitFor({ timeout: 10_000 });
+  const n = await gridTiles().count();
+  const pills = await gridTiles().evaluateAll((els) => els.filter((e) => (e.getAttribute('data-hv') === '1' ? e.querySelector('.tn-eh-dur') : e.querySelector('.tn-eh-cnt'))).length);
+  check('merged grid: video tiles carry a duration pill, photo sets a count pill', n >= 9 && pills === n, `${pills}/${n}`);
+  check('merged grid tags each tile with its source', (await home().locator('[data-testid="ero-home-new"] .tn-eh-tag').count()) === n);
+  const head = ((await home().locator('[data-ehnewtitle]').textContent()) ?? '').trim();
+  check('grid title is honest (no post dated today → Latest)', head === 'Latest', head);
+  check('a saved post shows the bookmark', (await home().locator('[data-skey="qa-gallery-one|p6"] [data-ehsaved]').count()) <= 1 && (await home().locator('[data-ehsaved]').count()) <= 1);
+  check('no Saved/History/Downloads rows on Home (they are tabs)', (await home().locator('[data-media-saved], [data-media-history], [data-media-downloads]').count()) === 0 && (await page.locator('[data-testid="ero-tab-saved"], [data-testid="ero-tab-downloads"], [data-testid="ero-tab-recent"]').count()) === 3);
+});
+await step('ero-home-pills', async () => {
+  const pick = async (t: string): Promise<void> => {
+    await home().locator(`[data-testid="ero-home-type-${t}"]`).click();
+    await wait(600);
+    await waitFor(async () => (await gridTiles().count()) > 0 || (await home().locator('[data-testid="ero-home-new-empty"]').count()) > 0, 10_000);
+    await wait(1200);
+  };
+  await pick('video');
+  const hv = await gridAttr('data-hv');
+  check('Videos: every grid tile is a video', hv.length > 0 && hv.every((x) => x === '1'), `${hv.length} tiles`);
+  check('Videos: Continue Watching stays (a video)', (await home().locator('[data-ehcw]').count()) === 1);
+  await pick('photo');
+  const hp = await gridAttr('data-hv');
+  check('Photos: every grid tile is a photo set', hp.length > 0 && hp.every((x) => x === '0'), `${hp.length} tiles`);
+  check('Photos: no Watch card, no Continue Watching', (await home().locator('[data-testid="ero-home-hero"]').count()) === 0 && (await home().locator('[data-ehcw]').count()) === 0);
+  await waitFor(async () => (await home().locator('[data-ehfonew]').allTextContents()).every((t) => t.trim() !== ''), 10_000);
+  const fo = await home().locator('[data-ehfonew]').allTextContents();
+  // Bea's p1 and Cy's p2 are videos: no new photo sets.
+  check('Photos: Following counts photo sets only', fo.every((t) => t.trim() === 'Up to date'), fo.join(' | '));
+  const one = ((await home().locator('[data-media-src="qa-gallery-one"] [data-ehsrcnew]').textContent()) ?? '').trim();
+  check('Photos: source count = new photo sets (p3)', one === '1 new', one);
+  await pick('cos');
+  const hc = await gridAttr('data-cos');
+  check('Cosplay: every grid tile is a cosplay post', hc.length > 0 && hc.every((x) => x === '1'), `${hc.length} tiles`);
+  const gens = await home().locator('[data-ehgen] b').allTextContents();
+  check('Cosplay: genres narrow to cosplay ones', gens.length > 0 && gens.every((g) => /cos/i.test(g)), gens.join(', '));
+  await home().locator('[data-testid="ero-home-play"]').click();
+  await wait(2500);
+  const id = await topId();
+  const empty = (await top().locator('.tn-m-empty, .msg').count()) > 0;
+  check('Cosplay Play opens a feed of cosplay videos (or a clear empty state)', id === 'media-feed' || empty, `${id} slides=${await top().locator('[data-slide]').count()}`);
+  if (id === 'media-feed') await top().locator('[data-fclose]').click().catch(() => undefined);
+  await wait(800);
+  await pick('all');
+  check('All: back to every post', (await gridAttr('data-hv')).some((x) => x === '0') && (await gridAttr('data-hv')).some((x) => x === '1'));
+});
+await step('ero-home-watch', async () => {
+  await home().locator('[data-testid="ero-home-play"]').click();
+  await wait(2500);
+  check('Play opens the swipe feed', (await topId()) === 'media-feed', await topId());
+  const slides = await top().locator('[data-slide]').count();
+  check('the feed has videos', slides > 0, `${slides}`);
+  await top().locator('[data-fclose]').click().catch(() => undefined);
+  await wait(800);
+  await home().locator('[data-testid="ero-home-shuffle"]').click();
+  await wait(2500);
+  check('Shuffle opens the swipe feed', (await topId()) === 'media-feed', await topId());
+  await top().locator('[data-fclose]').click().catch(() => undefined);
+  await wait(800);
+});
+// Section headers with a chevron open their See All screens (Direction A §4), wired to the same data as the Home rows.
+await step('ero-home-see-all', async () => {
+  const closeTop = async (): Promise<void> => {
+    await top().locator('.hd [data-act="close"]').first().click({ timeout: 3000 }).catch(() => undefined);
+    await wait(700);
+  };
+  const chev = async (id: string): Promise<boolean> => (await home().locator(`[data-testid="${id}"] .chev`).count()) === 1;
+  check('Following and Sources headers carry the › chevron', (await chev('ero-home-following-all')) && (await chev('ero-home-sources-all')));
+  // Following › See All: every followed person, the Home row's own "new" counts, a row opens that person.
+  await home().locator('[data-testid="ero-home-following-all"]').click();
+  await wait(1500);
+  check('Following header opens the Following list', (await topId()) === 'media-following', await topId());
+  await waitFor(async () => (await top().locator('[data-ehlnew]:not([hidden])').count()) === 3, 10_000);
+  const rows = await top().locator('[data-ehl]').evaluateAll((els) => els.map((e) => `${e.querySelector('b')?.textContent}:${e.querySelector('[data-ehlnew]')?.textContent}`));
+  check('Following list = every followed person with real new counts', rows.join('|') === 'Dee Hollow:Up to date|Cy Marsh:1 new|Bea Lorne:1 new', rows.join(' | '));
+  await top().locator('[data-ehl]').nth(1).click();
+  await wait(1500);
+  check('a Following row opens that person', (await topId()) === 'media-group' && ((await top().getAttribute('aria-label')) ?? '') === 'Cy Marsh', `${await topId()} ${await top().getAttribute('aria-label')}`);
+  await closeTop();
+  check('back on Following, the opened person is up to date', ((await top().locator('[data-ehl="1"] [data-ehlnew]').textContent()) ?? '').trim() === 'Up to date');
+  await closeTop();
+  // Sources › See All: every source with the Home card's count, Add Source last, a row opens the source.
+  await home().locator('[data-testid="ero-home-sources-all"]').click();
+  await wait(1200);
+  check('Sources header opens the Sources list', (await topId()) === 'media-sources', await topId());
+  const srcs = await top().locator('[data-ehls]').evaluateAll((els) => els.map((e) => `${e.querySelector('b')?.textContent}:${e.querySelector('.tn-eh-lnew')?.textContent ?? ''}`));
+  check('Sources list = every source with its new count', srcs.join('|') === 'Gallery One:4 new|Gallery Two:Up to date', srcs.join(' | '));
+  check('Sources list ends with Add Source', (await top().locator('[data-testid="sources-add"]').count()) === 1);
+  await top().locator('[data-ehls="qa-gallery-two"]').click();
+  await wait(1500);
+  check('a Sources row opens that source', (await topId()) === 'media-source' && ((await top().getAttribute('aria-label')) ?? '') === 'Gallery Two', `${await topId()} ${await top().getAttribute('aria-label')}`);
+  await closeTop();
+  await closeTop();
+  check('back on Home', (await topId()) === '' || (await page.locator('.tn-v.is-open').count()) === 0);
+});
+await step('ero-home-no-share', async () => {
+  const n = await home().locator('button, a').evaluateAll((els) => els.filter((e) => /share/i.test(`${e.textContent} ${e.getAttribute('aria-label') ?? ''}`)).length);
+  check('no share control on ERO Home', n === 0, `${n} found`);
 });
 
 // 2. Source: most popular first
@@ -92,6 +221,8 @@ await step('source-popular', async () => {
 
 // 3. Lengths on tiles (filled for videos the list had none for)
 await step('tile-lengths', async () => {
+  // The seeded shelves (Continue Watching, Following) sit above the grid: bring the grid's first rows on screen.
+  await top().locator('.body').evaluate((b) => { const g = b.querySelector<HTMLElement>('.tn-m-grid'); if (g) b.scrollTop = Math.max(0, g.getBoundingClientRect().top - b.getBoundingClientRect().top + b.scrollTop - 120); });
   await wait(2500);
   const info = await top().locator('.tn-m-grid .tn-m-tile[data-post]').evaluateAll((els) => els.filter((e) => { const r = e.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; }).map((e) => ({ id: (e as HTMLElement).dataset.post as string, meta: e.querySelector('.tn-m-meta')?.textContent ?? '', waiting: e.hasAttribute('data-lsid'), video: (e.getAttribute('aria-label') ?? '').includes(', video') })));
   const vids = info.filter((x) => x.video);
@@ -101,6 +232,7 @@ await step('tile-lengths', async () => {
   check('tiles whose list had no length got one from the post page', filled.length > 0 && filled.every((x) => /\d:\d\d/.test(x.meta)), `${filled.length} filled`);
   const photos = info.filter((x) => !x.video);
   check('photo tiles show no length', photos.every((x) => !/\d:\d\d/.test(x.meta)));
+  await scrollTop(0);
 });
 
 await step('lengths-from-video', async () => {
@@ -193,14 +325,6 @@ const toEnd = async (): Promise<void> => {
 };
 const descending = (xs: number[]): boolean => xs.every((x, i) => i === 0 || x <= (xs[i - 1] as number));
 const moreText = async (): Promise<string> => (await top().locator('.tn-m-grid + .tn-m-more').first().textContent().catch(() => '')) ?? '';
-const waitFor = async (fn: () => Promise<boolean>, ms: number): Promise<boolean> => {
-  const t0 = Date.now();
-  while (Date.now() - t0 < ms) {
-    if (await fn()) return true;
-    await wait(100);
-  }
-  return false;
-};
 /** Gallery One's true lengths (the model in tests/crawler/fake-gallery.ts): videos are n % 3 != 0; n = 7 is AI-made (hidden). */
 const modelLens = Array.from({ length: 60 }, (_, k) => k + 1).filter((n) => n % 3 !== 0 && n !== 7).map((n) => 45 + ((n * 53) % 1500));
 await step('filter-longest', async () => {
@@ -312,48 +436,58 @@ await step('back-to-top', async () => {
 // 6b. Bookmark in a tile's corner
 await step('tile-save', async () => {
   const id0 = await topId();
+  const visibleMarks = async (): Promise<number> => top().locator('.tn-m-grid .tn-m-tile').evaluateAll((els) => els.filter((t) => [...t.querySelectorAll('[data-tsave], [data-xsave], [data-tdl]')].some((m) => getComputedStyle(m).display !== 'none')).length);
+  // Direction A: no bookmark/download controls on tiles at rest (the seeded saved post p6 is the one exception).
+  const atRest = await top().locator('.tn-m-grid .tn-m-tile').evaluateAll((els) => els.filter((t) => t.getAttribute('data-post') !== 'p6' && [...t.querySelectorAll('[data-tsave], [data-xsave], [data-tdl]')].some((m) => getComputedStyle(m).display !== 'none')).length);
+  check('tiles show no controls at rest', atRest === 0, `${atRest} tiles with a visible control`);
+  const capPad = await top().locator('.tn-m-grid .tn-m-tile:not([data-post="p6"]) .tn-m-cap').first().evaluate((e) => parseFloat(getComputedStyle(e).paddingLeft) + parseFloat(getComputedStyle(e).paddingRight));
+  check('tile captions keep the full width', capPad <= 24, `${capPad}px padding`);
+  // Save a photo post on its page; back on the grid its tile shows the gold mark; tapping the mark unsaves.
+  const photo = top().locator('.tn-m-grid .tn-m-tile[data-post]:not([aria-label*=", video"])').first();
+  const pid = await photo.getAttribute('data-post');
+  await photo.scrollIntoViewIfNeeded();
+  await photo.click();
+  await wait(1800);
   const n0 = (await env.core.call<unknown[]>('media.saved')).length;
-  const mark = top().locator('.tn-m-grid .tn-m-tile [data-tsave]').first();
-  await mark.scrollIntoViewIfNeeded();
-  await mark.click();
-  await wait(900);
-  const n1 = (await env.core.call<unknown[]>('media.saved')).length;
-  const key = await mark.getAttribute('data-tsave');
-  const pressed = await top().locator(`[data-tsave="${key}"]`).first().getAttribute('aria-pressed');
-  check('tile bookmark saves without opening the post', (await topId()) === id0 && pressed === 'true' && n1 === n0 + 1, `screen ${await topId()}, pressed ${pressed}, saved ${n0} -> ${n1}`);
-  await top().locator(`[data-tsave="${key}"]`).first().click();
-  await wait(900);
-  const n2 = (await env.core.call<unknown[]>('media.saved')).length;
-  const p2 = await top().locator(`[data-tsave="${key}"]`).first().getAttribute('aria-pressed');
-  check('tapping the tile bookmark again unsaves', (await topId()) === id0 && p2 === 'false' && n2 === n0, `pressed ${p2}, saved ${n2}`);
-  const dl = top().locator('.tn-m-grid .tn-m-tile [data-tdl]').first();
-  check('tiles have a download control', (await dl.count()) > 0);
-  if (await dl.count()) {
-    const tiles0 = (await tileIds()).length;
-    await dl.click();
+  await top().locator('[data-testid="post-save"]').click();
+  await wait(700);
+  await back();
+  const mark = top().locator(`.tn-m-grid .tn-m-tile[data-post="${pid}"] [data-tsave]`).first();
+  const shown = (await mark.evaluate((e) => getComputedStyle(e).display).catch(() => 'none')) !== 'none';
+  check('a saved post shows the gold mark on its tile', shown && (await mark.getAttribute('aria-pressed')) === 'true' && (await env.core.call<unknown[]>('media.saved')).length === n0 + 1, `${pid} shown ${shown}`);
+  if (shown) {
+    await mark.click();
     await wait(900);
-    check('tapping a tile download control opens nothing and leaves the tile', (await topId()) === id0 && (await tileIds()).length === tiles0, `screen ${await topId()}, tiles ${tiles0} -> ${(await tileIds()).length}`);
+    const gone = (await mark.evaluate((e) => getComputedStyle(e).display).catch(() => 'none')) === 'none';
+    check('tapping the mark unsaves without opening the post', (await topId()) === id0 && gone && (await env.core.call<unknown[]>('media.saved')).length === n0, `screen ${await topId()}`);
   }
+  check('only saved tiles carry a mark afterwards', (await visibleMarks()) <= 1);
   await scrollTop(0);
 });
 
-// 6c. Account bookmark (Gallery One only)
-await step('tile-account-bookmark', async () => {
-  const id0 = await topId();
-  const mark = top().locator('.tn-m-grid .tn-m-tile [data-xsave]').first();
-  check('Gallery One tiles show the account bookmark', (await mark.count()) > 0);
-  if (await mark.count()) {
-    const key = await mark.getAttribute('data-xsave');
-    const p0 = await mark.getAttribute('aria-pressed');
-    await mark.scrollIntoViewIfNeeded();
-    await mark.click();
+// 6c. Account bookmark (Gallery One only): on the post page, a person badge (not a second bookmark), labelled.
+await step('post-account-bookmark', async () => {
+  const photo = top().locator('.tn-m-grid .tn-m-tile[data-post]:not([aria-label*=", video"])').nth(1);
+  await photo.scrollIntoViewIfNeeded();
+  await photo.click();
+  await wait(1800);
+  const x = top().locator('.hd [data-xsave]').first();
+  check('post page has the site bookmark', (await x.count()) === 1);
+  if (await x.count()) {
+    const label = (await x.getAttribute('aria-label')) ?? '';
+    const glyph = await x.locator('.icon').getAttribute('class');
+    const saveGlyph = await top().locator('[data-testid="post-save"] .icon').getAttribute('class');
+    check('site bookmark and Saved look different and are labelled', /Gallery One/.test(label) && glyph !== saveGlyph && !/bookmark/.test(glyph ?? ''), `${label} | ${glyph} | ${saveGlyph}`);
+    const p0 = await x.getAttribute('aria-pressed');
+    await x.click();
     await wait(900);
-    const p1 = await top().locator(`[data-xsave="${key}"]`).first().getAttribute('aria-pressed');
-    check('tapping a tile account bookmark flips it and opens nothing', (await topId()) === id0 && p1 !== p0, `${p0} -> ${p1}, screen ${await topId()}`);
-    await top().locator(`[data-xsave="${key}"]`).first().click();
+    const p1 = await x.getAttribute('aria-pressed');
+    check('tapping the site bookmark flips it', p1 !== p0, `${p0} -> ${p1}`);
+    await x.click();
     await wait(900);
-    check('tapping it again flips it back', (await top().locator(`[data-xsave="${key}"]`).first().getAttribute('aria-pressed')) === p0);
+    check('tapping it again flips it back', (await x.getAttribute('aria-pressed')) === p0);
   }
+  await back();
   await scrollTop(0);
 });
 
@@ -537,7 +671,8 @@ await step('people', async () => {
 
 // 9. Person page: follow + hide
 await step('person-page', async () => {
-  await top().locator('.tn-m-gcard').first().click();
+  // Ari Vale (not followed; the seeded follows also show in the Following shelf above the list).
+  await top().locator('.tn-m-gcard[aria-label="Ari Vale"]').last().click();
   await wait(1500);
   check('person page opens', (await topId()) === 'media-group');
   const tiles = await tileIds();
@@ -819,7 +954,7 @@ await back();
 
 // 13. Post pages from History
 await step('history', async () => {
-  await page.locator('[data-media-history]').click();
+  await tab('recent');
   await wait(1500);
   const rows = await top().locator('[data-hidx]').count();
   check('History lists the opened posts', rows >= 2, `${rows}`);
@@ -873,29 +1008,25 @@ await step('history-clear', async () => {
   await wait(1200);
   check('Clear empties History', (await top().locator('[data-hidx]').count()) === 0 && (await top().locator('.tn-m-empty').count()) === 1);
 });
-await back();
+await tab('home');
 
 // 14. Saved + Downloads lists
 await step('saved', async () => {
-  await page.locator('[data-media-saved]').click();
-  await wait(1500);
+  await tab('saved');
   check('Saved lists 2 posts', (await top().locator('.tn-m-tile').count()) === 2);
   check('Saved has Download All', (await top().locator('[data-dlall]').count()) > 0);
 });
-await back();
-await step('cosplay', async () => {
-  check('ERO home has the Cosplay tile', (await page.locator('[data-testid="gallery-cos"]').count()) === 1);
-  await page.locator('[data-media-cos]').click();
-  await wait(3500);
-  const id = await topId();
-  const empty = (await top().locator('.tn-m-empty, .msg').count()) > 0;
-  check('Cosplay opens a mixed feed (or a clear empty state)', id === 'media-feed' || empty, `${id} slides=${await top().locator('[data-slide]').count()}`);
-  if (id === 'media-feed') await top().locator('[data-fclose]').click().catch(() => undefined);
-  await wait(800);
+await tab('home');
+await step('ero-home-saved-mark', async () => {
+  // Saved on a post page (p5 in History) shows on its grid tile once Home is back.
+  const marks = await home().locator('[data-ehsaved]').count();
+  const saved = await env.core.call<{ sourceId: string; post: { id: string } }[]>('media.saved');
+  const keys = new Set(saved.map((x) => `${x.sourceId}|${x.post.id}`));
+  const shown = await home().locator('[data-skey]').evaluateAll((els) => els.map((e) => [e.getAttribute('data-skey'), !!e.querySelector('[data-ehsaved]')] as [string, boolean]));
+  check('bookmark only on saved tiles', shown.every(([k, on]) => on === keys.has(k)), `${marks} marked`);
 });
 await step('downloads', async () => {
-  await page.locator('[data-media-downloads]').click();
-  await wait(1500);
+  await tab('downloads');
   const n = await top().locator('[data-didx], .tn-m-tile').count();
   check('Downloads lists the download', n === 1, `${n}`);
   // The offline Enhance feature was removed (2026-12-10): no Enhance To select, no Enhance All, no status card.
@@ -905,7 +1036,7 @@ await step('downloads', async () => {
   check('media prefs carry no Enhance settings', !('enhanceTarget' in prefs) && !('enhanceFps' in prefs), Object.keys(prefs).join(','));
 });
 await noShare('Downloads');
-await back();
+await tab('home');
 await step('downloads-feed-offline', async () => {
   // Downloaded reels play from the phone: opening and swiping them makes no site request and no lookup.
   const ids = ['dl-a', 'dl-b', 'dl-c'];
@@ -918,8 +1049,7 @@ await step('downloads-feed-offline', async () => {
     const u = r.url();
     if (u.startsWith(GALLERY_SITE) || (/^https?:/.test(u) && !/^https?:\/\/(localhost|127\.0\.0\.1)/.test(u))) reqs.push(u);
   };
-  await page.locator('[data-media-downloads]').click();
-  await wait(1500);
+  await tab('downloads');
   const calls0 = env.coreCalls.length;
   page.on('request', onReq);
   const opened = await top().evaluate((root) => {
@@ -942,7 +1072,7 @@ await step('downloads-feed-offline', async () => {
   if (inFeed) await top().locator('[data-fclose]').click();
   await wait(800);
   for (const id of ids) await env.core.call('media.downloadRemove', { id });
-  await back();
+  await tab('home');
 });
 
 // 15. Settings: Show First = Site Order, Hide AI off

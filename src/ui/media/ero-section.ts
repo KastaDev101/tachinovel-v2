@@ -1,8 +1,9 @@
 /**
  * The ERO section (personal build): everything gallery (photo & video sources), apart from the novel side. Its bottom
  * bar (shell/section-bar.tsx) has its own tabs:
- *   Home       the source list and shortcuts (renderGalleries: Search All, Watch, Cosplay, Genres; Library rows;
- *              sources; Add Gallery Source), search and back to top in its bar;
+ *   Home       Direction A (ero-home.ts): type pills, the Watch card, Continue Watching, Following, genres, source
+ *              cards with their "new" counts, the endless merged grid; Search and ⋯ (Add Source, Gallery Settings,
+ *              Hidden) in its bar;
  *   Saved      openSaved, Downloads openDownloads, Recent openHistory: the same screens, as tabs (embedGalleryView);
  *   Watch      the swipe feed of every video (opens when the tab is tapped), with Cosplay / Genres / Search tiles.
  * The gallery settings (Hide AI, Sharpen, Smooth Motion, reels, Hidden, Video Problems) live in Settings › ERO
@@ -17,7 +18,7 @@ import { icon } from '../native/panel.ts';
 import { TachiNative } from '../native/prelude.ts';
 import { setSmoothMotion, smoothMotion } from '../native/smooth-motion.ts';
 import { VIDEO_FIT_CHANGED } from '../native/video-fit.ts';
-import { wireBackToTop } from './back-to-top.ts';
+import { eroHomeScript } from '../ero-home/lazy.ts';
 import {
   embedGalleryView,
   gallerySources,
@@ -34,14 +35,13 @@ import {
   openVideoDiagnostics,
   openWatch,
   reelsFitSetting,
-  renderGalleries,
   setListOrder,
   setReelsFit,
   videoCaps,
 } from './media-ui.ts';
 
 /** SF Symbols v1's fixed list doesn't have (the gallery screens' icons): asked for once. */
-const SYMBOLS = ['flame.fill', 'play.fill', 'photo.on.rectangle', 'magnifyingglass', 'tag', 'plus', 'xmark', 'info.circle', 'arrow.clockwise', 'ellipsis.circle', 'line.3.horizontal.decrease', 'exclamationmark.triangle', 'speaker.wave.2.fill', 'speaker.slash.fill', 'person.2', 'play.rectangle.fill', 'square.grid.2x2.fill', 'arrow.up.left.and.arrow.down.right', 'checkmark', 'checkmark.circle.fill', 'chevron.right', 'heart', 'heart.fill', 'bookmark', 'bookmark.fill', 'clock.fill', 'arrow.down.circle.fill', 'arrow.down.circle', 'trash', 'eye.slash', 'film.stack', 'chevron.up.chevron.down', 'line.3.horizontal.decrease.circle', 'square.grid.2x2', 'clock', 'play.rectangle', 'photo.on.rectangle', 'person.fill', 'arrow.up.circle', 'sparkles.tv.fill', 'gearshape'];
+const SYMBOLS = ['flame.fill', 'play.fill', 'photo.on.rectangle', 'magnifyingglass', 'tag', 'plus', 'xmark', 'info.circle', 'arrow.clockwise', 'ellipsis.circle', 'line.3.horizontal.decrease', 'exclamationmark.triangle', 'speaker.wave.2.fill', 'speaker.slash.fill', 'person.2', 'play.rectangle.fill', 'square.grid.2x2.fill', 'arrow.up.left.and.arrow.down.right', 'checkmark', 'checkmark.circle.fill', 'chevron.right', 'heart', 'heart.fill', 'bookmark', 'bookmark.fill', 'clock.fill', 'arrow.down.circle.fill', 'arrow.down.circle', 'trash', 'eye.slash', 'film.stack', 'chevron.up.chevron.down', 'line.3.horizontal.decrease.circle', 'square.grid.2x2', 'clock', 'play.rectangle', 'photo.on.rectangle', 'person.fill', 'arrow.up.circle', 'sparkles.tv.fill', 'gearshape', 'ellipsis', 'shuffle', 'square.on.square', 'person.crop.circle.badge.plus', 'person.crop.circle.badge.checkmark'];
 let symbolsAsked = false;
 const SWITCH_OK = typeof HTMLInputElement !== 'undefined' && 'switch' in HTMLInputElement.prototype;
 
@@ -72,24 +72,40 @@ function wireNavbar(el: HTMLElement): HTMLElement {
   return scroller;
 }
 
-/** ERO › Home: the source list and shortcuts, a link to Settings › ERO at the bottom. */
+/**
+ * ERO › Home (Direction A, src/ui/ero-home: pills, the Watch card, Continue Watching, Following, genres, sources, the
+ * merged grid). Its own script (www/ui-ero-home.js): a spinner in place until it has run, an error with Try Again if
+ * it can't load.
+ */
 export function buildEroHome(openSettings: () => void): HTMLElement {
   const el = document.createElement('section');
   el.className = 'screen is-root';
   el.dataset.testid = 'screen-ero';
-  el.innerHTML = `${navbar(
-    'ERO',
-    `<button type="button" class="bar-btn tap tap-dim tn-ero-top" data-ero-top aria-label="Back to top">${icon('arrow.up.circle', 22)}</button><button type="button" class="bar-btn tap tap-dim" data-ero-search aria-label="Search all galleries">${icon('magnifyingglass', 22)}</button>`,
-  )}<div class="scroll screen-scroll"><div class="scroll-content"><div class="src-list" data-ero-list></div><div class="src-list tn-ero-more"><div class="src-row"><button type="button" class="src-main tap tap-row" data-ero-settings data-testid="ero-settings-link"><span class="tn-m-srcicon" aria-hidden="true">${icon('gearshape', 20)}</span><span class="src-text"><span class="src-name ellipsis">Gallery Settings</span><span class="src-sub ellipsis">AI posts, reels, Smooth Motion, Hidden</span></span></button></div></div></div></div>`;
-  const scroller = wireNavbar(el);
-  el.querySelector('[data-ero-search]')?.addEventListener('click', () => openGallerySearch());
-  el.querySelector('[data-ero-settings]')?.addEventListener('click', openSettings);
-  // Back to top (button + a tap on the title) once the list has scrolled 1.5 screens.
-  wireBackToTop(scroller, el.querySelector('[data-ero-top]') as HTMLElement, el.querySelector<HTMLElement>('.navbar-title'));
-  const list = el.querySelector('[data-ero-list]') as HTMLElement;
-  renderGalleries(list);
-  window.addEventListener(MEDIA_SOURCES_CHANGED, () => renderGalleries(list));
+  const ready = eroHomeScript.loaded();
+  if (ready) {
+    ready.mountEroHome(el, openSettings);
+    return el;
+  }
+  const load = (): void => {
+    el.innerHTML = `<div class="state" style="height:100%;justify-content:center" data-testid="ero-home-loading"><span class="spinner" style="width:28px;height:28px" role="progressbar" aria-label="Loading">${Array.from({ length: 8 }, (_, i) => `<i style="transform:rotate(${i * 45}deg);animation-delay:${(i - 8) * 0.125}s"></i>`).join('')}</span></div>`;
+    eroHomeScript.load().then(
+      (ui) => {
+        el.replaceChildren();
+        ui.mountEroHome(el, openSettings);
+      },
+      () => {
+        el.innerHTML = `<div class="state" style="height:100%;justify-content:center" data-testid="error-state"><div class="state-title">Couldn’t Load the Home</div><div class="state-message">Something went wrong opening this screen.</div><button type="button" class="btn btn-primary tap" data-ero-home-retry>Try Again</button></div>`;
+        el.querySelector('[data-ero-home-retry]')?.addEventListener('click', load);
+      },
+    );
+  };
+  load();
   return el;
+}
+
+/** The Home tab came back into view (ero-host.tsx): a no-op until its script has run. */
+export function eroHomeShown(el: HTMLElement | null | undefined): void {
+  eroHomeScript.loaded()?.eroHomeShown(el);
 }
 
 /** ERO › Watch: tiles for the feeds (the tab itself opens All Videos when tapped). */
@@ -162,7 +178,7 @@ export function buildEroSettings(): HTMLElement {
   const el = document.createElement('div');
   el.className = 'grouped';
   el.dataset.testid = 'ero-settings';
-  el.innerHTML = `<section class="group"><h3 class="group-header">Galleries</h3><div class="group-body"><label class="row row-switch" data-testid="ero-hide-ai"><span class="row-main"><span class="row-title">Hide AI-Made Posts</span><span class="row-subtitle">Posts tagged or titled as AI-generated</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-hide-ai aria-label="Hide AI-made posts"></label><div class="row row-select tap tap-row" data-testid="ero-search-order"><span class="row-main"><span class="row-title">Show First</span></span><span class="row-value" data-search-order-label>Most Popular</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-search-order aria-label="Order of lists and search results"><option value="popular">Most Popular</option><option value="match">Site Order</option></select></div><button type="button" class="row tap tap-row" data-ero-hidden data-testid="ero-hidden"><span class="row-main"><span class="row-title">Hidden</span></span><span class="row-value" data-hidden-count></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section><section class="group"><h3 class="group-header">Videos</h3><div class="group-body"><label class="row row-switch" data-testid="ero-upscale" data-upscale-row hidden><span class="row-main"><span class="row-title">Sharpen Low-Res Videos</span><span class="row-subtitle">Upscales 720p and lower in reels and full screen</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-upscale aria-label="Sharpen low-res videos"></label><label class="row row-switch" data-testid="ero-smooth-motion" data-smooth-row hidden><span class="row-main"><span class="row-title">Smooth Motion (60 fps)</span><span class="row-subtitle">30 fps and slower videos play at 60 in full screen</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-smooth-motion aria-label="Smooth motion, 60 fps"></label><div class="row row-select tap tap-row" data-testid="ero-feed-end"><span class="row-main"><span class="row-title">When a Reel Ends</span></span><span class="row-value" data-feed-end-label>Next Video</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-feed-end aria-label="When a reel ends"><option value="loop">Loop</option><option value="next">Next Video</option><option value="shuffle">Shuffle</option></select></div><div class="row row-select tap tap-row" data-testid="ero-reels-fit"><span class="row-main"><span class="row-title">Full-Screen Videos</span><span class="row-subtitle">Every player; pinch a video to switch</span></span><span class="row-value" data-reels-fit-label>Fill Screen</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-reels-fit aria-label="Full-screen videos: fill screen or fit whole video"><option value="fill">Fill Screen</option><option value="fit">Fit Whole Video</option></select></div><button type="button" class="row tap tap-row" data-ero-vdiag data-testid="ero-vdiag"><span class="row-main"><span class="row-title">Video Problems</span></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section>`;
+  el.innerHTML = `<section class="group"><h3 class="group-header">Galleries</h3><div class="group-body"><label class="row row-switch" data-testid="ero-hide-ai"><span class="row-main"><span class="row-title">Hide AI-Made Posts</span><span class="row-subtitle">Posts tagged or titled as AI-generated</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-hide-ai aria-label="Hide AI-made posts"></label><div class="row row-select tap tap-row" data-testid="ero-search-order"><span class="row-main"><span class="row-title">Show First</span></span><span class="row-value" data-search-order-label>Most Popular</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-search-order aria-label="Order of lists and search results"><option value="popular">Most Popular</option><option value="match">Site Order</option></select></div><button type="button" class="row tap tap-row" data-ero-hidden data-testid="ero-hidden"><span class="row-main"><span class="row-title">Hidden</span></span><span class="row-value" data-hidden-count></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section><section class="group"><h3 class="group-header">Videos</h3><div class="group-body"><label class="row row-switch" data-testid="ero-upscale" data-upscale-row hidden><span class="row-main"><span class="row-title">Sharpen Low-Res Videos</span><span class="row-subtitle">Upscales 720p and lower in reels and full screen</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-upscale aria-label="Sharpen low-res videos"></label><label class="row row-switch" data-testid="ero-smooth-motion" data-smooth-row hidden><span class="row-main"><span class="row-title">Smooth Motion (60 fps)</span><span class="row-subtitle">30 fps and slower videos play at 60 in full screen (paused in Low Power Mode or when the phone is hot)</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-smooth-motion aria-label="Smooth motion, 60 fps"></label><div class="row row-select tap tap-row" data-testid="ero-feed-end"><span class="row-main"><span class="row-title">When a Reel Ends</span></span><span class="row-value" data-feed-end-label>Next Video</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-feed-end aria-label="When a reel ends"><option value="loop">Loop</option><option value="next">Next Video</option><option value="shuffle">Shuffle</option></select></div><div class="row row-select tap tap-row" data-testid="ero-reels-fit"><span class="row-main"><span class="row-title">Full-Screen Videos</span><span class="row-subtitle">Every player; pinch a video to switch</span></span><span class="row-value" data-reels-fit-label>Fill Screen</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-reels-fit aria-label="Full-screen videos: fill screen or fit whole video"><option value="fill">Fill Screen</option><option value="fit">Fit Whole Video</option></select></div><button type="button" class="row tap tap-row" data-ero-vdiag data-testid="ero-vdiag"><span class="row-main"><span class="row-title">Video Problems</span></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section>`;
   const q = <T extends Element>(sel: string): T => el.querySelector(sel) as T;
   const hideAi = q<HTMLInputElement>('[data-hide-ai]');
   const upscale = q<HTMLInputElement>('[data-upscale]');

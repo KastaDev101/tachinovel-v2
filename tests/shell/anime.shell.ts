@@ -165,7 +165,11 @@ describe('Anime (PC shell, demo sources)', () => {
     expect(await page.locator('[aria-label*="Share" i], [data-testid*="share"]').count()).toBe(0);
     await shell.page.waitForTimeout(450);
     await snap('series');
+    // Add to Library: the list sheet (Plan to Watch checked to start), then Add.
     await page.getByTestId('anime-library-toggle').click();
+    const sheet = shell.page.getByTestId('anime-list-sheet');
+    await sheet.getByTestId('anime-list-option').first().waitFor({ timeout: 8000 });
+    await sheet.getByTestId('anime-list-save').click();
     await expect.poll(() => page.getByTestId('anime-library-toggle').getAttribute('aria-pressed'), { timeout: 5000 }).toBe('true');
   });
 

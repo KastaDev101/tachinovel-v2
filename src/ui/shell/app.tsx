@@ -2,13 +2,14 @@
  * v2 app shell (replaces v1's ui/app.tsx at build time: tools/v1.ts appShellPlugin). Same boot, appearance, global
  * listeners and navigation stack as v1's; the stack's root is the sectioned shell instead of v1's five tabs:
  *
- *   Web Novels  Library · Updates · Browse · History · More     (v1's screens; More = Listen, Voices, Downloads, …)
- *   Manhwa      Library · Updates · Browse · History · More     (src/ui/manga; More = For You, Downloads, settings)
+ *   Web Novels  Library · Browse · Downloads · History · More   (v1's screens; no Updates tab: new chapters in Library)
+ *   Manhwa      Library · Browse · Downloads · History · More   (src/ui/manga; New Chapters is a Library filter)
  *   Anime       Library · Browse · Downloads · History · More   (src/ui/anime; Browse = a discovery home, sources in Settings)
  *   ERO         Home · Saved · Downloads · Recent · Watch       (src/ui/media/ero-section.ts)
  *   Settings    app-wide settings + a page per content type     (settings-screens.tsx)
  *
- * Every section and tab stays mounted once shown (state and scroll kept); pushed screens slide over the whole shell
+ * Every section and tab stays mounted once shown (state kept); a section switch opens it on its default page at the
+ * top (sections.ts selectSection), tab switches inside a section keep each tab's scroll; pushed screens slide over the whole shell
  * (v1's Navigator: iOS push/pop, interactive edge-swipe back).
  */
 import { useComputed } from '@preact/signals';
@@ -45,16 +46,22 @@ import { installBackLabels } from './back-label.ts';
 import { ensureShellSymbols } from './icons.ts';
 import { renderV2Route, type V2Route } from './routes.tsx';
 import { SectionBar, type BarTab } from './section-bar.tsx';
-import { activeSection, installSections, mangaTab, selectMangaTab, swipePeek, type SectionId } from './sections.ts';
+import { activeSection, installSections, mangaTab, sectionHome, selectMangaTab, swipePeek, type SectionId } from './sections.ts';
+import { closeVoicePanels } from '../native/panel.ts';
 import { installTabSwipe } from './tab-swipe.ts';
 import { NovelMoreScreen, SettingsHome } from './settings-screens.tsx';
 import { installNovelNewChapters, novelLibraryDot } from './new-chapters.ts';
+import { installNovelChapterView } from './novel-chapter-view.ts';
+import { installNovelAddTo } from './novel-add-to.ts';
+import { installNovelDownloadsList } from './novel-downloads-list.tsx';
 import { installNovelTabs, NOVEL_DOWNLOADS_SLOT, NovelDownloadsTab } from './novel-tabs.tsx';
 import { MangaLazy, mangaUpdatesBadge, preloadMangaUi } from '../manga/lazy.tsx';
 import { AnimeSection, animeBarTabs } from '../anime/section.tsx';
 import { preloadAnimeUi } from '../anime/lazy.tsx';
 import { EroSection, eroBarTabs } from '../media/ero-host.tsx';
 import './shell.css';
+import './tokens-a.css'; // design A token + component layer: after every v1 and shell style (DECISION.md §3)
+import './screen-props.ts';
 
 /**
  * Every section's bar is Library · Browse · Downloads · History · More (owner, 2026-12-10: no Updates tab; new chapters
@@ -123,6 +130,18 @@ function SectionsRoot(): VNode {
     const el = panes.current.get(section);
     if (el && !noAnimations()) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' });
   }, [section]);
+
+  // A section opened on its default page (sections.ts selectSection: a switch or a re-tap): its shown tab back to the
+  // top, at once after a switch, smoothly on a re-tap of the page that already shows.
+  const home = sectionHome.value;
+  useLayoutEffect(() => {
+    if (home.n === 0) return;
+    const tabPane = panes.current.get(home.section)?.querySelector<HTMLElement>(':scope > .tab-pane.is-active');
+    for (const el of tabPane?.querySelectorAll<HTMLElement>('.screen-scroll, .tn-v.is-embedded > .body') ?? []) {
+      if (home.smooth && !noAnimations()) el.scrollTo({ top: 0, behavior: 'smooth' });
+      else el.scrollTop = 0;
+    }
+  }, [home.n]);
 
   let tabs: BarTab[] = [];
   if (section === 'novels') {
@@ -219,6 +238,7 @@ function renderRoute(route: Route | V2Route): VNode {
     case 'mangaDownloads':
     case 'mangaForYou':
     case 'mangaCategories':
+    case 'mangaUpdates':
     case 'mangaMigrate':
     case 'mangaMigrateAll':
     case 'settingsAnime':
@@ -302,8 +322,16 @@ export function start(): void {
   installEventListeners();
   installLifecycle();
   installSections();
+  // A section opened on its default page leaves no gallery/voice panel over it (a notification tapped while one was
+  // open: the target shows). The bar itself sits under panels, so a tap on it never finds one open.
+  sectionHome.subscribe((h) => {
+    if (h.n > 0) closeVoicePanels();
+  });
   installNovelTabs();
   installNovelNewChapters();
+  installNovelChapterView();
+  installNovelAddTo();
+  installNovelDownloadsList();
   installRunningDeepLinks();
   window.addEventListener('keydown', (e) => {
     if ((e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && !document.querySelector('.sheet-wrap, .mock-native')) {

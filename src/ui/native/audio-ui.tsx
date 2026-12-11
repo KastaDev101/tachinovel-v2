@@ -394,11 +394,29 @@ function paintCards(): void {
   for (const card of document.querySelectorAll<HTMLElement>('[data-testid="audio-card"]')) paintCard(card);
 }
 
+/**
+ * Where the card sits: under the summary (else the action row), so always above the genre pills. Nothing may sit
+ * between the genres and the chapter list (Kasta), and Preact, which doesn't know the card, inserts the summary and
+ * genres it mounts later next to their own siblings, which can leave the card under the genres: it is moved back.
+ */
+function placeCard(screen: HTMLElement, card: Element): boolean {
+  const actions = screen.querySelector('[data-testid="open-safari"]')?.parentElement;
+  if (!actions) return false;
+  const summary = actions.parentElement ? [...actions.parentElement.children].find((el) => el.classList.contains('novel-summary')) : undefined;
+  const anchor = summary ?? actions;
+  if (anchor.nextElementSibling !== card) anchor.after(card);
+  return true;
+}
+
 /** Novel page: the card (re-applied after v1 renders, v1-hooks.ts); the live status is listened to while one shows. */
 export function addAudioCard(): void {
   const screens = [...document.querySelectorAll<HTMLElement>('[data-testid="screen-novel"]')];
   for (const [i, screen] of screens.entries()) {
-    if (screen.querySelector('[data-testid="audio-card"]')) continue;
+    const placed = screen.querySelector('[data-testid="audio-card"]');
+    if (placed) {
+      placeCard(screen, placed);
+      continue;
+    }
     const ref = lastNovel;
     const actions = screen.querySelector('[data-testid="open-safari"]')?.parentElement;
     // Only the newest novel screen matches the last novel.get call.
@@ -418,7 +436,7 @@ export function addAudioCard(): void {
       if (!ctx || ctx.chapters.length === 0) return toast('The chapter list is still loading');
       openSheet(ctx);
     });
-    actions.after(card);
+    placeCard(screen, card);
     paintCard(card);
   }
   const shown = document.querySelector('[data-testid="audio-card"]') !== null;

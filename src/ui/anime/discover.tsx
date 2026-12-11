@@ -18,11 +18,19 @@ import type { AnimeEntry, AnimeFilterDef, AnimeFilters, AnimeHistoryEntry, Anime
 import { DiscoverHero, DiscoverRow, GenreChips, type HeroSlide } from '../discover/home.tsx';
 import { createFanout, type Fanout, homeSources, TASTE_SOURCES } from '../discover/fanout.ts';
 import { Deduper, dedupeKey, mergeInterleaved, settledLists } from '../discover/merge.ts';
+import { genreKey, listedWithGenres } from '../discover/genre-match.ts';
 import { orderGenres, tasteQueries, tasteRank, type TasteHit } from '../discover/taste.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { AnimeGrid, animeImage, AnimeTile, DemoNote, entryLine, MoreSentinel, nameOf, Poster, ProgressBar, useAnimeReselect, type TileItem } from './common.tsx';
 import { animeCall, animeEnabledSources, animeLibrary, animeRemovedTitles, animeSources, animeVersion, loadAnimeLibrary, loadAnimeSources } from './data.ts';
 import { playEpisode } from './player.ts';
+import { errorToast } from '@v1/ui/state/toast.ts';
+import type { AnimeEpisodeWithState } from '../../core/anime/contract.ts';
+import { CountBar } from '../discover/count-bar.tsx';
+import { rangeLabel, setCountFilter, type CountScreen } from '../discover/count-filter.ts';
+import { CountFilterSheet } from '../discover/count-sheet.tsx';
+import { maxAgeFor, useCountView } from '../discover/count-ui.tsx';
+import { animeCountJob, animeCountOf, animeCounts } from './counts.ts';
 
 /** One title from one source. */
 export interface Hit {
@@ -66,6 +74,19 @@ const SHELF_RE: Record<RowKind, RegExp> = {
 };
 const SORT_RE: Record<RowKind, RegExp> = { trending: /trend|popular/i, latest: /updat|recent|latest|newest|airing/i, top: /score|rating|top/i };
 
+
+/** The hero's Watch Now on a show not started: its first episode as the source numbers it (not always 1). */
+async function playFirst(h: { sourceId: string; entry: AnimeEntry }): Promise<void> {
+  let first = 1;
+  try {
+    const eps = await animeCall<AnimeEpisodeWithState[]>('anime.episodes', { sourceId: h.sourceId, key: h.entry.key });
+    if (!eps.length) return void errorToast('No episodes to play yet');
+    first = eps.reduce((m, e) => (e.number < m ? e.number : m), eps[0]?.number ?? 1);
+  } catch {
+    // the list didn't load: the player tries episode 1 and says what went wrong
+  }
+  await playEpisode({ sourceId: h.sourceId, key: h.entry.key, episode: first, name: nameOf(h.entry.title, h.entry.key), cover: h.entry.cover, mal: h.entry.ids?.mal });
+}
 export function shelfKind(sh: Pick<AnimeShelf, 'id' | 'name'>): RowKind | null {
   const s = `${sh.id} ${sh.name}`;
   for (const k of ['trending', 'top', 'latest'] as const) if (SHELF_RE[k].test(s)) return k;
@@ -223,12 +244,15 @@ async function loadHome(all: readonly AnimeSourceInfo[], skip: ReadonlySet<strin
     await Promise.allSettled(
       sources.slice(0, TASTE_SOURCES).map(async (s) => {
         const def = genreFilter(s);
-        if (!def) return;
+        // Only filters that passed the live genre audit (an unchecked one may answer titles without the genre).
+        if (!def?.verified) return;
         const queries = tasteQueries(def.options ?? [], { adult, max: 4 });
         const pages = await Promise.allSettled(queries.map((q) => track(fan.run(s.id, () => listOf(s.id, { [def.id]: genreValue(def, q.ids) }))).then((p) => ({ q, p }))));
         for (const r of pages) {
           if (r.status !== 'fulfilled') continue;
           for (const entry of r.value.p.items) {
+            // A title whose list entry names its genres stays only if they include the queried ones.
+            if (!listedWithGenres(entry.genres, r.value.q.names, true)) continue;
             const h = { sourceId: s.id, entry };
             hits.push({ item: h, key: keyOf(h), title: titlesOf(entry).filter(Boolean).join(' / '), weight: r.value.q.weight, genres: r.value.q.names, ...(entry.score !== undefined ? { score: entry.score } : {}), ...(entry.adult ? { adult: true } : {}) });
           }
@@ -315,7 +339,7 @@ export function AnimeBrowseScreen(): VNode {
           kicker: r ? `Continue · Episode ${r.episode}` : 'Featured',
           meta: entryLine(h.entry),
           playLabel: r ? 'Resume' : 'Watch Now',
-          onPlay: () => (r ? resume(r) : void playEpisode({ sourceId: h.sourceId, key: h.entry.key, episode: 1, name: nameOf(h.entry.title, h.entry.key), cover: h.entry.cover, mal: h.entry.ids?.mal })),
+          onPlay: () => (r ? resume(r) : void playFirst(h)),
           onInfo: () => openSeries(h),
         };
       })
@@ -354,7 +378,7 @@ export function AnimeBrowseScreen(): VNode {
       <div data-testid="anime-discover">
         <DiscoverHero slides={slides} testId="anime-hero" />
         {cw && cw.length > 0 && <DiscoverRow title="Continue Watching" items={cw} wide testId="anime-row-continue" render={(r) => <ResumeTile key={ref(r.sourceId, r.key)} r={r} />} />}
-        <DiscoverRow title="Recommended for You" items={home.recommended} testId="anime-row-recommended" note="Action fantasy, academy and dark thrillers first." render={(h) => <HitTile key={keyOf(h)} h={h} />} />
+        <DiscoverRow title="Recommended for You" items={home.recommended} testId="anime-row-recommended" note="Action fantasy, regression and leveling, academy and dark thrillers first; villainess and romance-only stories never show." render={(h) => <HitTile key={keyOf(h)} h={h} />} />
         <DiscoverRow title="Trending Now" items={home.trending} testId="anime-row-trending" render={(h) => <HitTile key={keyOf(h)} h={h} />} />
         <DiscoverRow title="New Episodes" items={home.latest} testId="anime-row-latest" render={(h) => <HitTile key={keyOf(h)} h={h} />} />
         <GenreChips genres={home.genres} onPick={(g) => pushV2({ name: 'anime', to: { screen: 'genre', genre: g } })} testId="anime-genres" />
@@ -466,24 +490,86 @@ function useMergedGrid(args: { key: string; request: (s: AnimeSourceInfo) => ((n
   };
 }
 
-function MergedGrid(props: { grid: ReturnType<typeof useMergedGrid>; empty: VNode; testId: string }): VNode {
+/** Titles still being counted beyond which the grid stops asking for more pages (they fill the screen anyway). */
+const COUNTING_PAGE_LIMIT = 12;
+
+/**
+ * A merged grid with the episode-count filter its screen type keeps (count-filter.ts): titles whose count is known and
+ * passes, and ones still being counted ("Counting…", counted in the background); the bar above it and its sheet.
+ */
+function MergedGrid(props: { grid: ReturnType<typeof useMergedGrid>; empty: VNode; testId: string; screen: CountScreen }): VNode {
   const { grid } = props;
-  const tiles = useMemo(() => (grid.items ?? []).map((h) => ({ ...tileOf(h), hit: h })), [grid.items]);
+  const [countOpen, setCountOpen] = useState(false);
+  const view = useCountView(animeCounts, props.screen, grid.items, (h, age) => ({ count: animeCountOf(h.sourceId, h.entry, age), job: animeCountJob(h.sourceId, h.entry.key) }));
+  const range = view.range;
+  const version = animeCounts.version.value;
+  const tiles = useMemo(
+    () =>
+      (view.items ?? []).map((h) => {
+        const t = tileOf(h);
+        // Under a range: a counted title's count in its line, "Counting…" until it's known.
+        if (range && !(h.entry.counts?.sub ?? h.entry.episodes)) {
+          const c = animeCountOf(h.sourceId, h.entry, maxAgeFor(range));
+          t.sub = c !== undefined ? entryLine({ ...h.entry, episodes: c }) : [t.sub, 'Counting…'].filter(Boolean).join(' · ');
+        }
+        return { ...t, hit: h };
+      }),
+    [grid.items, range?.min, range?.max, version],
+  );
+  const clear = (): void => setCountFilter(props.screen, null);
+  const paging = grid.hasMore && !grid.loading && (!range || view.counting < COUNTING_PAGE_LIMIT);
+  const bar = (
+    <>
+      <CountBar view={view} unit="ep" onEdit={() => setCountOpen(true)} onClear={clear} testId="anime-count" />
+      <CountFilterSheet open={countOpen} unit="ep" value={range} onApply={(r) => setCountFilter(props.screen, r)} onClose={() => setCountOpen(false)} testId="anime-count-sheet" />
+    </>
+  );
   if (!grid.items && grid.error) return <ErrorState error={grid.error} onRetry={grid.reload} />;
   if (!grid.items) return <SkeletonGrid count={9} columns={3} />;
-  if (grid.items.length === 0) return grid.error ? <ErrorState error={grid.error} onRetry={grid.reload} /> : props.empty;
-  return (
-    <AnimeGrid
-      items={tiles}
-      testId={props.testId}
-      libraryKey={(it) => it.id}
-      onOpen={(it) => openSeries((it as (typeof tiles)[number]).hit)}
-      footer={
+  if (range && grid.items.length > 0 && tiles.length === 0) {
+    // Everything loaded so far failed the range: keep paging, or say nothing passed.
+    const want = rangeLabel(range, 'ep', true).replace(/^E/, 'e');
+    return (
+      <>
+        {bar}
+        {grid.hasMore || grid.loading ? (
+          <MoreSentinel active={paging} onMore={grid.more}>
+            <span data-testid="anime-count-looking" class="list-footnote">
+              <Spinner size={22} /> Looking for anime with {want}…
+            </span>
+          </MoreSentinel>
+        ) : (
+          <EmptyState icon="number" title="No Anime Match" message={`Nothing here has ${want}.`} action={{ label: 'Clear Filter', onClick: clear }} testId="anime-count-empty" />
+        )}
+      </>
+    );
+  }
+  if (grid.items.length === 0) {
+    if (grid.error) return <ErrorState error={grid.error} onRetry={grid.reload} />;
+    // Nothing kept yet but more pages (a genre grid drops titles without the genre): keep looking.
+    if (grid.hasMore || grid.loading)
+      return (
         <MoreSentinel active={grid.hasMore && !grid.loading} onMore={grid.more}>
-          {grid.loading ? <Spinner size={22} /> : grid.hasMore ? null : <span class="list-footnote">End of the list</span>}
+          <Spinner size={22} />
         </MoreSentinel>
-      }
-    />
+      );
+    return props.empty;
+  }
+  return (
+    <>
+      {bar}
+      <AnimeGrid
+        items={tiles}
+        testId={props.testId}
+        libraryKey={(it) => it.id}
+        onOpen={(it) => openSeries((it as (typeof tiles)[number]).hit)}
+        footer={
+          <MoreSentinel active={paging} onMore={grid.more}>
+            {grid.loading ? <Spinner size={22} /> : grid.hasMore ? null : <span class="list-footnote">End of the list</span>}
+          </MoreSentinel>
+        }
+      />
+    </>
   );
 }
 
@@ -510,7 +596,7 @@ export function AnimeSearchScreen(props: { query?: string }): VNode {
       {!submitted ? (
         <EmptyState icon="magnifyingglass" title="Search Anime" message="Shows, movies and specials, all in one place." />
       ) : (
-        <MergedGrid grid={grid} testId="anime-search-grid" empty={<EmptyState icon="magnifyingglass" title="No Results" message={`Nothing for “${submitted}”. Try fewer words, or another spelling.`} testId="anime-search-empty" />} />
+        <MergedGrid grid={grid} screen="anime.search" testId="anime-search-grid" empty={<EmptyState icon="magnifyingglass" title="No Results" message={`Nothing for “${submitted}”. Try fewer words, or another spelling.`} testId="anime-search-empty" />} />
       )}
       <div class="list-bottom-pad" />
     </Screen>
@@ -522,19 +608,26 @@ export function AnimeGenreScreen(props: { genre: string }): VNode {
   useEffect(() => {
     if (!animeSources.peek()) void loadAnimeSources().catch(() => undefined);
   }, []);
-  const want = props.genre.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const want = genreKey(props.genre);
   const grid = useMergedGrid({
     key: props.genre,
     request: (s) => {
+      // Only sources whose genre filter has this exact genre (genre-match.ts); each title is kept only when its own
+      // list genres name it, or (no genres in the list) when the filter passed the live genre audit.
       const def = genreFilter(s);
-      const opt = def?.options?.find((o) => o.name.toLowerCase().replace(/[^a-z0-9]/g, '') === want);
-      return def && opt ? (next) => listOf(s.id, { [def.id]: genreValue(def, [opt.id]) }, undefined, next) : null;
+      const opt = want ? def?.options?.find((o) => genreKey(o.name) === want) : undefined;
+      if (!def || !opt) return null;
+      const verified = def.verified === true;
+      return async (next) => {
+        const p = await listOf(s.id, { [def.id]: genreValue(def, [opt.id]) }, undefined, next);
+        return { ...p, items: p.items.filter((e) => listedWithGenres(e.genres, [props.genre], verified)) };
+      };
     },
   });
   return (
     <Screen title={props.genre} back testId="screen-anime-genre">
       <DemoNote />
-      <MergedGrid grid={grid} testId="anime-genre-grid" empty={<EmptyState icon="tv" title="Nothing Here Yet" message={`No ${props.genre} anime right now.`} testId="anime-genre-empty" />} />
+      <MergedGrid grid={grid} screen="anime.genre" testId="anime-genre-grid" empty={<EmptyState icon="tv" title="Nothing Here Yet" message={`No ${props.genre} anime right now.`} testId="anime-genre-empty" />} />
       <div class="list-bottom-pad" />
     </Screen>
   );

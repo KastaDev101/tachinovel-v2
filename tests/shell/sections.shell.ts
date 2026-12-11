@@ -148,21 +148,24 @@ describe('Main sections (PC shell)', () => {
     await shell.page.locator('.section-pane.is-active[data-section="settings"]').waitFor({ timeout: 5000 });
   });
 
-  it('each section keeps its own tab and scroll; the app reopens on the last section and tab', async () => {
+  it('a section switch opens its default page (Library); the app reopens on the last section and tab', async () => {
+    // Owner, 2026-12-11: switching sections lands on the default page (the full proof is section-home.shell.ts).
     await switchTo('novels');
     await shell.page.getByTestId('tab-history').click();
     await switchTo('anime');
+    await shell.page.locator('.section-pane.is-active .tab-pane.is-active[data-tab="anime-library"]').waitFor({ timeout: 5000 });
     await shell.page.getByTestId('anime-tab-history').click();
     await switchTo('novels');
-    await shell.page.locator('.section-pane.is-active .tab-pane.is-active[data-tab="history"]').waitFor({ timeout: 5000 });
+    await shell.page.locator('.section-pane.is-active .tab-pane.is-active[data-tab="library"]').waitFor({ timeout: 5000 });
     await switchTo('anime');
-    await shell.page.locator('.section-pane.is-active .tab-pane.is-active[data-tab="anime-history"]').waitFor({ timeout: 5000 });
+    await shell.page.locator('.section-pane.is-active .tab-pane.is-active[data-tab="anime-library"]').waitFor({ timeout: 5000 });
+    await shell.page.getByTestId('anime-tab-history').click();
     await shell.page.waitForTimeout(300); // saved after 120 ms
     await shell.page.reload();
     await shell.page.locator('.section-pane.is-active[data-section="anime"] .tab-pane.is-active[data-tab="anime-history"]').waitFor({ timeout: 20_000 });
     expect(await visibleIds('anime-tab-')).toHaveLength(5);
     await switchTo('novels');
-    await shell.page.locator('.section-pane.is-active .tab-pane.is-active[data-tab="history"]').waitFor({ timeout: 10_000 });
+    await shell.page.locator('.section-pane.is-active .tab-pane.is-active[data-tab="library"]').waitFor({ timeout: 10_000 });
   });
 
   it('ran without page errors', () => {

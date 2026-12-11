@@ -376,6 +376,22 @@ describe('anime subtitles and thumbnails through the engine', () => {
 describe('anime library, progress, history', () => {
   const entry = (k: string): AnimeEntry => ({ key: k, title: { english: `Show ${k}` }, ids: { mal: 5 }, status: 'FINISHED', episodes: 3 });
 
+  it('Undo of a remove (re-added within minutes) brings the show back as it was; later it is a new entry (wiring audit)', async () => {
+    const t = await installed();
+    const svc = t.svc;
+    const first = await svc.libraryAdd('demo-site', entry('u'), 'paused');
+    t.tick(60_000);
+    await svc.progressSet({ sourceId: 'demo-site', key: 'u', episode: 1, position: 1430, duration: 1440 });
+    const before = (await svc.libraryGet()).entries.find((e) => e.key === 'u');
+    await svc.libraryRemove('demo-site', 'u');
+    t.tick(3000);
+    const back = await svc.libraryAdd('demo-site', { key: 'u', title: { english: 'Show u' }, ids: {} }, before?.list);
+    expect(back).toMatchObject({ addedAt: first.addedAt, list: before?.list, watched: 1, lastWatchedAt: before?.lastWatchedAt });
+    await svc.libraryRemove('demo-site', 'u');
+    t.tick(10 * 60_000);
+    expect((await svc.libraryAdd('demo-site', entry('u'))).addedAt).toBeGreaterThan(first.addedAt);
+  });
+
   it('adds to Plan to Watch, moves to Watching on play, counts watched, moves on to the next episode, completes', async () => {
     const t = await installed();
     const svc = t.svc;
@@ -422,7 +438,10 @@ describe('anime library, progress, history', () => {
     const h = await svc.historyList();
     expect(h.map((x) => x.episode)).toEqual([2, 1]);
     expect(h[0]).toMatchObject({ name: 'Show 1', position: 800 });
-    expect(await svc.historyRemove({ sourceId: 'demo-site', key: 'show-1' })).toEqual({ removed: 2 });
+    // History's trash button removes the one episode row it sits on (wiring audit 2026-12-11).
+    expect(await svc.historyRemove({ sourceId: 'demo-site', key: 'show-1', episode: 1 })).toEqual({ removed: 1 });
+    expect((await svc.historyList()).map((x) => x.episode)).toEqual([2]);
+    expect(await svc.historyRemove({ sourceId: 'demo-site', key: 'show-1' })).toEqual({ removed: 1 });
     // Progress survives clearing history.
     expect((await svc.progressGet('demo-site', 'show-1')).episodes['2']?.position).toBe(800);
   });

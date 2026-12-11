@@ -28,7 +28,9 @@ const SOURCES: MangaSource[] = [
   filters: [
     { id: 'sort', name: 'Sort', type: 'sort', options: [{ value: 'views', label: 'Most Viewed' }, { value: 'updated', label: 'Recently Updated' }, { value: 'title', label: 'Title' }] },
     { id: 'status', name: 'Status', type: 'select', options: [{ value: '', label: 'Any' }, { value: 'ongoing', label: 'Ongoing' }, { value: 'completed', label: 'Completed' }] },
-    { id: 'genres', name: 'Genres', type: 'multi', options: GENRES.map((g) => ({ value: g, label: g })) },
+    // The demo really filters by each series' genres (list() below). Demo Full Color's filter stays unaudited, so its
+    // genre grids open each series' details first (genre-grid.ts), like a source the live genre audit hasn't seen.
+    { id: 'genres', name: 'Genres', type: 'multi', options: GENRES.map((g) => ({ value: g, label: g })), ...(s.id === 'demo-color' ? {} : { verified: true }) },
   ],
 })) as MangaSource[];
 
@@ -89,7 +91,8 @@ function series(sourceId: string, index: number): Series {
   const src = allSources().find((s) => s.id === sourceId);
   const g1 = GENRES[h % GENRES.length] as string;
   const g2 = GENRES[(h >>> 4) % GENRES.length] as string;
-  const chapters = 18 + ((h >>> 3) % 140);
+  // Varied counts for the chapter-count filter: most 18-157, every 7th a long one (200-899).
+  const chapters = index % 7 === 5 ? 200 + ((h >>> 3) % 700) : 18 + ((h >>> 3) % 140);
   const s: Series = {
     sourceId,
     key: `s${index}`,
@@ -134,6 +137,8 @@ interface State {
   history: { sourceId: string; key: string; chapterKey: string; at: number }[];
   /** Bookmarked chapter keys per series (absent in states saved before bookmarks). */
   bookmarks?: Record<string, string[]>;
+  /** Series whose last-opened chapter was marked unread (like the core: Resume / Continue start over until the next read). */
+  forgot?: string[];
 }
 
 let state: State | null = null;
@@ -254,7 +259,10 @@ function list(a: Args): MangaListPage {
   if (genres.length) all = all.filter((s) => genres.every((g) => s.genres?.includes(g)));
   const sort = typeof f.sort === 'string' && f.sort ? f.sort : str(a, 'listing') === 'latest' ? 'updated' : 'views';
   all.sort(sort === 'title' ? (x, y) => x.title.localeCompare(y.title) : sort === 'updated' ? (x, y) => y.updated - x.updated : (x, y) => y.views - x.views);
-  const items = all.slice((page - 1) * PER_PAGE, page * PER_PAGE).map(summary);
+  // Demo Manga's list says each series' chapter count (like the sites whose list gives it); the other demo sources
+  // don't, so the count filter counts theirs in the background (manga.chapterCount).
+  const counted = sourceId === 'demo-manga';
+  const items = all.slice((page - 1) * PER_PAGE, page * PER_PAGE).map((s) => (counted ? { ...summary(s), chapterCount: s.chapters } : summary(s)));
   return { items, hasNext: page * PER_PAGE < all.length };
 }
 
@@ -274,6 +282,7 @@ function libraryEntries(): MangaLibrary {
     const marks = st.read[id] ?? {};
     const readCount = Object.values(marks).filter((m) => m.read).length;
     const last = st.history.find((h) => h.sourceId === sourceId && h.key === key);
+    const forgot = st.forgot?.includes(id) === true;
     entries.push({
       ...summary(s),
       addedAt: e.addedAt,
@@ -282,7 +291,7 @@ function libraryEntries(): MangaLibrary {
       chapterCount: s.chapters,
       updatedAt: s.updated,
       ...(s.status ? { status: s.status } : {}),
-      ...(last ? { lastReadAt: last.at, lastChapterKey: last.chapterKey, lastChapterTitle: `Chapter ${last.chapterKey.slice(1)}` } : {}),
+      ...(last ? { lastReadAt: last.at, ...(forgot ? {} : { lastChapterKey: last.chapterKey }), lastChapterTitle: `Chapter ${last.chapterKey.slice(1)}` } : {}),
     });
   }
   return { entries, categories: st.categories };
@@ -350,6 +359,8 @@ function handle(method: string, a: Args): unknown {
     }
     case 'manga.chapters':
       return chapterList(find(str(a, 'sourceId'), str(a, 'key')));
+    case 'manga.chapterCount':
+      return { count: find(str(a, 'sourceId'), str(a, 'key')).chapters };
     case 'manga.pages': {
       const s = find(str(a, 'sourceId'), str(a, 'key'));
       const n = Number(str(a, 'chapterKey').replace(/^c/, ''));
@@ -402,12 +413,16 @@ function handle(method: string, a: Args): unknown {
       const read = a.read === true || (a.read !== false && marks[ck]?.read === true);
       marks[ck] = { page, pageCount, read };
       st.history = [{ sourceId: str(a, 'sourceId'), key: str(a, 'key'), chapterKey: ck, at: Date.now() }, ...st.history.filter((h) => !(h.sourceId === str(a, 'sourceId') && h.key === str(a, 'key')))].slice(0, 200);
+      if (st.forgot) st.forgot = st.forgot.filter((x) => x !== id);
       save();
       return { ok: true };
     }
     case 'manga.progress.mark': {
       const marks = (st.read[id] ??= {});
-      for (const ck of Array.isArray(a.chapterKeys) ? (a.chapterKeys as string[]) : []) marks[ck] = { page: 0, pageCount: marks[ck]?.pageCount ?? 1, read: a.read !== false };
+      const keys = Array.isArray(a.chapterKeys) ? (a.chapterKeys as string[]) : [];
+      for (const ck of keys) marks[ck] = { page: 0, pageCount: marks[ck]?.pageCount ?? 1, read: a.read !== false };
+      const lastKey = st.history.find((h) => `${h.sourceId}:${h.key}` === id)?.chapterKey;
+      if (a.read === false && lastKey && keys.includes(lastKey) && !st.forgot?.includes(id)) (st.forgot ??= []).push(id);
       save();
       return { ok: true };
     }
@@ -429,7 +444,7 @@ function handle(method: string, a: Args): unknown {
     case 'manga.migrate':
       return migrate(a);
     case 'manga.progress.last': {
-      const h = st.history.find((x) => x.sourceId === str(a, 'sourceId') && x.key === str(a, 'key'));
+      const h = st.forgot?.includes(id) ? undefined : st.history.find((x) => x.sourceId === str(a, 'sourceId') && x.key === str(a, 'key'));
       return h ? { chapterKey: h.chapterKey } : {};
     }
     case 'manga.history.list':
@@ -600,7 +615,8 @@ export function demoCall<T>(method: string, args?: unknown): Promise<T> {
         (r) => resolve(r as T),
         (err: unknown) => reject(err instanceof Error ? err : new Error(String(err))),
       );
-    }, 40);
+      // Counting a series fetches its whole chapter list: slower, so "Counting…" shows like on a real source.
+    }, method === 'manga.chapterCount' ? 350 : 40);
   });
 }
 

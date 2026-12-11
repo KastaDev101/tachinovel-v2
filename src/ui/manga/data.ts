@@ -10,10 +10,12 @@ import { computed, effect, signal } from '@preact/signals';
 import { stack } from '@v1/ui/state/nav.ts';
 import { callCore } from '../capacitor-client.ts';
 import { createSourceSwitches } from '../shell/source-switches.ts';
+import { onBackupRestored } from '../shell/backup-restored.ts';
 import { coreAnswer } from './core-adapter.ts';
 import type { MangaDemoApi } from './demo-entry.ts';
 import { lazyScript } from '../shell/lazy-script.tsx';
-import { mangaPrefs } from './prefs.ts';
+import { mangaPrefs, moveChapterView, setMangaPrefs } from './prefs.ts';
+import { moveSeriesSettings } from './reader-prefs.ts';
 import { visibleSources } from './source-groups.ts';
 import { countNew as countNewSince } from './updates-badge.ts';
 import { freshKeys } from '../shell/new-chapters.ts';
@@ -36,6 +38,12 @@ async function demoCall<T>(method: string, args?: unknown): Promise<T> {
 }
 
 export async function mangaCall<T>(method: string, args?: unknown): Promise<T> {
+  const r = await answer<T>(method, args);
+  if (method === 'manga.migrate') afterMigrate(args);
+  return r;
+}
+
+async function answer<T>(method: string, args?: unknown): Promise<T> {
   if (mangaDemo.peek()) return demoCall<T>(method, args);
   try {
     return (await coreAnswer((m, a) => callCore(m, a), method, args)) as T;
@@ -43,6 +51,19 @@ export async function mangaCall<T>(method: string, args?: unknown): Promise<T> {
     if (!noEngine(err)) throw err;
     mangaDemo.value = true;
     return demoCall<T>(method, args);
+  }
+}
+
+/** Every migration (Migrate, Migrate All, the series page's Switch Source): the series' reader mode and settings follow it. */
+function afterMigrate(args: unknown): void {
+  const a = (args ?? {}) as { dryRun?: unknown; from?: { sourceId?: unknown; key?: unknown }; to?: { sourceId?: unknown; key?: unknown } };
+  if (a.dryRun === true) return;
+  const id = (x: { sourceId?: unknown; key?: unknown } | undefined): string | null => (typeof x?.sourceId === 'string' && typeof x.key === 'string' ? `${x.sourceId}:${x.key}` : null);
+  const from = id(a.from);
+  const to = id(a.to);
+  if (from && to) {
+    moveSeriesSettings(from, to, setMangaPrefs);
+    moveChapterView(from, to);
   }
 }
 
@@ -116,9 +137,6 @@ export async function setTrialVerdict(sourceId: string, verdict: TrialVerdict | 
   if (verdict !== null) setMangaSourceEnabled(sourceId, verdict === 'keep');
 }
 
-/** The enabled 18+ sources (Browse's ERO chip; empty while Show 18+ Titles is off). */
-export const mangaAdultSources = computed(() => mangaEnabledSources.value?.filter((s) => s.nsfw) ?? []);
-
 const SEEN_KEY = 'tachinovel.v2.manga.updatesSeen';
 
 /** When the Library was last on screen (what was found after it counts as new: the Library tab's dot). */
@@ -171,3 +189,10 @@ export function mangaChanged(): void {
   void loadMangaLibrary().catch(() => undefined);
   void refreshMangaBadge();
 }
+
+// A restore replaced or merged the library, progress, history, Keep / Drop verdicts and source switches in the core.
+onBackupRestored(() => {
+  void loadMangaSourceSwitches();
+  void loadTrialVerdicts();
+  mangaChanged();
+});

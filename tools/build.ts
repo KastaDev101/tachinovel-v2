@@ -10,6 +10,7 @@
  *   www/core/lib/anime-host.js         lazy: the Anime engine (service, adapter host, subtitles) (personal flavor ONLY)
  *   www/ui-manga.js, www/ui-anime.js   lazy UI: the Manhwa and Anime screens (personal flavor ONLY, tools/ui-chunk.ts)
  *   www/ui-{manga,anime}-{more,demo}.js  lazy UI below those: rarely used screens, Demo Sources (tools/ui-chunk.ts)
+ *   www/ui-ero-home.js  lazy UI: ERO › Home, Direction A (personal flavor ONLY, tools/ui-chunk.ts)
  *   www/core/app/plugins/*.js          built-in plugins (personal flavor ONLY) + app/manifest.json
  *   www/build-info.json
  *
@@ -23,14 +24,20 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import path from 'node:path';
 import { packagesFromInputs, readNotices, reflow } from './third-party.ts';
 import { appShellPlugin, corePatches, licensesPatch, PC_NARRATOR_PATCHES, phoneClientPlugin, root, v1AliasPlugin, v1PatchPlugin, v1Root, v1Src } from './v1.ts';
-import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_SCRIPT, MANGA_BROWSE_CHUNK, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, type UiChunk } from './ui-chunk.ts';
+import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ERO_HOME_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_SCRIPT, MANGA_BROWSE_CHUNK, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, type UiChunk } from './ui-chunk.ts';
 import { audioPatches } from './v1-audio.ts';
 import { tabPatches } from './v1-tabs.ts';
+import { chapterViewPatches } from './v1-chapter-view.ts';
+import { a11yPatches } from './v1-a11y.ts';
+import { addToCorePatches, addToPatches } from './v1-add-to.ts';
+import { novelDownloadsPatches } from './v1-novel-downloads.ts';
 import { otaPatches } from './v1-ota.ts';
 import { backupPatches } from './v1-backup.ts';
 import { qaPatches } from './v1-qa.ts';
 import { shellPatches } from './v1-shell.ts';
+import { immersivePatches } from './v1-immersive.ts';
 import { wordingPatches } from './v1-wording.ts';
+import { designCorePatches, designPatches } from './v1-design.ts';
 
 export type Flavor = 'personal' | 'store';
 
@@ -75,13 +82,18 @@ const BUDGETS_KB: Record<string, number> = {
   [MANGA_SCRIPT]: 160,
   // Below ui-manga.js (2026-12-10 split, tools/ui-chunk.ts), each loaded on first use:
   // Manhwa › More › Downloads, Manhwa Settings (+ Sources, download settings), Categories, For You (20.9 KB).
-  [MANGA_MORE_CHUNK.script]: 30,
+  // 30 → 34 (2026-12-11): + the series page's Add to Library / Edit Categories picker (categories.tsx, ~2.3 KB); 30.9 KB.
+  // 34 → 40 (2026-12-11, library gaps): + Manhwa › New Chapters by day (new-chapters.tsx, ~5 KB: swipe read/download,
+  // long-press menu, Mark All Read) and the Other Sources sheet's Search All Sources row. Split cost more than it saved.
+  [MANGA_MORE_CHUNK.script]: 40,
   // Manhwa › Migrate (2026-12-10): one series, a library selection or a whole source to other sources, with the
   // shared search-and-pick screens (src/ui/migrate); its own script so ui-manga-more.js keeps its budget.
   [MANGA_MIGRATE_CHUNK.script]: 30,
   // Manhwa › Browse, layout C (2026-12-10): group pills, the discovery home per group, the endless grid; fetched as
   // soon as Manhwa opens.
-  [MANGA_BROWSE_CHUNK.script]: 30,
+  // 30 → 64 (2026-12-11): + search, a genre's grid and the merged-grid engine they share with Browse (discover.tsx,
+  // rows, taste, genre checks), moved out of ui-manga.js (−~26 KB there), + the chapter-count filter's bar and sheet.
+  [MANGA_BROWSE_CHUNK.script]: 64,
   // Demo Sources: the made-up sources and the download engine the demo runs (src/core/manga/downloads.ts; 31.5 KB).
   [MANGA_DEMO_CHUNK.script]: 40,
   // The Anime screens and the web fallback player, loaded on first use (tools/ui-chunk.ts), 2026-12-10.
@@ -90,12 +102,16 @@ const BUDGETS_KB: Record<string, number> = {
   // Kept at 180 after the split below (2026-12-10: 178.1 → 122.5 KB): the headroom is for new Anime screens.
   [ANIME_SCRIPT]: 180,
   // Below ui-anime.js (2026-12-10 split), each loaded on first use: Anime › Downloads and Settings › Anime (16.5 KB).
-  [ANIME_MORE_CHUNK.script]: 25,
+  // 25 → 32 (2026-12-11, user-made anime lists): + Anime › Lists and the series page's list picker (lists-manage.tsx); 28.0 KB.
+  [ANIME_MORE_CHUNK.script]: 32,
   // Anime › Migrate (2026-12-10): the same shared screens (src/ui/migrate) with the Anime side.
   [ANIME_MIGRATE_CHUNK.script]: 30,
   // The Anime demo: the real engine (src/core/anime/service.ts + downloads.ts, the request pacer) on a browser
   // store and the made-up site (46.8 KB).
-  [ANIME_DEMO_CHUNK.script]: 60,
+  // 60 → 64 (2026-12-11): the engine grew (user-made lists: setLists, list flags in updates and auto-download); 60.6 KB.
+  [ANIME_DEMO_CHUNK.script]: 64,
+  // ERO › Home, Direction A (2026-12-11, src/ui/ero-home): its own script so index.html keeps its budget (31.9 KB).
+  [ERO_HOME_CHUNK.script]: 45,
   'core/core.js': 900,
   'core/lib/declarative-host.js': 700,
   'core/lib/plugin-host.js': 1200,
@@ -209,8 +225,9 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   const provide = (parent: UiChunk): string[] => [...new Set(subs.filter((s) => s.c.parent === parent).flatMap((s) => s.built.fromParent))].sort();
   const chunk = personal ? await buildUiChunk(MANGA_CHUNK, info, opts, packages, provide(MANGA_CHUNK)) : undefined;
   const animeChunk = personal ? await buildUiChunk(ANIME_CHUNK, info, opts, packages, provide(ANIME_CHUNK)) : undefined;
+  const eroHomeChunk = personal ? await buildUiChunk(ERO_HOME_CHUNK, info, opts, packages) : undefined;
   // One registry serves every script: the main-bundle modules any of them uses.
-  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? []), ...subs.flatMap((s) => s.built.shared)])].sort();
+  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? []), ...(eroHomeChunk?.shared ?? []), ...subs.flatMap((s) => s.built.shared)])].sort();
   const template = readFileSync(path.join(v1Src(), 'ui', 'index.html'), 'utf8');
   const licenses = readNotices().map(({ name, license, text }) => ({ name, license, text: reflow(text) }));
   const result = await esbuild.build({
@@ -231,7 +248,7 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
       phoneClientPlugin(),
       appShellPlugin(),
       shareInPlugin(sharedAll),
-      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...audioPatches(), ...tabPatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
+      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...immersivePatches(), ...audioPatches(), ...tabPatches(), ...chapterViewPatches(), ...a11yPatches(), ...addToPatches(), ...novelDownloadsPatches(), ...designPatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
     ],
     jsx: 'automatic',
     jsxImportSource: 'preact',
@@ -269,6 +286,7 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   const scripts: Record<string, string> = {};
   if (chunk) scripts[MANGA_SCRIPT] = chunk.js;
   if (animeChunk) scripts[ANIME_SCRIPT] = animeChunk.js;
+  if (eroHomeChunk) scripts[ERO_HOME_CHUNK.script] = eroHomeChunk.js;
   for (const s of subs) scripts[s.c.script] = s.built.js;
   return { html, scripts };
 }
@@ -292,7 +310,7 @@ export async function buildCore(info: BuildInfo, opts: BuildOptions, packages?: 
     keepNames: true,
     legalComments: 'eof',
     define: defines(info, opts.dev),
-    plugins: [v1AliasPlugin(), v1PatchPlugin(corePatches(opts.flavor))],
+    plugins: [v1AliasPlugin(), v1PatchPlugin([...corePatches(opts.flavor), ...designCorePatches(), ...addToCorePatches()])],
     logLevel: 'silent',
   });
   track(result, packages);

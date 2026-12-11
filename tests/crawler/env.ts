@@ -77,6 +77,8 @@ export interface EnvOptions {
   wwwDir: string;
   scheme: Scheme;
   seed: number;
+  /** Open the app on this section (novels | manhwa | anime | ero | settings), like a phone that was left there. */
+  startSection?: string;
 }
 
 /** In-page Date/Math.random determinism (also used in the core's vm context). */
@@ -177,6 +179,8 @@ function defaultVoicePrefs(): {
   novelVoices: Record<string, string>;
   /** Voice mixer: saved mixes (NarrationPlugin saveCustomVoice / deleteCustomVoice). */
   customVoices: { id: string; name: string; a: string; b: string; percent: number }[];
+  /** Developer options (DeveloperOptions.swift keeps them; absent = the app's defaults until one changes). */
+  developer: Record<string, unknown> | null;
 } {
   return {
     defaultVoice: 'af_heart',
@@ -184,6 +188,7 @@ function defaultVoicePrefs(): {
     carButtons: 'chapters',
     novelVoices: {},
     customVoices: [],
+    developer: null,
   };
 }
 
@@ -387,6 +392,14 @@ export class CrawlEnv {
         // v1's one-time reader tips cover the reader; the crawler checks them once via help instead.
         `try{localStorage.setItem('tachinovel.tips.reader','1')}catch(e){}`,
     );
+    // Manhwa and Anime run on their made-up demo sources (no site is ever contacted; the Manhwa demo seeds its own
+    // small library). Turned on once per launch (reset() clears sessionStorage), so a reload keeps what the crawl
+    // changed (a switch the crawler turned off must still be off after the reload: the persistence check).
+    await page.addInitScript(
+      `try{if(!sessionStorage.getItem('qa.seeded')){localStorage.setItem('tachinovel.v2.manga.demoOn','1');localStorage.setItem('tachinovel.v2.anime.demoOn','1');` +
+        (this.opts.startSection ? `localStorage.setItem('tachinovel.v2.sections',${JSON.stringify(JSON.stringify({ section: this.opts.startSection }))});` : '') +
+        `sessionStorage.setItem('qa.seeded','1');}}catch(e){}`,
+    );
     await page.addInitScript(
       `window.Capacitor={DEBUG:false,isLoggingEnabled:false,Plugins:{}};window.WEBVIEW_SERVER_URL=location.origin;` +
         `window.webkit={messageHandlers:{bridge:{postMessage:function(m){window.__capPost(JSON.stringify(m));}}}};`,
@@ -499,6 +512,7 @@ export class CrawlEnv {
             kokoro: { bundled: true, status: 'Ready', ready: true, crashDisabled: false, crashes: 0, revision: '006395f', bytes: 93_100_000 },
             apple: { id: 'com.apple.voice.premium.en-US.Zoe', name: 'Zoe (Premium)', language: 'en-US', quality: 'premium', onlyDefault: false },
             ...(key ? { novelVoice: v.novelVoices[key] ?? null, effectiveVoice: v.novelVoices[key] ?? v.defaultVoice } : {}),
+            ...(v.developer ? { developer: v.developer } : {}),
           };
         }
         case 'setVoiceSettings': {
@@ -506,6 +520,8 @@ export class CrawlEnv {
           if (typeof o.defaultVoice === 'string') v.defaultVoice = o.defaultVoice;
           if (typeof o.kokoroEnabled === 'boolean') v.kokoroEnabled = o.kokoroEnabled;
           if (o.carButtons === 'chapters' || o.carButtons === 'skip15') v.carButtons = o.carButtons;
+          // Developer options: only the keys sent change (like the native store).
+          if (o.developer && typeof o.developer === 'object') v.developer = { ...(v.developer ?? { on: true, playerDetails: false, phonemes: true, bestOfTwo: false }), ...(o.developer as Record<string, unknown>) };
           const novel = o.novel as { pluginId?: unknown; novelPath?: unknown; voice?: unknown } | undefined;
           if (novel && typeof novel.pluginId === 'string' && typeof novel.novelPath === 'string') {
             const key = `${novel.pluginId}:${novel.novelPath}`;
@@ -642,7 +658,20 @@ export class CrawlEnv {
       }
     }).catch(() => undefined);
     await this.page.goto(`http://127.0.0.1:${this.port}/`);
-    await this.page.locator('[data-testid="screen-library"]').waitFor({ timeout: 20_000 });
+    // Web Novels' Library, or the section the crawl starts in (whose panes mount when it shows).
+    const ready = !this.opts.startSection || this.opts.startSection === 'novels' ? '[data-testid="screen-library"]' : `.section-pane.is-active[data-section="${this.opts.startSection}"] .tab-pane.is-active`;
+    await this.page.locator(ready).first().waitFor({ timeout: 20_000 });
+  }
+
+  /**
+   * Relaunch the UI on the same store (the core and localStorage keep what the crawl changed), like closing and
+   * reopening the app: the app reopens on its remembered section and tab, with no screens pushed.
+   */
+  async relaunch(): Promise<void> {
+    this.listeners.clear();
+    this.answers.length = 0;
+    await this.page.reload();
+    await this.page.locator('.nav-root > .layer').first().waitFor({ timeout: 20_000 });
   }
 
   async close(): Promise<void> {

@@ -52,6 +52,24 @@ struct GalleryDownloadFailure: Error, Sendable {
     let code: String
 }
 
+extension GalleryDownloadFailure {
+    /// A file that couldn't be saved: NO_SPACE when the iPhone is full (the core and the page wait for free space
+    /// without using up a try, src/core/download-codes.ts), else SAVE_FAILED.
+    static func saveFailed(_ message: String, _ error: any Error) -> GalleryDownloadFailure {
+        isOutOfSpace(error)
+            ? GalleryDownloadFailure(message: "Waiting for free space on the iPhone", code: "NO_SPACE")
+            : GalleryDownloadFailure(message: message, code: "SAVE_FAILED")
+    }
+
+    static func isOutOfSpace(_ error: any Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError { return true }
+        if ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC) { return true }
+        if let under = ns.userInfo[NSUnderlyingErrorKey] as? NSError, under !== ns { return isOutOfSpace(under) }
+        return false
+    }
+}
+
 enum GalleryDownloadStore {
     static let maxFileBytes: Int64 = 2 * 1024 * 1024 * 1024
     static var protection: [FileAttributeKey: Any] { [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication] }
@@ -162,7 +180,7 @@ enum GalleryDownloadStore {
             try fm.moveItem(at: location, to: dest)
             try fm.setAttributes(protection, ofItemAtPath: dest.path)
         } catch {
-            throw GalleryDownloadFailure(message: "\(spec.name): could not be saved (\(error.localizedDescription))", code: "SAVE_FAILED")
+            throw GalleryDownloadFailure.saveFailed("\(spec.name): could not be saved (\(error.localizedDescription))", error)
         }
         if spec.retag {
             do {

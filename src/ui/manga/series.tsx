@@ -1,12 +1,16 @@
 /**
  * A manga's page, in the novel page's look: blurred-cover header (cover, title, author, status, source), Add to
- * Library, reading mode, expandable summary, genre chips (open the source filtered by that genre), global search,
+ * Library, reading mode, expandable summary, genre chips (open the verified genre grid over the source's Browse group), global search,
  * the chapter list with read chapters dimmed, locked ones locked, bookmarked ones marked and the current one marked,
  * newest/oldest order, Unread / Downloaded / Bookmarked filters, long-press for Mark Read / Unread, Mark Previous as
  * Read, Bookmark and Select (then a long-press on another chapter picks the range between; the select bar's ⋯ marks
- * the picked chapters read / unread or bookmarks them), Migrate (library series), and a floating Start / Resume button.
- * "Also On" lists the same series on other sources (chapter counts, open or read there: also-on-sheet.tsx); adding a
- * series that is already in the library from another source asks first (Open It / Add Anyway / Switch Source).
+ * the picked chapters read / unread or bookmarks them), a download button on every chapter row (arrow, progress ring,
+ * check; locked chapters show a lock), and Start / Resume next to Add to Library (floating once scrolled past).
+ * The page flows cover/title/info → Add to Library + Resume → summary → genres → chapters; the rest is in the nav
+ * bar's ⋯ menu: Edit Categories and Migrate (library series: moves the progress), Reading Mode, and Also On / Open on
+ * Other Sources (also-on-sheet.tsx: only opens the series elsewhere; it ends with Search All Sources). Add to Library asks which categories (the last ones used are checked; a long-press adds
+ * straight to them; no categories yet = Default). Adding a series that is already in the library from another source
+ * asks first (Open It / Add Anyway / Switch Source).
  */
 import type { VNode } from 'preact';
 import { resumeChapter } from './reader-logic.ts';
@@ -25,14 +29,15 @@ import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { findSameSeries } from '../discover/series-match.ts';
 import { otherListings } from './also-on.ts';
-import { NsfwMark, SourceBadge, useAsync } from './common.tsx';
+import { NsfwMark, useAsync } from './common.tsx';
 import { loadMangaLibrary, mangaCall, mangaChanged, mangaLibrary, mangaLibraryKeys, mangaSources, mangaVersion } from './data.ts';
-import { MangaAlsoOnList } from './more.tsx';
-import { MODE_LABEL, modeFor, setSeriesMode, type ReaderMode } from './prefs.ts';
+import { MangaAlsoOnList, MangaCategoryPick, mangaMoreScript } from './more.tsx';
+import { chapterViewOf, MODE_LABEL, mangaPrefs, modeFor, setChapterView, setMangaPrefs, setSeriesMode, type ReaderMode } from './prefs.ts';
 import type { MangaChapter, MangaDetails, MangaLibrary, MangaLibraryEntry, MangaMigrateSummary, MangaStatus, MangaSummary } from './types.ts';
 import { verifyThen } from './verify.ts';
+import { BROWSE_GROUPS, inGroup } from './source-groups.ts';
 import { invertKeys } from '../shell/select-range.ts';
-import { ChapterDlMark, chapterDlActions, DownloadSheet, queueSeriesChapters, SelectBar, useChapterSelect, useSeriesDownloads } from './chapter-downloads.tsx';
+import { ChapterDlButton, chapterDlActions, DownloadSheet, queueSeriesChapters, SelectBar, useChapterSelect, useSeriesDownloads } from './chapter-downloads.tsx';
 
 const ROW_H = 60;
 /** The long-press menu's note: how to pick a range. */
@@ -45,21 +50,39 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
   const details = useAsync(() => mangaCall<MangaDetails>('manga.details', known), [id]);
   const chapters = useAsync(() => mangaCall<MangaChapter[]>('manga.chapters', known), [id]);
   const [expanded, setExpanded] = useState(false);
-  const [desc, setDesc] = useState(true);
-  const [unreadOnly, setUnreadOnly] = useState(false);
-  const [savedOnly, setSavedOnly] = useState(false);
-  const [bookmarkedOnly, setBookmarkedOnly] = useState(false);
+  // The chapter list's order and filters, as this series was left (prefs.ts chapterView).
+  const [view0] = useState(() => chapterViewOf(id));
+  const [desc, setDesc] = useState(view0.desc);
+  const [unreadOnly, setUnreadOnly] = useState(view0.unread);
+  const [savedOnly, setSavedOnly] = useState(view0.saved);
+  const [bookmarkedOnly, setBookmarkedOnly] = useState(view0.bookmarked);
+  useEffect(() => setChapterView(id, { desc, unread: unreadOnly, saved: savedOnly, bookmarked: bookmarkedOnly }), [id, desc, unreadOnly, savedOnly, bookmarkedOnly]);
   const [dlOpen, setDlOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [alsoOpen, setAlsoOpen] = useState(false);
+  /** The category sheet: picking for Add to Library, or Edit Categories of a library series. */
+  const [catSheet, setCatSheet] = useState<'add' | 'edit' | null>(null);
+  const [catSel, setCatSel] = useState<string[]>([]);
+  /** Scrolled past Add to Library + Resume: Resume floats. */
+  const [pastTop, setPastTop] = useState(false);
   const listWrap = useRef<HTMLDivElement>(null);
+  const actionsRow = useRef<HTMLDivElement>(null);
 
   const d: Partial<MangaDetails> & MangaSummary = details.data ?? props.preview ?? { sourceId: props.sourceId, key: props.mangaKey, title: '' };
   const source = mangaSources.value?.find((s) => s.id === props.sourceId);
   const inLib = mangaLibraryKeys.value.has(id);
+  /** A genre chip: the verified genre grid (search.tsx MangaGenreScreen, genre-grid.ts), over this source's Browse group. */
+  const openGenre = (g: string): void => {
+    const group = source ? BROWSE_GROUPS.find((x) => inGroup(source, x)) : undefined;
+    pushV2({ name: 'mangaGenre', genre: g, ...(group ? { group } : {}) });
+  };
   const list = chapters.data ?? [];
-  const resume = useMemo(() => resumeChapter(list), [list]);
+  // The chapter last opened (what the Library's Continue opens): Resume goes there, not back to chapter 1.
+  const version = mangaVersion.value;
+  const last = useAsync(() => mangaCall<{ chapterKey?: string }>('manga.progress.last', known).catch((): { chapterKey?: string } => ({})), [id, version]);
+  const lastReady = last.data !== null;
+  const resume = useMemo(() => resumeChapter(list, last.data?.chapterKey), [list, last.data]);
   const dl = useSeriesDownloads(props.sourceId, props.mangaKey, list);
   const sel = useChapterSelect();
   const order = useMemo(() => {
@@ -72,7 +95,6 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
   const now = Date.now();
 
   // Back from the reader (this screen stays mounted under it): the read marks moved on.
-  const version = mangaVersion.value;
   const firstVersion = useRef(version);
   useEffect(() => {
     if (version !== firstVersion.current) void chapters.reload();
@@ -96,25 +118,106 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
     });
   }, []);
 
-  async function toggleLibrary(): Promise<void> {
+  // The category picker lives in ui-manga-more.js: fetch it now, so Add to Library opens without a spinner.
+  useEffect(() => mangaMoreScript.prefetch(), []);
+
+  // Long-press Add to Library: straight into the last-used categories (In Library: Edit Categories).
+  const pressLib = useRef((): void => undefined);
+  pressLib.current = () => void (inLib ? openCategories('edit') : toggleLibrary(true));
+  useEffect(() => {
+    const el = actionsRow.current;
+    if (!el) return;
+    return attachLongPress(el, '[data-testid="manga-library-toggle"]', () => pressLib.current());
+  }, []);
+
+  /** The user's categories that still exist, in the library's order. */
+  const existing = (ids: readonly string[] | undefined): string[] => {
+    const known = mangaLibrary.peek()?.categories ?? [];
+    return known.filter((c) => ids?.includes(c.id)).map((c) => c.id);
+  };
+  const catNames = (ids: readonly string[]): string => {
+    const known = mangaLibrary.peek()?.categories ?? [];
+    return ids.map((id) => known.find((c) => c.id === id)?.name ?? '').filter(Boolean).join(', ') || 'Default';
+  };
+
+  /** Tap: remove (with Undo), or add: asks for categories when there are any. `quick`: the last-used ones, no sheet. */
+  async function toggleLibrary(quick = false): Promise<void> {
     if (busy) return;
+    if (inLib) {
+      if (quick) return;
+      setBusy(true);
+      try {
+        const had = mangaLibrary.peek()?.entries.find((e) => e.sourceId === props.sourceId && e.key === props.mangaKey)?.categoryIds ?? [];
+        mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.remove', { sourceId: props.sourceId, key: props.mangaKey });
+        showToast('Removed from library', { undo: () => void toggleLibraryAdd(had) });
+        mangaChanged();
+      } catch {
+        errorToast('Couldn’t change the library');
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+    // The categories (and the twin check) need the library: opened before the Library tab ever loaded it.
+    if (!mangaLibrary.peek()) await loadMangaLibrary().catch(() => undefined);
+    const twin = libraryTwin();
+    if (twin && (await twinChoice(twin))) return;
+    if (!quick && (mangaLibrary.peek()?.categories.length ?? 0) > 0) return openCategories('add');
+    await addTo(existing(mangaPrefs.peek().lastCategories));
+  }
+
+  async function openCategories(kind: 'add' | 'edit'): Promise<void> {
+    if (!mangaLibrary.peek()) await loadMangaLibrary().catch(() => undefined);
+    const mine = mangaLibrary.peek()?.entries.find((e) => e.sourceId === props.sourceId && e.key === props.mangaKey)?.categoryIds;
+    setCatSel(existing(kind === 'edit' ? mine : mangaPrefs.peek().lastCategories));
+    setCatSheet(kind);
+  }
+
+  /** Adds the series to these categories ([] = Default) and remembers them for next time. */
+  async function addTo(ids: string[]): Promise<void> {
     setBusy(true);
     try {
-      if (inLib) {
-        mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.remove', { sourceId: props.sourceId, key: props.mangaKey });
-        showToast('Removed from library', { undo: () => void toggleLibraryAdd() });
-      } else {
-        const twin = libraryTwin();
-        if (twin && (await twinChoice(twin))) return;
-        await toggleLibraryAdd();
-        showToast('Added to library');
-      }
-      mangaChanged();
+      await toggleLibraryAdd(ids);
+      setMangaPrefs({ lastCategories: ids });
+      showToast(ids.length ? `Added to ${catNames(ids)}` : 'Added to library');
     } catch {
       errorToast('Couldn’t change the library');
     } finally {
       setBusy(false);
     }
+  }
+
+  /** The category sheet's Add / Save. */
+  async function confirmCategories(): Promise<void> {
+    const kind = catSheet;
+    const ids = existing(catSel);
+    setCatSheet(null);
+    if (kind === 'add') return addTo(ids);
+    try {
+      mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.setCategory', { sourceId: props.sourceId, key: props.mangaKey, categoryIds: ids });
+      setMangaPrefs({ lastCategories: ids });
+      mangaChanged();
+      showToast(`Moved to ${catNames(ids)}`);
+    } catch {
+      errorToast('Couldn’t change the categories');
+    }
+  }
+
+  /** The nav bar's ⋯: what used to sit between the genres and the chapters, plus Reading Mode and Edit Categories. */
+  async function moreMenu(): Promise<void> {
+    const items: { title: string; run: () => void }[] = [
+      ...(inLib ? [{ title: 'Edit Categories…', run: () => void openCategories('edit') }] : []),
+      { title: `Reading Mode: ${MODE_LABEL[mode]}…`, run: () => void pickMode() },
+      ...(inLib ? [{ title: 'Migrate to Another Source…', run: () => pushV2({ name: 'mangaMigrate', sourceId: props.sourceId, key: props.mangaKey, title: d.title }) }] : []),
+      // One entry for "the same series elsewhere": the sheet lists the matches and ends with Search All Sources.
+      ...(d.title ? [{ title: also.length ? (also.length > 2 ? `Also On ${also.length} Sources…` : `Also On ${alsoNames}…`) : 'Open on Other Sources…', run: () => setAlsoOpen(true) }] : []),
+    ];
+    const i = await actionSheet({
+      title: d.title || undefined,
+      ...(inLib && d.title ? { message: 'Migrate moves your progress, bookmarks and categories to the other source. Other Sources only opens the series there.' } : {}),
+      actions: items.map((x) => ({ title: x.title })),
+    });
+    items[i]?.run();
   }
   /** The same series already in the library from another source (series-match.ts), if any. */
   function libraryTwin(): MangaLibraryEntry | null {
@@ -146,8 +249,8 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
     return true;
   }
 
-  async function toggleLibraryAdd(): Promise<void> {
-    mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.add', { sourceId: props.sourceId, key: props.mangaKey, title: d.title, ...(d.cover ? { cover: d.cover } : {}), ...(d.author ? { author: d.author } : {}) });
+  async function toggleLibraryAdd(categoryIds: string[] = []): Promise<void> {
+    mangaLibrary.value = await mangaCall<MangaLibrary>('manga.library.add', { sourceId: props.sourceId, key: props.mangaKey, title: d.title, ...(d.cover ? { cover: d.cover } : {}), ...(d.author ? { author: d.author } : {}), categoryIds });
     mangaChanged();
   }
 
@@ -251,24 +354,24 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
             if (!c) return null;
             const current = resume.started && resume.chapter?.key === c.key;
             const sub = [c.date ? relativeTime(c.date, now) : '', c.scanlator ?? '', !c.read && c.lastPage ? `Page ${c.lastPage + 1}${c.pageCount ? ` of ${c.pageCount}` : ''}` : ''].filter(Boolean).join(' · ');
+            const picked = sel.picked.has(c.key);
             return (
-              <button
-                type="button"
-                class={`chapter-row tap tap-row${c.read ? ' is-read' : ''}${c.locked ? ' is-locked' : ''}${current ? ' is-current' : ''}${sel.picked.has(c.key) ? ' is-selected' : ''}`}
-                aria-pressed={sel.active ? sel.picked.has(c.key) : undefined}
-                aria-current={current ? 'step' : undefined}
-                data-testid="manga-chapter-row"
-                data-key={c.key}
-                onClick={() => open(c)}
-              >
-                <span class="chapter-main">
-                  <span class="chapter-title ellipsis">{c.title}</span>
-                  {sub && <span class="chapter-sub ellipsis">{sub}</span>}
-                </span>
-                {c.bookmarked && <Icon name="bookmark.fill" size={14} class="chapter-bookmark" />}
-                {c.locked && <Icon name="lock.fill" size={15} class="chapter-lock" />}
-                <ChapterDlMark chapterKey={c.key} dl={dl} />
-              </button>
+              <div class={`mg-ch-wrap${picked ? ' is-selected' : ''}`} data-testid="manga-chapter-row" data-key={c.key}>
+                <button
+                  type="button"
+                  class={`chapter-row tap tap-row${c.read ? ' is-read' : ''}${c.locked ? ' is-locked' : ''}${current ? ' is-current' : ''}${picked ? ' is-selected' : ''}`}
+                  aria-pressed={sel.active ? picked : undefined}
+                  aria-current={current ? 'step' : undefined}
+                  onClick={() => open(c)}
+                >
+                  <span class="chapter-main">
+                    <span class="chapter-title ellipsis">{c.title}</span>
+                    {sub && <span class="chapter-sub ellipsis">{sub}</span>}
+                  </span>
+                  {c.bookmarked && <Icon name="bookmark.fill" size={14} class="chapter-bookmark" />}
+                </button>
+                <ChapterDlButton chapter={c} dl={dl} series={series} />
+              </div>
             );
           }}
         />
@@ -292,8 +395,8 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
         void queueSeriesChapters(series, picked);
       }}
     />
-  ) : resume.chapter && chapters.data ? (
-      <button type="button" class="fab tap tap-fill" onClick={() => resume.chapter && open(resume.chapter)} data-testid="manga-resume">
+  ) : resume.chapter && chapters.data && lastReady && pastTop ? (
+      <button type="button" class="fab tap tap-fill" onClick={() => resume.chapter && open(resume.chapter)} data-testid="manga-resume-fab">
         <Icon name="play.fill" size={15} />
         <span class="fab-text">
           <span class="fab-label">{resume.started ? 'Resume' : 'Start Reading'}</span>
@@ -303,7 +406,20 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
     ) : null;
 
   return (
-    <Screen title={d.title} back transparentUntil={150} class="novel-screen" testId="screen-manga-series" onRefresh={async () => void (await Promise.all([details.reload(), chapters.reload()]))} overlay={fab}>
+    <Screen
+      title={d.title}
+      back
+      transparentUntil={150}
+      class="novel-screen"
+      testId="screen-manga-series"
+      right={sel.active ? undefined : <BarButton icon="ellipsis.circle" label="More actions" onClick={() => void moreMenu()} testId="manga-series-more" />}
+      onScroll={(el) => {
+        const past = el.scrollTop > (actionsRow.current ? actionsRow.current.offsetTop + actionsRow.current.offsetHeight : 320);
+        if (past !== pastTop) setPastTop(past);
+      }}
+      onRefresh={async () => void (await Promise.all([details.reload(), chapters.reload()]))}
+      overlay={fab}
+    >
       <div class="novel-hero">
         <CoverBackdrop src={d.cover} class="hero-bg" />
         <div class="hero-content">
@@ -333,15 +449,22 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
         </div>
       </div>
       {details.status === 'error' && details.error && !details.data && <ErrorState error={details.error} onRetry={() => void details.reload()} onSolve={verifyThen(props.sourceId, () => void details.reload())} compact />}
-      <div class="novel-actions">
-        <button type="button" class={`novel-action tap tap-dim${inLib ? ' is-on' : ''}`} onClick={() => void toggleLibrary()} disabled={!d.title} data-testid="manga-library-toggle" aria-pressed={inLib}>
+      <div class="novel-actions mg-actions" ref={actionsRow}>
+        <button type="button" class={`novel-action tap tap-dim${inLib ? ' is-on' : ''}`} onClick={() => void toggleLibrary()} disabled={!d.title || busy} data-testid="manga-library-toggle" aria-pressed={inLib}>
           <Icon name={inLib ? 'heart.fill' : 'heart'} size={24} />
           <span>{inLib ? 'In Library' : 'Add to Library'}</span>
         </button>
-        <button type="button" class="novel-action tap tap-dim" onClick={() => void pickMode()} data-testid="manga-mode">
-          <Icon name={mode === 'webtoon' ? 'rectangle.portrait' : mode === 'double' ? 'rectangle.split.2x1' : 'square.stack'} size={24} />
-          <span>{MODE_LABEL[mode]}</span>
-        </button>
+        {resume.chapter && chapters.data && lastReady ? (
+          <button type="button" class="novel-action mg-resume-action tap tap-fill" onClick={() => resume.chapter && open(resume.chapter)} data-testid="manga-resume">
+            <Icon name="play.fill" size={18} />
+            <span class="fab-text">
+              <span class="fab-label">{resume.started ? 'Resume' : 'Start Reading'}</span>
+              <span class="fab-sub ellipsis">{resume.chapter.title}</span>
+            </span>
+          </button>
+        ) : !chapters.data || !lastReady ? (
+          <span class="novel-action mg-resume-action is-empty" aria-hidden="true" />
+        ) : null}
       </div>
       {summary.length > 0 && (
         <button type="button" class={`novel-summary${expanded ? ' is-expanded' : ''}`} onClick={() => setExpanded(!expanded)} aria-expanded={expanded} data-testid="manga-summary">
@@ -360,43 +483,11 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
       {d.genres && d.genres.length > 0 && (
         <div class={`genre-row${expanded ? ' is-wrapped' : ' hscroll'}`}>
           {d.genres.map((g) => (
-            <button type="button" class="chip pressable" key={g} onClick={() => pushV2({ name: 'mangaSearch', query: g })}>
+            <button type="button" class="chip pressable" key={g} onClick={() => openGenre(g)} data-testid="manga-series-genre">
               {g}
             </button>
           ))}
         </div>
-      )}
-      {inLib && (
-        <button type="button" class="novel-row tap tap-row" onClick={() => pushV2({ name: 'mangaMigrate', sourceId: props.sourceId, key: props.mangaKey, title: d.title })} data-testid="manga-migrate">
-          <Icon name="arrow.triangle.2.circlepath" size={17} class="novel-row-icon" />
-          <span class="novel-row-title">Migrate</span>
-          <span class="novel-row-sub ellipsis">Move it to another source, progress kept</span>
-          <Icon name="chevron.right" size={13} class="row-chevron" />
-        </button>
-      )}
-      {d.title && (
-        <button type="button" class="novel-row tap tap-row" onClick={() => setAlsoOpen(true)} data-testid="manga-also-on">
-          <Icon name="square.stack" size={17} class="novel-row-icon" />
-          <span class="novel-row-title">{also.length ? 'Also On' : 'Other Sources'}</span>
-          <span class="novel-row-sub ellipsis">{also.length ? alsoNames : 'Find this series on your other sources'}</span>
-          {also.length > 0 && (
-            <span class="mg-also-badges" aria-hidden="true">
-              {also.slice(0, 3).map((m) => {
-                const s = mangaSources.value?.find((x) => x.id === m.sourceId);
-                return <SourceBadge key={m.sourceId} name={s?.name ?? m.sourceId} icon={s?.icon} size={18} />;
-              })}
-            </span>
-          )}
-          <Icon name="chevron.right" size={13} class="row-chevron" />
-        </button>
-      )}
-      {d.title && (
-        <button type="button" class="novel-row tap tap-row" onClick={() => pushV2({ name: 'mangaSearch', query: d.title })} data-testid="manga-global-search">
-          <Icon name="magnifyingglass" size={17} class="novel-row-icon" />
-          <span class="novel-row-title">Global Search</span>
-          <span class="novel-row-sub ellipsis">Find “{d.title}” in all sources</span>
-          <Icon name="chevron.right" size={13} class="row-chevron" />
-        </button>
       )}
       <div class="chapters-header">
         <h2 class="chapters-count" data-testid="manga-chapter-count">
@@ -421,8 +512,19 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
           <CheckRow title="Oldest first" checked={!desc} onClick={() => setDesc(false)} testId="manga-sort-asc" />
         </Section>
       </Sheet>
-      <Sheet open={alsoOpen} onClose={() => setAlsoOpen(false)} title="Sources" detents={['fit']} testId="manga-also-sheet">
+      <Sheet open={alsoOpen} onClose={() => setAlsoOpen(false)} title="Other Sources" detents={['fit']} testId="manga-also-sheet">
         {alsoOpen && <MangaAlsoOnList series={{ ...d, title: d.title || props.mangaKey }} {...(chapters.data ? { chapterCount: list.length } : {})} onClose={() => setAlsoOpen(false)} />}
+      </Sheet>
+      <Sheet
+        open={catSheet !== null}
+        onClose={() => setCatSheet(null)}
+        title={catSheet === 'edit' ? 'Edit Categories' : 'Add to Library'}
+        detents={['fit']}
+        testId="manga-category-sheet"
+        left={<BarButton text="Cancel" onClick={() => setCatSheet(null)} testId="manga-category-cancel" />}
+        right={<BarButton text={catSheet === 'edit' ? 'Save' : 'Add'} bold onClick={() => void confirmCategories()} testId="manga-category-save" />}
+      >
+        {catSheet && <MangaCategoryPick selected={catSel} onChange={setCatSel} />}
       </Sheet>
       <DownloadSheet open={dlOpen} onClose={() => setDlOpen(false)} series={series} chapters={list} {...(resume.chapter ? { resumeKey: resume.chapter.key } : {})} dl={dl} onSelect={sel.start} />
     </Screen>

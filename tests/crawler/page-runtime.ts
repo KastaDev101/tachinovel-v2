@@ -141,6 +141,10 @@ export function crawlerRuntime(cfg: RuntimeConfig): void {
   /** Topmost modal: the last open one in document order (v2's overlays are appended to <body> when they
    *  open, a Voices panel opened from the car player comes after it), else the last open sheet/dialog. */
   function modalRoot(): Element | null {
+    // The section switcher (src/ui/shell/section-bar.tsx): while it is open a scrim covers the screen and only the
+    // bar's sections row can be tapped (a tap on the scrim closes it), so it acts as a modal.
+    const scrim = document.querySelector('[data-testid="section-scrim"]');
+    if (scrim && visible(scrim)) return document.querySelector('nav.tabbar.sb') ?? scrim;
     const open = [...document.querySelectorAll(`${V2_OVERLAY}, [aria-modal="true"]`)].filter((d) =>
       d.matches('.tn-car, .tn-v') ? d.classList.contains('is-open') && !d.hasAttribute('hidden') : visible(d) && !d.classList.contains('is-closing'),
     );
@@ -174,6 +178,7 @@ export function crawlerRuntime(cfg: RuntimeConfig): void {
 
   function modalId(m: Element): string {
     if (m.classList.contains('tn-car')) return 'car-player';
+    if (m.matches('nav.tabbar.sb, [data-testid="section-scrim"]')) return 'switcher';
     const tid = m.getAttribute('data-testid');
     const title = m.querySelector('.sheet-title, h1, h2, [role=heading]');
     const t = title ? text(title, 40) : '';
@@ -301,12 +306,25 @@ export function crawlerRuntime(cfg: RuntimeConfig): void {
     return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
   }
 
+  /** The visible scroll containers of the control's screen are all at their top. */
+  function atTop(el: Element): boolean {
+    const screen = el.closest('[role="dialog"], .layer, .tab-pane, .tn-m-page') ?? document.body;
+    return [...screen.querySelectorAll<HTMLElement>('*')].every((x) => x.scrollTop <= 0 || x.clientHeight === 0);
+  }
+
   /** What a tap at the control's center would hit, if it's on screen and something else is on top. */
   function obscurer(el: Element, target: Element): string | null {
     const r = target.getBoundingClientRect();
     if (r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) return null;
     const c = center(target);
     if (c.y < 0 || c.y >= innerHeight || c.x < 0 || c.x >= innerWidth) return null;
+    // Scrolled out of a clipping container (a sideways chip row): the user scrolls it into view, nothing covers it.
+    for (let a = target.parentElement; a && a !== document.body; a = a.parentElement) {
+      const st = getComputedStyle(a);
+      if (st.overflowX === 'visible' && st.overflowY === 'visible') continue;
+      const ar = a.getBoundingClientRect();
+      if (c.x < ar.left || c.x > ar.right || c.y < ar.top || c.y > ar.bottom) return null;
+    }
     const hit = document.elementFromPoint(c.x, c.y);
     if (!hit || hit === target || target.contains(hit) || hit.contains(target) || el.contains(hit)) return null;
     // A label's input, an element inside the same row, the sheet panel scrolled over it: still reachable.
@@ -370,7 +388,9 @@ export function crawlerRuntime(cfg: RuntimeConfig): void {
         const disabled = el.matches(':disabled, [aria-disabled="true"]') || !!el.closest('[aria-disabled="true"], fieldset:disabled');
         const selected =
           el.matches('[aria-selected="true"], [aria-current]:not([aria-current="false"]), [aria-checked="true"][role^="menuitem"], [aria-checked="true"][role="radio"], .is-active, .is-selected, .is-on') ||
-          !!el.querySelector('.row-check.is-on');
+          !!el.querySelector('.row-check.is-on') ||
+          // A bar title that scrolls its list to the top (like iOS's status-bar tap): nothing to do at the top.
+          (el.hasAttribute('data-back-to-top') && atTop(el));
         const id = nextId++;
         el.setAttribute('data-qa-id', String(id));
         const r = target.getBoundingClientRect();

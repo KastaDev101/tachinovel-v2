@@ -51,6 +51,19 @@ describe('source switches in the core', () => {
     await expect(a.setEnabled('', false)).rejects.toMatchObject({ code: 'INVALID_ARGS' });
   });
 
+  it('a list that cannot be read right now is never written over by one switch (QA track 4)', async () => {
+    const s = store();
+    s.files.set('m.json', JSON.stringify({ schemaVersion: 1, disabled: ['site-a', 'site-b'] }));
+    let offline = true;
+    const flaky = { ...s, readText: (p: string) => (offline ? Promise.reject(new Error('iCloud download failed')) : s.readText(p)) };
+    const sw = new SourceSwitches(flaky, 'm.json');
+    expect(await sw.disabled()).toEqual([]); // shown as all on for now
+    await expect(sw.setEnabled('site-c', false)).rejects.toMatchObject({ code: 'STORAGE', retryable: true });
+    expect(JSON.parse(s.files.get('m.json') ?? '{}')).toEqual({ schemaVersion: 1, disabled: ['site-a', 'site-b'] });
+    offline = false;
+    expect(await sw.setEnabled('site-c', false)).toEqual(['site-a', 'site-b', 'site-c']);
+  });
+
   it('reads a damaged or foreign file as everything on; ids are cleaned', async () => {
     const s = store();
     s.files.set('m.json', '{not json');

@@ -39,6 +39,8 @@ export interface MangaEntry {
   altTitles?: string[];
   /** What kind of work it is (JS adapters): manhwa/manhua read as webtoon strips. */
   format?: MangaFormat;
+  /** Chapters the series has, when the site's list says (JS adapters): the count filter uses it without asking again. */
+  chapterCount?: number;
 }
 
 export type MangaFormat = 'manga' | 'manhwa' | 'manhua' | 'doujinshi' | 'gallery' | 'posts';
@@ -100,6 +102,11 @@ export type MangaFilter =
       ids?: string[];
       isGenre: boolean;
       canExclude: boolean;
+      /**
+       * Every option was checked live against the series' own tags (tachinovel-private genre audit): a list filtered by
+       * one of them holds only series with that genre, so genre rows trust it without opening each series.
+       */
+      verified?: boolean;
       defaultIncluded?: string[];
       defaultExcluded?: string[];
     }
@@ -184,6 +191,9 @@ export interface MangaSource {
 
 export const MANGA_JS_FORMAT = 'tachinovel-manga/1';
 
+/** Library categories kept (the core drops the rest; Manhwa › Categories says so before saving). */
+export const MAX_MANGA_CATEGORIES = 50;
+
 /**
  * The adapter format, as tachinovel-private/manga/contract.d.ts defines it (that file is the source of truth; this is
  * the engine's copy of its shape). The host maps it onto MangaSource: popular/latest become the two listings, ISO
@@ -198,6 +208,8 @@ export interface MangaJsFilterDef {
   options?: { id: string; name: string }[];
   default?: string;
   withQuery?: boolean;
+  /** multi/tri genre filter: its options passed the live genre audit (only those ship). */
+  verified?: boolean;
 }
 
 /** Filter values by id: multi = ids; tri = {include, exclude}; sort = an option id, `${id}:asc` for ascending. */
@@ -211,6 +223,8 @@ export interface MangaJsEntry {
   /** Optional on list items too: the merged Browse screens match one series across sources by them. */
   author?: string;
   altTitles?: string[];
+  /** The series' genres when the list gives them (genre rows keep a series only if its own genres name the genre). */
+  genres?: string[];
 }
 
 export interface MangaJsDetails extends MangaJsEntry {
@@ -309,8 +323,10 @@ export interface MangaLibraryEntry {
   /** Known chapters and unread ones (from the last chapter list the app saw). */
   chapterCount?: number;
   unread?: number;
-  /** Newest chapter's upload date. */
+  /** Newest chapter's upload date (or, for a source without dates, when a check found the newest chapter). */
   latestChapterAt?: number;
+  /** When status / title / cover were last read from the site (series page, or the update check about weekly). */
+  detailsAt?: number;
   /** Chapters saved on this phone (Manhwa › Downloads; this device only, filled in by manga.library.get). */
   downloaded?: number;
   /** Brought in from another app's backup (manga.import.tachimanga); its source there, for "Source missing" entries. */
@@ -366,6 +382,8 @@ export interface MangaHistoryEntry {
   chapterTitle?: string;
   chapterNumber?: number;
   page: number;
+  /** The chapter's page count when the reader knew it (History's "Page N of M" and Finished). */
+  pages?: number;
   at: number;
 }
 
@@ -395,6 +413,8 @@ export interface MangaUpdateEntry {
   /** Upload date when the source gives one. */
   date?: number;
   foundAt: number;
+  /** manga.updates.list only: the chapter is read (from progress, at the time of the call). */
+  read?: boolean;
 }
 
 /** A chapter list as manga.chapters returns it: the source's list plus this device's read state. */
@@ -402,6 +422,8 @@ export interface MangaChapterWithState extends MangaChapter {
   read: boolean;
   /** Page last shown (only when started and not read). */
   page?: number;
+  /** Its page count, with `page` (when the reader knew it). */
+  pages?: number;
   /** Every page is saved on this phone (Manhwa › Downloads). */
   downloaded?: boolean;
   bookmarked?: boolean;
@@ -521,7 +543,8 @@ export interface MangaMethods {
   };
   /** Series page. `manga` carries what the list knew (key + title at least); the result is the full details. */
   'manga.details': { args: { sourceId: string; manga: MangaEntry }; result: MangaDetails & { inLibrary: boolean } };
-  'manga.chapters': { args: { sourceId: string; manga: MangaEntry }; result: MangaChapterWithState[] };
+  /** `background`: counted for Browse's chapter-count filter (renders wait behind the screens the owner opened). */
+  'manga.chapters': { args: { sourceId: string; manga: MangaEntry; background?: boolean }; result: MangaChapterWithState[] };
   'manga.pages': { args: { sourceId: string; manga: MangaEntry; chapter: MangaChapter }; result: MangaPage[] };
   /** An image through the core (headers the site wants), as a data: URL. For covers/pages the UI can't load itself. */
   'manga.image': { args: { sourceId: string; url: string; headers?: Record<string, string>; fallback?: string }; result: { dataUrl: string } };

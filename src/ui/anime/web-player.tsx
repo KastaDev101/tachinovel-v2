@@ -4,7 +4,8 @@
  * with a countdown, Sub / Dub, subtitles (track, off, size), quality, speed, back / forward buttons and double-tap
  * (the Settings › Anime step), a scrubber with seek previews from the site's sprite, resume, and progress saved as it
  * plays. Gestures: swipe up / down on the left half for brightness (the page dims the picture: it can't set the
- * screen's), on the right half for volume; drag sideways to seek with a time preview; the lock button stops every
+ * screen's), on the right half for volume where the page can set it (iOS keeps a page's volume at the hardware
+ * buttons, so there the whole width is brightness); drag sideways to seek with a time preview; the lock button stops every
  * touch until a press and hold. The picture fills the
  * screen by default (app-wide Fill / Fit, native/video-fit.ts): pinch in for Fit, out for Fill, or Playback › Picture.
  * Demo streams (demo.invalid) play on a clock with generated frames; a real stream plays in a <video> when it needs
@@ -25,6 +26,7 @@ import { animeCall, animeDemoScript } from './data.ts';
 import { setAnimePlaying, sweepWatchedDownloads } from './downloads.ts';
 import { sessionFor, type EpisodeState, type PlayerSession } from './player.ts';
 import { fitFromPinch, setVideoFit, VIDEO_FIT_CHANGED, type VideoFit, videoFit } from '../native/video-fit.ts';
+import { useImmersive } from '../native/use-immersive.ts';
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const SIZE_PX: Record<AnimeSubSize, number> = { small: 15, medium: 19, large: 24, xlarge: 30 };
@@ -72,6 +74,18 @@ function Glyph(props: { name: 'back10' | 'fwd10' | 'captions' | 'speaker'; size:
   );
 }
 
+
+/** Can this page change a video's volume? iOS WebKit ignores it (the hardware buttons own it): the value stays 1. */
+let volumeOk: boolean | null = null;
+function volumeSettable(v: HTMLVideoElement | null): boolean {
+  if (!v) return false;
+  if (volumeOk === null) {
+    const probe = document.createElement('video');
+    probe.volume = 0.5;
+    volumeOk = Math.abs(probe.volume - 0.5) < 0.01;
+  }
+  return volumeOk;
+}
 export function AnimePlayerScreen(props: { sourceId: string; animeKey: string; episode: number }): VNode {
   const session = useMemo(() => sessionFor({ sourceId: props.sourceId, key: props.animeKey, episode: props.episode, name: '' }), [props.sourceId, props.animeKey]);
   const [, force] = useState(0);
@@ -146,6 +160,8 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
   const step = settings?.seekStep || 10;
   const [locked, setLocked] = useState(false);
   const [lockHint, setLockHint] = useState(false);
+  // Full screen like the native player: the status bar only while the controls show (src/ui/native/immersive.ts).
+  useImmersive(!(shown && !locked) && sheet === null);
   const [dim, setDim] = useState(0);
   /** The swipe's level (brightness / volume, 0..1) or the drag's seek target, shown mid-screen while it moves. */
   const [hud, setHud] = useState<{ kind: 'brightness' | 'volume'; level: number } | { kind: 'seek'; to: number; from: number } | null>(null);
@@ -299,7 +315,8 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
     const t = e.touches[0];
     if (e.touches.length !== 1 || !t) return;
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const left = t.clientX - r.left < r.width / 2;
+    // Volume only where it can really change (not iOS WebKit, not the demo clock): else the whole width is brightness.
+    const left = t.clientX - r.left < r.width / 2 || !volumeSettable(video.current);
     panned.current = false;
     // Near the top or bottom edge the system's own swipes (Control Center, the home bar) win.
     if (t.clientY - r.top < 24 || r.bottom - t.clientY < 24) return;
@@ -407,7 +424,8 @@ function PlayerView(props: { session: PlayerSession; state: EpisodeState; onEpis
     },
     [],
   );
-  // Picture in Picture when the app is left (Settings › Anime; browsers that know the attribute).
+  // Picture in Picture when the app is left: the setting acts in the native player (AnimePlayerViewController.swift); here only a
+  // browser that knows the attribute follows it (WKWebView doesn't).
   useEffect(() => {
     const v = video.current;
     if (!v) return;

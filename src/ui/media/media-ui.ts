@@ -32,6 +32,7 @@ import { startDownloadsCleanup } from './download-measure.ts';
 import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownloadFinished, watchDownload } from './download-queue.ts';
 import { decorateTile, type DownloadFileInfo, drawCard, ensureDownloadsStyle, headHtml, wireHead, wireLongPress } from './downloads-ui.ts';
 import { smoothMotionOn } from '../native/smooth-motion.ts';
+import { watchEroImmersive } from './ero-immersive.ts';
 
 export { clock, peekStart, resumeAt, shortDate } from './media-time.ts';
 
@@ -310,22 +311,24 @@ const CSS = `
 .tn-m-badge{position:absolute;top:8px;left:8px;display:flex;align-items:center;gap:4px;padding:3px 8px;border-radius:10px;
   background:rgba(0,0,0,.6);color:#fff;font-size:12px;font-weight:600}
 .tn-m-resume{position:absolute;left:0;bottom:0;height:3px;background:var(--tint)}
-/* Bookmark in each post tile's bottom-right corner: save without opening the post. */
-.tn-m-tsave{position:absolute;right:2px;bottom:2px;z-index:2;display:flex;width:36px;height:36px;align-items:center;justify-content:center;color:#fff;background:radial-gradient(circle,rgba(0,0,0,.42) 0,rgba(0,0,0,.18) 45%,transparent 68%)}
-.tn-m-tsave.on{color:var(--tint)}
-.tn-m-tsave:active{transform:scale(.85)}
-.tn-m-tile:has(.tn-m-tsave) .tn-m-cap{padding-right:34px}
-.tn-m-tsave.tn-m-xsave{right:36px}
-.tn-m-tdl{position:absolute;left:2px;bottom:2px;z-index:2;display:flex;width:36px;height:36px;align-items:center;justify-content:center;color:#fff;background:radial-gradient(circle,rgba(0,0,0,.42) 0,rgba(0,0,0,.18) 45%,transparent 68%)}
-.tn-m-tdl.on{color:var(--tint)}
-.tn-m-tdl:active{transform:scale(.85)}
-.tn-m-tdl.run i{position:absolute;width:22px;height:22px;border-radius:50%;background:conic-gradient(var(--tint) var(--p,0%),rgba(255,255,255,.3) 0);-webkit-mask:radial-gradient(circle,transparent 8px,#000 8.5px);mask:radial-gradient(circle,transparent 8px,#000 8.5px)}
-.tn-m-tile:has(.tn-m-tdl) .tn-m-cap{padding-left:36px}
+/* Tile state marks (Direction A): nothing at rest; a saved post shows a gold bookmark in a dark glass circle (top
+ * right; tap = remove from Saved), a downloaded or downloading one a download mark beside it. Saving, the site
+ * bookmark and downloading are on the post page, the feed and the player; the caption keeps the tile's full width. */
+.tn-m-tsave,.tn-m-tdl{position:absolute;top:6px;right:6px;z-index:2;display:none;width:26px;height:26px;border-radius:13px;align-items:center;justify-content:center;
+  background:rgba(20,20,24,.55);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);color:#fff}
+.tn-m-tsave.on{display:flex;color:#ffd166}
+.tn-m-tsave .icon{--icon-size:14px!important}
+.tn-m-tsave:active,.tn-m-tdl:active{transform:scale(.85)}
+.tn-m-tsave.tn-m-xsave{display:none!important}
+.tn-m-tdl.on,.tn-m-tdl.run{display:flex}
+.tn-m-tile:has(.tn-m-tsave.on) .tn-m-tdl{right:36px}
+.tn-m-tdl .icon{--icon-size:15px!important}
+.tn-m-tdl.on{color:#fff}
+.tn-m-tdl.run i{position:absolute;width:20px;height:20px;border-radius:50%;background:conic-gradient(var(--tint) var(--p,0%),rgba(255,255,255,.3) 0);-webkit-mask:radial-gradient(circle,transparent 7px,#000 7.5px);mask:radial-gradient(circle,transparent 7px,#000 7.5px)}
 .tn-m-chipsep{flex:none;width:1px;align-self:stretch;margin:6px 2px;background:var(--separator,rgba(128,128,128,.4))}
 .tn-m-dlall{display:flex;align-items:center;gap:10px;margin-top:10px}
 .tn-v .tn-m-dlall .btn{flex:none;width:auto;margin:0;min-height:36px;padding:0 16px;display:flex;align-items:center;gap:6px}
 .tn-m-dlall span{flex:1;min-width:0;font-size:var(--fs-footnote,13px);color:var(--label-2)}
-.tn-m-tile:has(.tn-m-xsave) .tn-m-cap{padding-right:70px}
 .tn-m-gcard.tn-m-gcard{display:flex;flex-direction:column;align-items:stretch;gap:6px;width:100%;text-align:center;-webkit-touch-callout:none}
 .tn-m-av{position:relative;display:block;width:100%;aspect-ratio:1;border-radius:18px;overflow:hidden;background:var(--fill-3)}
 .tn-m-av{transition:transform .15s var(--ease-ios)}
@@ -343,6 +346,7 @@ const CSS = `
 .tn-m-chipn{margin-left:6px;color:var(--label-2);font-size:var(--fs-footnote,13px)}
 .tn-m-chip.tn-m-chip.on{background:var(--tint);color:var(--on-tint);font-weight:600}
 .tn-m-shelf{display:flex;gap:10px;overflow-x:auto;margin:0 -16px;padding:4px 16px 2px;scroll-padding-inline:16px;scrollbar-width:none;scroll-snap-type:x proximity}
+.tn-v [data-shelves]>.sec{padding-left:0;padding-right:0}
 .tn-m-shelf::-webkit-scrollbar{display:none}
 .tn-m-shelf>*{flex:none;scroll-snap-align:start}
 .tn-m-shelf>.tn-m-tile.tn-m-tile{width:31%}
@@ -364,7 +368,7 @@ const CSS = `
 .tn-m-fsec{margin-top:14px}
 .tn-m-fh{margin:0 0 2px;font-size:var(--fs-footnote,13px);font-weight:600;text-transform:uppercase;letter-spacing:.02em;color:var(--label-2)}
 .tn-m-fchips{flex-wrap:wrap;overflow:visible;margin:0;padding:6px 0 0}
-.tn-m-fnote{margin:18px 0 0;font-size:var(--fs-footnote,13px);color:var(--label-3)}
+.tn-m-fnote{margin:18px 0 0;font-size:var(--fs-footnote,13px);color:var(--label-2)}
 .tn-v.tn-m-feedv{background:#000}
 .tn-v.tn-m-feedv>.hd{display:none}
 .tn-v.tn-m-feedv>.body{padding:0!important;overflow:hidden;position:relative;height:100%}
@@ -442,7 +446,7 @@ const CSS = `
 .tn-m-skrow.g3{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .tn-m-pulse{animation:tn-m-pulse .6s ease-out}
 @keyframes tn-m-pulse{0%,35%{outline:3px solid var(--accent,#a8b4ff);outline-offset:-3px}100%{outline:3px solid transparent;outline-offset:-3px}}
-.tn-m-endl{color:var(--label-3);text-align:center}
+.tn-m-endl{color:var(--label-2);text-align:center}
 .tn-v .hd .tn-m-top{position:absolute;bottom:0;display:flex;align-items:center;justify-content:center;width:44px;height:var(--nav-h);min-height:44px;
   color:var(--tint);opacity:0;pointer-events:none;transition:opacity .2s;z-index:1}
 .tn-v .hd .tn-m-top.is-on{opacity:1;pointer-events:auto}
@@ -469,7 +473,8 @@ const CSS = `
 .tn-m-seek.r{right:12%}
 @keyframes tn-m-fade{0%{opacity:0}15%{opacity:1}70%{opacity:1}100%{opacity:0}}
 .tn-m-player video,.tn-m-player img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
-.tn-m-player .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;color:#fff;font-size:var(--fs-footnote);text-align:center;padding:16px}
+.tn-m-player .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;color:#fff;font-size:var(--fs-footnote);text-align:center;padding:16px;pointer-events:none}
+.tn-m-player .msg :is(button,a){pointer-events:auto}
 .tn-m-player .spin{width:28px;height:28px;border-radius:50%;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;animation:tn-m-spin .8s linear infinite}
 @keyframes tn-m-spin{to{transform:rotate(360deg)}}
 .tn-m-title{margin:14px 0 0;font-size:var(--fs-title3,20px);font-weight:600;line-height:1.25;-webkit-user-select:text;user-select:text}
@@ -530,6 +535,8 @@ function ensureStyle(): void {
   const s = document.createElement('style');
   s.textContent = CSS;
   document.head.append(s);
+  // Full-screen player, photo viewer and Watch feed hide the status bar (ero-immersive.ts).
+  watchEroImmersive();
   // Tile bookmarks: handled before the tile's own tap/hold (capture phase), so a tap saves and never opens.
   document.addEventListener('pointerdown', (ev) => {
     if ((ev.target as Element | null)?.closest?.('[data-tsave], [data-xsave], [data-tdl]')) ev.stopPropagation();
@@ -651,12 +658,18 @@ function noteAccount(source: MediaSourceInfo, p: Pick<MediaPost, 'id' | 'account
   if (typeof p.accountSaved === 'boolean' && !accountTapped.has(key)) accountState.set(key, p.accountSaved);
   return key;
 }
+/**
+ * The site-account bookmark's glyph: a person badge (+ / ✓), so it never reads as a second Saved bookmark (Saved =
+ * the bookmark glyph, kept on this phone; this one = the post bookmarked on the user's own site account).
+ */
+const ACCOUNT_OFF = 'person.crop.circle.badge.plus';
+const ACCOUNT_ON = 'person.crop.circle.badge.checkmark';
 /** The account-bookmark control's look; `el` keeps its size in data-xsize. */
 function drawAccount(el: HTMLElement): void {
   const key = el.dataset.xsave ?? '';
   const on = accountState.get(key) === true;
   const name = sourceNames.get(key.slice(0, key.indexOf('|'))) ?? 'the site';
-  el.innerHTML = icon(on ? 'bookmark.circle.fill' : 'bookmark.circle', Number(el.dataset.xsize) || 17);
+  el.innerHTML = icon(on ? ACCOUNT_ON : ACCOUNT_OFF, Number(el.dataset.xsize) || 17);
   el.classList.toggle('on', on);
   el.setAttribute('aria-label', on ? `Remove ${name} bookmark` : `Bookmark on ${name}`);
   el.setAttribute('aria-pressed', String(on));
@@ -664,7 +677,7 @@ function drawAccount(el: HTMLElement): void {
 function accountHtml(key: string, size: number, cls: string): string {
   const on = accountState.get(key) === true;
   const name = sourceNames.get(key.slice(0, key.indexOf('|'))) ?? 'the site';
-  return `<span class="${cls}${on ? ' on' : ''}" role="button" tabindex="0" data-xsave="${esc(key)}" data-xsize="${size}" aria-label="${esc(on ? `Remove ${name} bookmark` : `Bookmark on ${name}`)}" aria-pressed="${on}">${icon(on ? 'bookmark.circle.fill' : 'bookmark.circle', size)}</span>`;
+  return `<span class="${cls}${on ? ' on' : ''}" role="button" tabindex="0" data-xsave="${esc(key)}" data-xsize="${size}" aria-label="${esc(on ? `Remove ${name} bookmark` : `Bookmark on ${name}`)}" aria-pressed="${on}">${icon(on ? ACCOUNT_ON : ACCOUNT_OFF, size)}</span>`;
 }
 function drawAccounts(key?: string): void {
   const sel = key ? `[data-xsave="${window.CSS.escape(key)}"]` : '[data-xsave]';
@@ -2432,6 +2445,8 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
   ensureStyle();
   const p = mediaPanel(source.name, 'media-source', { t: 'source', sourceId: source.id });
   if (source.accountSave) syncAccountSaves(true);
+  // Opened (not a search into it): its posts up to now stop counting as new on ERO Home.
+  if (!opts?.query) markSeen(source.id);
   const posts = new Map<string, MediaPost>();
   const groups = new Map<string, GroupCard>();
   const resume = new Map<string, number>();
@@ -2810,6 +2825,7 @@ export function openSource(source: MediaSourceInfo, opts?: { query?: string }): 
 
 export function openGroup(source: MediaSourceInfo, group: GroupCard): Panel {
   ensureStyle();
+  markSeen(source.id, { kind: group.kind, id: group.id, name: group.name });
   const p = mediaPanel(group.name, 'media-group', { t: 'group', sourceId: source.id, group: { kind: group.kind, id: group.id, name: group.name, ...(group.count !== undefined ? { count: group.count } : {}), ...(group.cover ? { cover: group.cover } : {}) } });
   const posts = new Map<string, MediaPost>();
   const ctx: PostGridCtx = { source, posts };
@@ -3928,13 +3944,13 @@ export function openGenres(pick?: GenreEntry): Panel {
   return p;
 }
 
-export function openGenre(genre: GenreEntry): Panel {
+export function openGenre(genre: GenreEntry, start?: PostFilter): Panel {
   ensureStyle();
   // A category's genres aren't kept in the saved screen stack (hundreds of entries): it reopens without the chips.
   const { members: _m, ...savable } = genre;
   const p = mediaPanel(genre.name, 'media-genre', { t: 'genre', genre: savable });
   const isCat = genre.key.startsWith('cat:');
-  let filter: PostFilter = 'all';
+  let filter: PostFilter = start ?? 'all';
   let gen = 0;
   // Merged away (into another genre): this screen's genre no longer exists, so it closes.
   const onMerged = (ev: Event): void => {
@@ -6500,3 +6516,35 @@ export function installGalleries(): void {
       .finally(() => (b.disabled = false));
   });
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// ERO › Home (ero-home.ts) reuses these.
+
+/** A source (or a followed group) was opened: the core keeps the visit mark; ERO Home redraws its "new" counts. */
+export const MEDIA_SEEN = 'tn-media-seen';
+function markSeen(sourceId: string, group?: MediaGroupRef): void {
+  void callCore<{ at: number | null }>('media.markSeen', { sourceId, ...(group ? { group } : {}) })
+    .then((r) => {
+      if (r.at !== null) window.dispatchEvent(new CustomEvent(MEDIA_SEEN, { detail: { sourceId, ...(group ? { group } : {}) } }));
+    })
+    .catch(() => undefined);
+}
+/** The source list couldn't be read (and nothing was listed before). */
+export function gallerySourcesFailed(): boolean {
+  return sourcesFailed;
+}
+/** Is the post (sourceId|postId) in Saved, as last known? */
+export function isSavedKey(key: string): boolean {
+  return savedTiles.has(key);
+}
+/** Saved changed anywhere (one post, or undefined = re-read): returns the unsubscribe. */
+export function watchSaved(fn: () => void): () => void {
+  const w = (): void => fn();
+  savedWatchers.add(w);
+  return () => savedWatchers.delete(w);
+}
+export { addSource, emptyHtml, errBox, errText, fadeIn, genrePayload, haptic, img, openMixedFeed, openPeek, relayOf, tapOk };
+export { ensureStyle as ensureGalleryStyle };
+/** ERO screens built elsewhere (ERO Home's See All lists, src/ui/ero-home/see-all.ts) slide in like these. */
+export { mediaPanel as galleryPanel };
+export type { FeedPost, FollowEntry, GenreEntry, HistoryEntry };

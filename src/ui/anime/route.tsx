@@ -4,7 +4,7 @@ import type { AnimeTo } from '../shell/route-types.ts';
 import { AnimeSourceScreen } from './browse.tsx';
 import { AnimeGenreScreen, AnimeSearchScreen } from './discover.tsx';
 import { AnimeUpdatesScreen } from './lists.tsx';
-import { AnimeMigrateScreen } from './more.tsx';
+import { AnimeListsScreen, AnimeMigrateScreen } from './more.tsx';
 import { AnimeSeriesScreen } from './series.tsx';
 import { AnimePlayerScreen } from './web-player.tsx';
 
@@ -20,6 +20,8 @@ export function AnimeRoute({ to }: { to: AnimeTo }): VNode {
       return <AnimeGenreScreen genre={to.genre} />;
     case 'updates':
       return <AnimeUpdatesScreen />;
+    case 'lists':
+      return <AnimeListsScreen />;
     case 'migrate':
       return <AnimeMigrateScreen sourceId={to.sourceId} animeKey={to.key} {...(to.title ? { title: to.title } : {})} {...(to.keys ? { keys: to.keys } : {})} />;
     case 'player':

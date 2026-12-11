@@ -21,6 +21,7 @@ import { signal, type Signal } from '@preact/signals';
 import { VelocityTracker } from '@v1/ui/lib/gestures.ts';
 import { stack } from '@v1/ui/state/nav.ts';
 import { tabBarHidden } from '@v1/ui/state/ui.ts';
+import { onBackupRestored } from './backup-restored.ts';
 import type { BarTab } from './section-bar.tsx';
 import { switcherOpen, swipePeek } from './sections.ts';
 import { EDGE_MARGIN, lockDirection, rubberBand, shouldCommit, TAB_SWIPE_KEY } from './tab-swipe-model.ts';
@@ -45,6 +46,8 @@ function readOn(): boolean {
 }
 
 export const tabSwipeOn: Signal<boolean> = signal(readOn());
+// A restore wrote the backup's choice back (core/backup/ui-keys.ts `app`).
+onBackupRestored(() => (tabSwipeOn.value = readOn()));
 
 export function setTabSwipe(on: boolean): void {
   tabSwipeOn.value = on;

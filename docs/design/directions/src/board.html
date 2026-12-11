@@ -1,0 +1,19 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="base.css"><style>
+html,body{width:auto;height:auto;overflow:visible}
+body{background:#1a1a1e;color:#fff;padding:36px 32px 40px;font-family:'InterV',sans-serif;width:1468px}
+h1{font-size:30px;font-weight:800;letter-spacing:-0.02em;margin-bottom:6px}
+p.s{font-size:16px;color:rgba(255,255,255,.6);margin-bottom:26px}
+.row{display:flex;gap:32px}
+.col{width:440px}
+.col h2{font-size:20px;font-weight:700;margin-bottom:4px;display:flex;gap:10px;align-items:center}
+.col h2 b{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:9px;background:#a8b4ff;color:#10195a;font-size:17px}
+.col h3{font-size:14px;color:rgba(255,255,255,.6);font-weight:500;margin-bottom:12px;height:20px}
+.col img{width:440px;height:956px;border-radius:44px;display:block;box-shadow:0 0 0 1px rgba(255,255,255,.14),0 20px 50px rgba(0,0,0,.5)}
+</style></head><body><script>
+const q=new URLSearchParams(location.search.slice(1).includes('=')?location.search.slice(1):'n='+location.search.slice(1));
+const n=q.get('n');
+const names={'01-library':'Manhwa Library','02-browse':'Manhwa Browse (group pills)','03-series':'Series page','04-reader':'Reader, bars shown','05-anime':'Anime home','06-library-light':'Light mode sample (Library)','07-ero-home':'ERO Home redesign (top)','08-ero-home-scrolled':'ERO Home redesign (scrolled)'};
+const dirs=[['A','Refined Native','HIG-strict polish of today’s look'],['B','Cover-forward Cinematic','Apple TV / Infuse: art-led, clear glass'],['C','Dense Power-Reader','Mihon-style: compact, maximum info']];
+document.body.innerHTML=`<h1>${names[n]}</h1><p class="s">TachiNovel v2 visual directions · 440×956 pt · demo art and invented titles only</p><div class="row">${dirs.map(([d,t,s])=>`<div class="col"><h2><b>${d}</b>${t}</h2><h3>${s}</h3><img src="../${d}/${n}.png"></div>`).join('')}</div>`;
+Promise.all([...document.images].map(i=>i.decode())).then(()=>document.documentElement.dataset.ready='1');
+</script></body></html>

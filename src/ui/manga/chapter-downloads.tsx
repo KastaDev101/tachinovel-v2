@@ -1,7 +1,7 @@
 /**
  * Downloads on a series page (Tachimanga's way): the Download sheet (Next Chapter, Next 5, Next 10, All Unread, All,
- * Select Chapters, Delete Downloaded), a mark on each chapter row (saved, waiting, a progress ring while it
- * downloads, failed), select mode (tap to pick, long-press picks the whole range up to the last pick) and the
+ * Select Chapters, Delete Downloaded), a download button on each chapter row (arrow, waiting, a progress ring while
+ * it downloads, check once saved, failed; tap for Delete / Cancel / Retry), select mode (tap to pick, long-press picks the whole range up to the last pick) and the
  * long-press menu's Download / Delete Download / Cancel Download. Locked chapters are never queued.
  */
 import type { VNode } from 'preact';
@@ -11,7 +11,7 @@ import { Icon } from '@v1/ui/components/icon.tsx';
 import { addRange } from '../shell/select-range.ts';
 import { Sheet } from '@v1/ui/components/sheet.tsx';
 import { plural } from '@v1/ui/lib/format.ts';
-import { confirmAlert } from '@v1/ui/state/actions.ts';
+import { actionSheet, confirmAlert } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import type { MangaDownload } from '../../core/manga/contract.ts';
 import { mangaCall } from './data.ts';
@@ -59,30 +59,43 @@ function Ring(props: { fraction: number }): VNode {
   );
 }
 
-/** The mark at the end of a chapter row. */
-export function ChapterDlMark(props: { chapterKey: string; dl: SeriesDownloads }): VNode | null {
-  const q = props.dl.queue.get(props.chapterKey);
-  if (props.dl.saved.has(props.chapterKey))
+/**
+ * The download button at the end of a chapter row (44 pt wide, the row's full height): a download arrow; a clock while
+ * it waits; a progress ring while it downloads; a check once saved. Tapping the arrow queues the chapter; tapping
+ * any other state offers what fits (Delete Download, Cancel, Retry). Locked chapters show a lock and no button.
+ */
+export function ChapterDlButton(props: { chapter: MangaChapter; dl: SeriesDownloads; series: { sourceId: string; key: string; title: string; cover?: string } }): VNode {
+  const c = props.chapter;
+  if (c.locked)
     return (
-      <span class="mg-dl-mark is-saved" data-testid="manga-chapter-downloaded" aria-label="Downloaded">
-        <Icon name="arrow.down.circle.fill" size={17} />
+      <span class="mg-dl-btn is-locked" aria-label="Locked on the site" data-testid="manga-chapter-locked">
+        <Icon name="lock.fill" size={15} />
       </span>
     );
-  if (!q) return null;
-  if (q.status === 'running') {
-    const f = mangaDlProgress.value.get(q.id) ?? (q.pages ? (q.saved ?? 0) / q.pages : 0);
-    return (
-      <span class="mg-dl-mark is-running" data-testid="manga-chapter-downloading" aria-label={`Downloading, ${Math.round(f * 100)}%`}>
-        <Ring fraction={f} />
-      </span>
-    );
-  }
-  const icon = q.status === 'failed' ? 'exclamationmark.triangle' : q.status === 'paused' ? 'pause.fill' : 'clock.fill';
-  const label = q.status === 'failed' ? `Download failed: ${q.error ?? ''}` : q.status === 'paused' ? 'Download paused' : 'Waiting to download';
+  const q = props.dl.queue.get(c.key);
+  const saved = props.dl.saved.has(c.key);
+  const f = q?.status === 'running' ? (mangaDlProgress.value.get(q.id) ?? (q.pages ? (q.saved ?? 0) / q.pages : 0)) : 0;
+  const [cls, icon, label, testId] = saved
+    ? ['is-saved', 'checkmark.circle.fill', 'Downloaded', 'manga-chapter-downloaded']
+    : !q
+      ? ['is-none', 'arrow.down.circle', 'Download chapter', 'manga-chapter-download']
+      : q.status === 'running'
+        ? ['is-running', '', `Downloading, ${Math.round(f * 100)}%`, 'manga-chapter-downloading']
+        : q.status === 'failed'
+          ? ['is-failed', 'exclamationmark.triangle', `Download failed${q.error ? `: ${q.error}` : ''}`, 'manga-chapter-queued']
+          : q.status === 'paused'
+            ? ['is-paused', 'pause.fill', 'Download paused', 'manga-chapter-queued']
+            : ['is-queued', 'clock.fill', 'Waiting to download', 'manga-chapter-queued'];
+  const tap = async (): Promise<void> => {
+    const acts = chapterDlActions(c, props.dl, props.series);
+    if (!saved && !q) return void (await acts[0]?.run());
+    const i = await actionSheet({ title: c.title, ...(saved ? { message: 'Saved on this iPhone' } : {}), actions: acts.map((a) => ({ title: a.title, ...(a.destructive ? { destructive: true } : {}) })) });
+    await acts[i]?.run().catch(() => errorToast('Couldn’t change the download'));
+  };
   return (
-    <span class={`mg-dl-mark is-${q.status}`} data-testid="manga-chapter-queued" aria-label={label}>
-      <Icon name={icon} size={15} />
-    </span>
+    <button type="button" class={`mg-dl-btn tap tap-dim ${cls}`} onClick={() => void tap()} aria-label={label} data-testid={testId}>
+      {cls === 'is-running' ? <Ring fraction={f} /> : <Icon name={icon} size={cls === 'is-none' || cls === 'is-saved' ? 22 : 17} />}
+    </button>
   );
 }
 

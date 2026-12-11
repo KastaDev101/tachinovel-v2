@@ -121,11 +121,16 @@
   overflow-x: auto;
 }
 
+/* Full screen: the strip starts at the very top of the screen (under the status bar and the Dynamic Island); the
+   bars float over it. Only the reader's own text (the previous-chapter row) keeps clear of the status bar. */
 .mg-strip {
   width: 100%;
   min-height: 100%;
-  padding-top: var(--safe-top);
   will-change: transform;
+}
+
+.mg-strip > section:first-child > button.mg-transition:first-child {
+  padding-top: calc(var(--safe-top) + 12px);
 }
 
 .mg-page {
@@ -204,7 +209,6 @@ button.mg-transition {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: var(--safe-top) 0 var(--safe-bottom);
 }
 
 .mg-zoom {
@@ -236,7 +240,8 @@ button.mg-transition {
 /* Scale (reader-prefs.ts): every mode but Fit Screen lets a page bigger than the screen scroll inside its spread.
    Sizes are in viewport units because the spread's own size depends on the page. */
 .mg-paged {
-  --mg-h: calc(100dvh - var(--safe-top) - var(--safe-bottom));
+  /* The whole screen height (full screen: pages fill it edge to edge). */
+  --mg-h: 100dvh;
 }
 
 .mg-paged:not(.fit-screen) .mg-spread {
@@ -310,15 +315,223 @@ button.mg-transition {
   pointer-events: none;
 }
 
-.mg-auto {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 4px 6px;
+/* ===== Reader bars: the app's glass, floating over the pages =====
+   Top: a translucent bar under the status bar (series, then chapter · source). Bottom: a floating rounded panel like
+   the tab bar (page scrubber with prev/next chapter, or the auto-scroll controls; then reading modes, auto-scroll and
+   settings). Hidden: they slide out and fade (transform/opacity only). The reader is always dark chrome, so the colours
+   are the dark-appearance glass tokens, fixed (a white page background doesn't turn the bars light). */
+.mg-reader::before {
+  /* v1's status-bar band (the novel reader keeps it): the Manhwa reader draws pages under the status bar. */
+  display: none;
 }
 
-.mg-auto .slider {
+/* Design A (DECISION.md §4): no bar band; a glass back circle and a glass title capsule float over the pages. */
+.mg-reader {
+  --mg-glass: rgba(30, 30, 34, 0.6);
+  --mg-glass-filter: blur(22px) saturate(190%);
+  --mg-glass-shadow: 0 8px 28px rgba(0, 0, 0, 0.42), inset 0 0.5px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+.mg-reader .rd-top.mg-top {
+  gap: 10px;
+  height: auto;
+  min-height: calc(var(--safe-top) + 56px);
+  padding: var(--safe-top) var(--gutter) 6px;
+  border-bottom: 0;
+  background: transparent;
+  color: #fff;
+  opacity: 0;
+  transition: transform 280ms var(--ease-ios), opacity 180ms ease;
+}
+
+.mg-top > .rd-icon-btn,
+.mg-top > .mg-top-titles {
+  height: 44px;
+  border-radius: 22px;
+  background: var(--mg-glass);
+  box-shadow: var(--mg-glass-shadow);
+  -webkit-backdrop-filter: var(--mg-glass-filter);
+  backdrop-filter: var(--mg-glass-filter);
+}
+
+.mg-reader.bars-visible .rd-top.mg-top {
+  opacity: 1;
+}
+
+.mg-top-titles {
+  display: flex;
   flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  padding: 0 16px;
+  text-align: center;
+}
+
+.mg-top-series {
+  max-width: 100%;
+  font-size: 15px;
+  line-height: 19px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.mg-top-sub {
+  display: flex;
+  max-width: 100%;
+  align-items: baseline;
+  font-size: 12px;
+  line-height: 15px;
+  font-weight: 400;
+  color: rgba(235, 235, 245, 0.62);
+}
+
+.mg-top-chapter {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: rd-title-in 260ms ease;
+}
+
+.mg-top-source {
+  /* Gives way first: the chapter name stays whole while it fits. */
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(235, 235, 245, 0.62);
+}
+
+.mg-top-source::before {
+  content: '·';
+  margin: 0 5px;
+}
+
+.mg-top-spacer {
+  flex: none;
+  width: 44px;
+}
+
+/* Two separate glass capsules (56 tall): the scrubber (or auto-scroll controls), then the tools. */
+.mg-reader .rd-bottom.mg-bottom {
+  left: calc(var(--gutter) + var(--safe-left, 0px));
+  right: calc(var(--gutter) + var(--safe-right, 0px));
+  bottom: max(calc(var(--safe-bottom) - 8px), 10px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0;
+  border-top: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #fff;
+  opacity: 0;
+  transform: translate3d(0, calc(100% + 40px), 0);
+  transition: transform 360ms var(--ease-ios), opacity 220ms ease;
+}
+
+.mg-reader.bars-visible .rd-bottom.mg-bottom {
+  opacity: 1;
+  transform: none;
+}
+
+.mg-bar-row {
+  display: flex;
+  min-height: 56px;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
+  border-radius: 28px;
+  background: var(--mg-glass);
+  box-shadow: var(--mg-glass-shadow);
+  -webkit-backdrop-filter: var(--mg-glass-filter);
+  backdrop-filter: var(--mg-glass-filter);
+}
+
+.mg-bar-row .slider {
+  flex: 1;
+  margin: 0 6px;
+  --tint: #fff;
+}
+
+/* Track 4 pt, white fill, 26 pt white thumb. */
+.mg-bar-row .slider::-webkit-slider-runnable-track {
+  background: linear-gradient(to right, #fff var(--pct), rgba(255, 255, 255, 0.24) var(--pct));
+}
+
+.mg-bar-row .slider::-webkit-slider-thumb {
+  width: 26px;
+  height: 26px;
+  margin-top: -11px;
+}
+
+.mg-scrub-num {
+  display: flex;
+  flex: none;
+  min-width: 30px;
+  justify-content: center;
+  font-size: 15px;
+  font-weight: 500;
+  color: rgba(235, 235, 245, 0.72);
+}
+
+.mg-bar-tools {
+  padding: 0 6px;
+}
+
+.mg-bottom .rd-icon-btn {
+  color: #fff;
+}
+
+.mg-bottom .rd-icon-btn.is-on {
+  color: var(--rd-tint, #a8b4ff);
+}
+
+/* Reading mode: icon segments in one capsule; the chosen one on its own pill, like the tab bar's. */
+.mg-modes {
+  display: flex;
+  border-radius: 22px;
+  background: rgba(118, 118, 128, 0.2);
+}
+
+.mg-mode {
+  position: relative;
+  display: flex;
+  width: 48px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 22px;
+  color: rgba(235, 235, 245, 0.72);
+}
+
+.mg-mode::before {
+  content: '';
+  position: absolute;
+  inset: 4px 3px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.16);
+  opacity: 0;
+  transform: scale(0.86);
+  transition: opacity 220ms ease, transform 300ms var(--ease-ios);
+}
+
+.mg-mode .icon {
+  position: relative;
+}
+
+.mg-mode.is-on {
+  color: var(--rd-tint, #a8b4ff);
+}
+
+.mg-mode.is-on::before {
+  opacity: 1;
+  transform: none;
 }
 
 .mg-endcard {
@@ -332,6 +545,16 @@ button.mg-transition {
 
 .rd-progress-row.is-rtl .rd-slider {
   direction: rtl;
+}
+
+/* Right to left, the whole scrub row mirrors with the slider (design audit 2026-12-11): the page you are on sits next
+   to the slider's start on the right, the page count and Next Chapter next to its end on the left. */
+.mg-bar-row.is-rtl {
+  flex-direction: row-reverse;
+}
+
+.mg-bar-row.is-rtl > .rd-icon-btn .icon {
+  transform: scaleX(-1);
 }
 
 /* Right to left: the filled part grows from the right, with the thumb. */
@@ -426,27 +649,83 @@ button.mg-transition {
 }
 
 /* Manhwa › Downloads (chapter-downloads.tsx, downloads-screen.tsx) */
-.mg-dl-mark {
-  display: inline-flex;
+/* Start / Resume + Add to Library (series.tsx): design A (shell/tokens-a.css) draws Resume as the full-width tint
+   capsule and the library toggle as a tonal tile; Resume floats (.fab) once scrolled past. */
+.mg-actions .novel-action {
+  min-width: 0;
+  padding: 0 14px;
+}
+
+.novel-action.mg-resume-action {
+  justify-content: center;
+  background: var(--tint);
+  color: var(--on-tint);
+}
+
+.novel-action.mg-resume-action.is-empty {
+  background: var(--fill-4);
+}
+
+.mg-resume-action .fab-sub {
+  max-width: 100%;
+}
+
+/* A chapter row with its download button (series.tsx): the row button, then a 44 pt button at the end. */
+.mg-ch-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  height: 100%;
+}
+
+.mg-ch-wrap > .chapter-row {
+  flex: 1;
+  min-width: 0;
+  padding-right: 2px;
+}
+
+.mg-ch-wrap > .chapter-row::after {
+  right: calc(-44px - var(--gutter) + 12px);
+}
+
+.mg-ch-wrap.is-selected {
+  background: color-mix(in srgb, var(--tint) 12%, transparent);
+}
+
+.mg-ch-wrap.is-selected > .chapter-row.is-selected {
+  background: none;
+}
+
+.mg-dl-btn {
+  display: flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
-  margin-left: 8px;
+  width: 44px;
+  margin-right: calc(var(--gutter) - 12px);
+  border: 0;
+  background: none;
   color: var(--label-3);
 }
 
-.mg-dl-mark.is-saved {
+.mg-dl-btn.is-none {
+  color: var(--label-2);
+}
+
+.mg-dl-btn.is-saved {
   color: var(--green);
 }
 
-.mg-dl-mark.is-running {
+.mg-dl-btn.is-running {
   color: var(--tint);
 }
 
-.mg-dl-mark.is-failed {
+.mg-dl-btn.is-failed {
   color: var(--red, #ff3b30);
+}
+
+.mg-dl-btn.is-locked {
+  color: var(--label-3);
 }
 
 .mg-dl-ring {
@@ -612,4 +891,40 @@ button.mg-transition {
   height: auto;
   margin-left: 4px;
   vertical-align: -1px;
+}
+
+/* Manhwa › New Chapters (new-chapters.tsx): swipe left downloads, so that side is the tint, not delete red. */
+.sw-actions.is-trailing.mg-new-dl {
+  background: var(--tint);
+}
+.mg-new-dl .sw-action {
+  color: var(--on-tint);
+}
+
+/* Library › a windowed grid (windowed-grid.tsx): the chunks read as one grid. Each chunk's grid has no top/bottom
+   padding; the box has the grid's own, and chunks are one row gap apart (comfortable 22, compact 12, list 0). */
+.mg-win {
+  padding: 4px 0 8px;
+}
+
+.mg-win > .mg-win-chunk > .novel-grid {
+  padding-block: 0;
+}
+
+.mg-win.is-comfortable > .mg-win-chunk + .mg-win-chunk {
+  margin-top: 22px;
+}
+
+.mg-win.is-compact > .mg-win-chunk + .mg-win-chunk {
+  margin-top: 12px;
+}
+
+.mg-win.is-list > .mg-win-chunk + .mg-win-chunk > .is-list > .grid-item:first-child::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 72px;
+  right: 0;
+  height: var(--hairline);
+  background: var(--separator);
 }

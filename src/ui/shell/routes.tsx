@@ -35,13 +35,15 @@ export function renderV2Route(route: V2Route): VNode {
     case 'mangaSearch':
       return <MangaLazy name="MangaGlobalSearchScreen" props={route.query !== undefined ? { query: route.query } : {}} />;
     case 'mangaGenre':
-      return <MangaLazy name="MangaGenreScreen" props={{ genre: route.genre, ...(route.adult ? { adult: true } : {}) }} />;
+      return <MangaLazy name="MangaGenreScreen" props={{ genre: route.genre, ...(route.adult ? { adult: true } : {}), ...(route.group ? { group: route.group } : {}) }} />;
     case 'mangaDownloads':
       return <MangaLazy name="MangaDownloadsScreen" props={{}} />;
     case 'mangaForYou':
       return <MangaLazy name="MangaForYouScreen" props={{}} />;
     case 'mangaCategories':
       return <MangaLazy name="MangaCategoriesScreen" props={{}} />;
+    case 'mangaUpdates':
+      return <MangaLazy name="MangaNewChaptersScreen" props={{}} />;
     case 'mangaMigrate':
       return <MangaLazy name="MangaMigrateScreen" props={{ sourceId: route.sourceId, mangaKey: route.key, ...(route.title ? { title: route.title } : {}) }} />;
     case 'mangaMigrateAll':

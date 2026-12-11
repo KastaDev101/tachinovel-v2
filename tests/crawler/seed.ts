@@ -8,7 +8,8 @@
  *  - reading: progress in 5 novels at different times (history, read marks, unread badges, a bookmark);
  *  - updates: new chapters released after the library was added, found by a real update check;
  *  - downloads: three chapters of one novel saved offline;
- *  - galleries (personal): two synthetic gallery sources (fake-gallery.ts), two opened posts, one saved post.
+ *  - galleries (personal): two synthetic gallery sources (fake-gallery.ts), two opened posts (one part watched), one
+ *    saved post, three followed people, a last visit to Gallery One 9 days ago.
  */
 import type { MediaPost } from '../../src/core/media/contract.ts';
 import { galleryAdapter } from './fake-gallery.ts';
@@ -74,6 +75,15 @@ export async function seedStore(core: CoreHarness, web: FakeWeb): Promise<void> 
     await call('library.add', { novel: page.details, categoryIds: cats });
   }
 
+  // Gallery One (personal): added and last visited 9 days ago, two people followed then (the clock only moves forward).
+  if (personal) {
+    at(FIXED_NOW - 9 * 24 * HOUR - HOUR);
+    await call('media.add', { code: galleryAdapter('qa-gallery-one', 'Gallery One', 0) });
+    await call('media.markSeen', { sourceId: 'qa-gallery-one' });
+    await call('media.follow', { sourceId: 'qa-gallery-one', group: { kind: 'person', id: 'a1', name: 'Bea Lorne' }, on: true });
+    await call('media.follow', { sourceId: 'qa-gallery-one', group: { kind: 'person', id: 'a2', name: 'Cy Marsh' }, on: true });
+  }
+
   // Reading: [novel, chapters finished, chapter in progress (fraction), hours ago].
   const reads: [{ pluginId: string; path: string }, number, number, number][] = [
     [demo('alpha'), 6, 0.42, 3],
@@ -125,15 +135,18 @@ export async function seedStore(core: CoreHarness, web: FakeWeb): Promise<void> 
       await new Promise((r) => setTimeout(r, 20));
     }
   }
-  // Galleries (personal flavor): two synthetic gallery sources, two opened posts and one saved post.
+  // Galleries (personal flavor): Gallery Two, opened posts (one video part watched: Continue Watching), one saved post
+  // and a third followed person. ERO › Home's "new" counts: posts are dated every 2 days back from FIXED_NOW, so
+  // Gallery One (last visited 9 days ago) has 4 new; Gallery Two is first seen on the Home (Up to date).
   if (personal) {
     at(FIXED_NOW - 50 * 60_000);
-    await call('media.add', { code: galleryAdapter('qa-gallery-one', 'Gallery One', 0) });
     await call('media.add', { code: galleryAdapter('qa-gallery-two', 'Gallery Two', 1) });
+    await call('media.follow', { sourceId: 'qa-gallery-two', group: { kind: 'person', id: 'a3', name: 'Dee Hollow' }, on: true });
     for (const [i, id] of ['p3', 'p5'].entries()) {
       at(FIXED_NOW - (40 - i * 10) * 60_000);
       await call('media.post', { sourceId: 'qa-gallery-one', postId: id });
     }
+    await call('media.progress', { sourceId: 'qa-gallery-one', postId: 'p5', position: 140, duration: 600 });
     const saved = await call<MediaPost>('media.post', { sourceId: 'qa-gallery-one', postId: 'p6', peek: true });
     await call('media.save', { sourceId: 'qa-gallery-one', post: saved, on: true });
   }

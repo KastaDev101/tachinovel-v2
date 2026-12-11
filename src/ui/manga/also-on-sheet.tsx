@@ -3,7 +3,8 @@
  * its chapter count, Preferred ones first. Tap a row to open the series there; Read opens its reader where you'd
  * continue (or chapter 1). The listings come from the merged Browse screen the series was opened from (also-on.ts);
  * opened some other way, the sheet asks up to 10 of the enabled sources (Preferred first) for the title and keeps the
- * results that are surely the same series (series-match.ts).
+ * results that are surely the same series (series-match.ts). It ends with Search All Sources (every result for the
+ * title, not only the sure matches): the series page's ⋯ has this one entry for both.
  */
 import type { VNode } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
@@ -140,6 +141,22 @@ export function MangaAlsoOnList(props: { series: MangaSummary; chapterCount?: nu
         </p>
       )}
       {!looking && rows.length === 0 && <p class="form-note">Not found on your other sources.</p>}
+      <button
+        type="button"
+        class="row tap tap-row"
+        onClick={() => {
+          props.onClose();
+          pushV2({ name: 'mangaSearch', query: series.title });
+        }}
+        data-testid="manga-also-search"
+      >
+        <Icon name="magnifyingglass" size={20} class="mrow-icon" />
+        <span class="row-main">
+          <span class="row-title">Search All Sources</span>
+          <span class="row-subtitle ellipsis">Every result for “{series.title}”, not just the sure matches</span>
+        </span>
+        <Icon name="chevron.right" size={14} class="mrow-chevron" />
+      </button>
     </div>
   );
 }

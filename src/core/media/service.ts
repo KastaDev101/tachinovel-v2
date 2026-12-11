@@ -12,6 +12,8 @@
  *   local  media/saved.json, downloads.json, history.json, progress.json (video positions, written batched),
  *          account-synced.json        the other parts of the state, one file each (a change writes only its part)
  *   local  media/covers.json          group → cover URL cache (the newest post's cover; LRU, MAX_COVERS; batched)
+ *   local  media/seen.json            ERO Home's visit marks: when each source / followed person was last opened (posts
+ *                                     dated after it count as "new"; home.ts)
  *   local  media/adapter-store/<key>  an adapter's own small values (ctx.storage: rate budgets, response caches;
  *                                     LRU-capped at MAX_ADAPTER_KEYS keys / MAX_ADAPTER_STORE_CHARS)
  */
@@ -25,6 +27,7 @@ import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } fr
 import { APP_SORTS, DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN, type MediaSortEntry } from './contract.ts';
 import type { MediaHttpResponse } from './contract.ts';
 import { isAiMade, isAiTag } from './ai-filter.ts';
+import { countNew, type HomeType, homeTypeMatch, homeTypeOf, seenGroupKey, seenSourceKey } from './home.ts';
 
 export interface MediaSourceInfo {
   id: string;
@@ -251,7 +254,8 @@ export interface FollowEntry {
 
 export interface HistoryEntry {
   sourceId: string;
-  post: Pick<MediaPost, 'id' | 'title' | 'cover' | 'hasVideo' | 'durationSec' | 'height' | 'photoCount'>;
+  /** groups: the post's people/genres (ERO Home's hide rules and Cosplay pill apply to Continue Watching too). */
+  post: Pick<MediaPost, 'id' | 'title' | 'cover' | 'hasVideo' | 'durationSec' | 'height' | 'photoCount' | 'groups'>;
   at: number;
   /** Seconds into the post's first video (resume), and its length. */
   position?: number;
@@ -269,6 +273,28 @@ export interface MediaState {
   /** Per source: post ids already copied from the user's account bookmarks into Saved (never copied twice, so a
    *  post removed from Saved stays removed). */
   accountSynced?: Record<string, string[]>;
+  /** ERO Home's visit marks (home.ts seenSourceKey / seenGroupKey → ms): "new" = dated after the mark. */
+  seen?: Record<string, number>;
+}
+
+/** ERO Home: Continue Watching across every source (a history entry with its resume point). */
+export type HomeWatch = HistoryEntry;
+/** ERO Home: a followed person/series/genre and when it was last opened ("new" counts posts dated after seenAt). */
+export type HomeFollow = FollowEntry & { seenAt: number };
+/** One page of a source's newest list for ERO Home, with its "new since the last visit" count on page 1. */
+export interface HomeFeedPage extends MediaListPage {
+  /** Page 1 only, and only when the source dates its posts: posts newer than the mark (more = at least that many). */
+  fresh?: { count: number; more: boolean };
+}
+/** Pages read for a "new" count at most (a source whose 3 pages are all new shows "36+ new"). */
+export const HOME_COUNT_PAGES = 3;
+/** ERO Home's list pages are kept this long (a tab switch or a pill change back doesn't ask the site again). */
+export const HOME_TTL_MS = 3 * 60_000;
+const HOME_CACHE_MAX = 160;
+/** Resume rule (ui media-time.ts resumeAt): at least 5 s in, not in the last 15 s or 98 %. */
+function resumable(position: number | undefined, duration: number | undefined): boolean {
+  if (!position || position < 5) return false;
+  return !(duration && (position > duration - 15 || position / duration > 0.98));
 }
 
 /** A downloaded file. width/height/fps: the video as saved (read from the file, for the Downloads quality pill). */
@@ -2916,6 +2942,7 @@ export class MediaService {
         ...((d) => (d !== undefined ? { durationSec: d } : {}))(post.durationSec ?? this.durations?.get(`${sourceId}|${post.id}`) ?? old?.post.durationSec),
         ...(post.height !== undefined ? { height: post.height } : old?.post.height !== undefined ? { height: old.post.height } : {}),
         ...((post as Partial<MediaPostDetail>).photos?.length ? { photoCount: (post as MediaPostDetail).photos.length } : post.photoCount ? { photoCount: post.photoCount } : old?.post.photoCount ? { photoCount: old.post.photoCount } : {}),
+        ...((g) => (g?.length ? { groups: g.slice(0, 12).map((x) => ({ kind: x.kind, id: x.id, name: x.name })) } : {}))(post.groups?.length ? post.groups : old?.post.groups),
       },
       at: this.d.now(),
     };
@@ -2975,6 +3002,186 @@ export class MediaService {
     }
     await this.saveState('state');
     return { following: on === true };
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // ERO › Home (ero-home.ts): Continue Watching and Following across every source, each source's newest list and its
+  // "new since the last visit" count. Hide rules (Hide AI-made posts, hidden people/genres) apply to all of it; the
+  // type pill (home.ts) filters every part by the item's own data.
+
+  /** Hide AI-made posts and the hidden people/genres of one source, as one test over a post's own data. */
+  private async shownTest(sourceId: string): Promise<(x: Pick<MediaPost, 'title' | 'groups'>) => boolean> {
+    const prefs = await this.prefs();
+    const hid = prefs.hidden.length ? this.hiddenTest(prefs, sourceId) : null;
+    return (x) => !(prefs.hideAi && isAiMade(x)) && !(hid && (x.groups ?? []).some(hid));
+  }
+
+  /**
+   * The local half of ERO Home: Continue Watching (every source, newest first) and Following with its visit marks
+   * (the Home row shows the first 30; `all`: every followed person, for Following's See All screen).
+   */
+  async home(type: unknown, all = false): Promise<{ watching: HomeWatch[]; following: HomeFollow[] }> {
+    const t = homeTypeOf(type);
+    const s = await this.loadState();
+    const live = new Set((await this.index()).map((e) => e.id));
+    const tests = new Map<string, (x: Pick<MediaPost, 'title' | 'groups'>) => boolean>();
+    const shown = async (sourceId: string): Promise<(x: Pick<MediaPost, 'title' | 'groups'>) => boolean> => {
+      let f = tests.get(sourceId);
+      if (!f) tests.set(sourceId, (f = await this.shownTest(sourceId)));
+      return f;
+    };
+    const watching: HomeWatch[] = [];
+    for (const h of [...s.history].sort((x, y) => y.at - x.at)) {
+      if (watching.length >= 20) break;
+      if (!live.has(h.sourceId) || !h.post.hasVideo || !resumable(h.position, h.duration)) continue;
+      if (!(await shown(h.sourceId))(h.post) || !homeTypeMatch(h.post, t)) continue;
+      watching.push(h);
+    }
+    const prefs = await this.prefs();
+    const covers = await this.loadCovers();
+    const following: HomeFollow[] = [];
+    for (const f of s.follows) {
+      if (!all && following.length >= 30) break;
+      if (!live.has(f.sourceId)) continue;
+      if (prefs.hidden.length && this.hiddenTest(prefs, f.sourceId)(f.group)) continue;
+      if (f.group.kind === 'genre' && prefs.hideAi && isAiTag(f.group.name)) continue;
+      const known = covers[coverKey(f.sourceId, f.group)];
+      following.push({ ...f, ...(!f.cover && known ? { cover: known } : {}), seenAt: s.seen?.[seenGroupKey(f.sourceId, f.group)] ?? f.at });
+    }
+    return { watching, following };
+  }
+
+  /** ERO Home's cached list pages (newest first where the site can sort so): key → page and when it was read. */
+  private homePages = new Map<string, { at: number; page: MediaPage<MediaPost> }>();
+
+  private async homeCached(key: string, read: () => Promise<MediaPage<MediaPost>>): Promise<MediaPage<MediaPost>> {
+    const hit = this.homePages.get(key);
+    if (hit && this.d.now() - hit.at < HOME_TTL_MS) return hit.page;
+    const page = await read();
+    this.homePages.delete(key);
+    this.homePages.set(key, { at: this.d.now(), page });
+    while (this.homePages.size > HOME_CACHE_MAX) this.homePages.delete(this.homePages.keys().next().value as string);
+    return page;
+  }
+
+  /** One page of a source's list behind a pill: its newest posts (Cosplay: its "cos" search), cleaned, unfiltered. */
+  private homeRaw(sourceId: string, a: MediaAdapter, t: HomeType, n: number): Promise<MediaPage<MediaPost>> {
+    return this.homeCached(`${sourceId}|${t}|${n}`, async () => {
+      if (t === 'cos') return this.rawSearch(a, 'cos', n, siteSorts(a, 'newest', 'search') ? { sort: 'newest' } : {});
+      const site: MediaFilters = siteSorts(a, 'newest', 'latest') ? { sort: 'newest' } : {};
+      return cleanPage(await a.latest(n, siteKind(t === 'all' ? 'all' : t), site), cleanPost);
+    });
+  }
+
+  /** Does the list come newest first (so a "new" count may stop at the first older post)? */
+  private homeNewestFirst(a: MediaAdapter, t: HomeType): boolean {
+    return t === 'cos' ? siteSorts(a, 'newest', 'search') : siteSorts(a, 'newest', 'latest') || !a.latestLabel;
+  }
+
+  /**
+   * ERO Home › a source: one page of its newest posts behind the pill (hide rules and the pill applied to each post's
+   * own data), and on page 1 how many are newer than the source's last visit (counted over up to HOME_COUNT_PAGES
+   * pages; `more` = there are at least that many). A source seen for the first time is marked now (nothing pretends
+   * to be new). A source whose posts carry no dates gets no count.
+   */
+  async homeFeed(sourceId: string, type: unknown, p: unknown, opts?: { lane?: unknown; refresh?: unknown }): Promise<HomeFeedPage> {
+    const t = homeTypeOf(type);
+    const n = page(p);
+    const a = await this.adapter(sourceId);
+    if (opts?.refresh === true && n === 1) for (const k of [...this.homePages.keys()]) if (k.startsWith(`${sourceId}|`)) this.homePages.delete(k);
+    const raw = await this.homeRaw(sourceId, a, t, n);
+    const shown = await this.shownTest(sourceId);
+    const res = await this.filtered(sourceId, a, { ...raw, items: [...raw.items] }, t === 'video' || t === 'photo' ? { type: t } : {}, opts?.lane);
+    const out: HomeFeedPage = { ...res, items: res.items.filter((x) => homeTypeMatch(x, t)), ...(res.pending ? { pending: res.pending.filter((x) => homeTypeMatch(x, t)) } : {}) };
+    if (n !== 1) return out;
+    const s = await this.loadState();
+    s.seen ??= {};
+    const key = seenSourceKey(sourceId);
+    const since = s.seen[key];
+    if (since === undefined) {
+      s.seen[key] = this.d.now();
+      await this.saveState('seen');
+      return raw.items.some((x) => x.date) ? { ...out, fresh: { count: 0, more: false } } : out;
+    }
+    const newest = this.homeNewestFirst(a, t);
+    let count = 0;
+    let dated = false;
+    let complete = false;
+    let pg: MediaPage<MediaPost> = raw;
+    for (let k = 1; k <= HOME_COUNT_PAGES; k++) {
+      if (k > 1) {
+        try {
+          pg = await this.homeRaw(sourceId, a, t, k);
+        } catch {
+          break; // the count so far stands, marked "at least"
+        }
+      }
+      const all = countNew(pg.items, since);
+      const mine = countNew(pg.items.filter((x) => shown(x) && homeTypeMatch(x, t)), since);
+      count += mine.count;
+      dated ||= all.dated;
+      if (!pg.hasNext || (newest && all.reachedOld)) {
+        complete = true;
+        break;
+      }
+    }
+    return dated ? { ...out, fresh: { count, more: !complete } } : out;
+  }
+
+  /**
+   * ERO Home › Following: how many of a followed person's (series', genre's) posts behind the pill are newer than
+   * the last time it was opened (or the follow, for one never opened). Reads its newest pages (cached), at most
+   * HOME_COUNT_PAGES; null count = its posts carry no dates.
+   */
+  async followNew(sourceId: string, group: unknown, type: unknown): Promise<{ count: number | null; more: boolean; cover?: string }> {
+    const g = groupRef(group);
+    const t = homeTypeOf(type);
+    const s = await this.loadState();
+    const f = s.follows.find((x) => x.sourceId === sourceId && x.group.kind === g.kind && x.group.id === g.id);
+    if (!f) return { count: null, more: false };
+    const since = s.seen?.[seenGroupKey(sourceId, g)] ?? f.at;
+    const a = await this.adapter(sourceId);
+    const newest = siteSorts(a, 'newest', 'groups');
+    const site: MediaFilters = newest ? { sort: 'newest' } : {};
+    const kind = t === 'video' || t === 'photo' ? t : 'all';
+    const shown = await this.shownTest(sourceId);
+    let count = 0;
+    let dated = false;
+    let complete = false;
+    let cover: string | undefined;
+    for (let k = 1; k <= HOME_COUNT_PAGES; k++) {
+      let pg: MediaPage<MediaPost>;
+      try {
+        pg = await this.homeCached(`${sourceId}|g|${g.kind}|${g.id}|${kind}|${k}`, async () => cleanPage(await a.groupPosts(g, k, siteKind(kind), site), cleanPost));
+      } catch (err) {
+        if (k === 1) throw err;
+        break;
+      }
+      cover ??= pg.items.find((x) => x.cover)?.cover;
+      const all = countNew(pg.items, since);
+      count += countNew(pg.items.filter((x) => shown(x) && homeTypeMatch(x, t)), since).count;
+      dated ||= all.dated;
+      // Without a newest-first order every page read is counted; reading stops at the cap ("at least").
+      if (!pg.hasNext || (newest && all.reachedOld)) {
+        complete = true;
+        break;
+      }
+    }
+    if (cover && !f.cover) await this.rememberCover(sourceId, g, cover);
+    return { count: dated ? count : null, more: dated && !complete, ...(cover ? { cover } : {}) };
+  }
+
+  /** The user opened a source (or a followed group): its posts up to now stop counting as new on ERO Home. */
+  async markSeen(sourceId: string, group?: unknown): Promise<{ at: number | null }> {
+    const s = await this.loadState();
+    const g = group === undefined || group === null ? null : groupRef(group);
+    // Only followed groups keep a mark (opening any other person's page writes nothing).
+    if (g && !s.follows.some((f) => f.sourceId === sourceId && f.group.kind === g.kind && f.group.id === g.id)) return { at: null };
+    s.seen ??= {};
+    const at = this.d.now();
+    s.seen[g ? seenGroupKey(sourceId, g) : seenSourceKey(sourceId)] = at;
+    await this.saveState('seen');
+    return { at };
   }
 
   /**
@@ -3164,8 +3371,8 @@ export class MediaService {
 }
 
 /** The parts of the gallery state and their files (state.json holds the follows). */
-type StatePart = 'state' | 'saved' | 'downloads' | 'history' | 'progress' | 'synced';
-const SPLIT_PARTS: readonly StatePart[] = ['saved', 'downloads', 'history', 'progress', 'synced'];
+type StatePart = 'state' | 'saved' | 'downloads' | 'history' | 'progress' | 'synced' | 'seen';
+const SPLIT_PARTS: readonly StatePart[] = ['saved', 'downloads', 'history', 'progress', 'synced', 'seen'];
 const PART_FILES: Record<StatePart, string> = {
   state: STATE,
   saved: 'media/saved.json',
@@ -3173,6 +3380,7 @@ const PART_FILES: Record<StatePart, string> = {
   history: 'media/history.json',
   progress: 'media/progress.json',
   synced: 'media/account-synced.json',
+  seen: 'media/seen.json',
 };
 /** The old single state.json, kept as it was when it was split (never read back by the app; a safety copy). */
 const STATE_BACKUP = 'media/state.v1.bak.json';
@@ -3214,6 +3422,9 @@ function stateFrom(head: Partial<LegacyState>, parts: Partial<Record<StatePart, 
     }
   }
   const synced = 'synced' in parts ? itemsOf(parts.synced) : head.accountSynced;
+  const seenRaw = itemsOf(parts.seen);
+  const seen: Record<string, number> = {};
+  if (seenRaw && typeof seenRaw === 'object' && !Array.isArray(seenRaw)) for (const [k, v] of Object.entries(seenRaw)) if (typeof v === 'number' && Number.isFinite(v)) seen[k] = v;
   return {
     schemaVersion: 2,
     follows: Array.isArray(head.follows) ? head.follows : [],
@@ -3223,6 +3434,7 @@ function stateFrom(head: Partial<LegacyState>, parts: Partial<Record<StatePart, 
     // Kept across launches: without it every launch looked like a first sync (25 pages) and re-added posts the
     // user had removed from Saved.
     ...(synced && typeof synced === 'object' && !Array.isArray(synced) ? { accountSynced: synced as Record<string, string[]> } : {}),
+    seen,
   };
 }
 
@@ -3243,5 +3455,7 @@ function serializePart(s: MediaState, part: StatePart): string {
     }
     case 'synced':
       return JSON.stringify({ schemaVersion: 1, items: s.accountSynced ?? {} });
+    case 'seen':
+      return JSON.stringify({ schemaVersion: 1, items: s.seen ?? {} });
   }
 }

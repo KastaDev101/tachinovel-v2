@@ -9,6 +9,7 @@
  *   manga.list {sourceId, listing|query, page, filters} → MangaListPage
  *   manga.details {sourceId, key, title?} → MangaDetails
  *   manga.chapters {sourceId, key, title?} → MangaChapter[] (newest first, read state merged in)
+ *   manga.chapterCount {sourceId, key, title?} → {count} (the count filter's background counting)
  *   manga.pages {sourceId, key, chapterKey} → MangaPageImage[]
  *   manga.image {sourceId, url, headers?, fallback?} → {dataUrl}   (pages whose host wants headers)
  *   manga.library.get | add {sourceId, key, title, cover?, author?, categoryIds?} | remove {sourceId, key}
@@ -43,6 +44,11 @@ export interface MangaFilter {
   type: 'select' | 'multi' | 'sort' | 'text' | 'check' | 'range';
   options: MangaFilterOption[];
   canExclude?: boolean;
+  /**
+   * multi genre filter whose every option passed the live genre audit: a list filtered by one holds only series with
+   * that genre, so genre rows trust it (others: each series' own genres are checked first, genre-grid.ts).
+   */
+  verified?: boolean;
   placeholder?: string;
   min?: number;
   max?: number;
@@ -88,6 +94,10 @@ export interface MangaSummary {
   nsfw?: boolean;
   /** Other titles it goes by (adapters that give them): the merged screens match series across sources by them too. */
   altTitles?: string[];
+  /** Chapters it has, when the source's list says (the count filter uses it; else it's counted in the background). */
+  chapterCount?: number;
+  /** Its genres, when the source's list gives them (genre rows keep it only if they name the genre, genre-grid.ts). */
+  tags?: string[];
 }
 
 export interface MangaListPage {

@@ -1,9 +1,11 @@
 //
 //  BackgroundRefresh.swift — library update checks while the app is closed (v1 could only check while
 //  open). BGAppRefreshTask gives ~30 s at times iOS chooses; the core runs v1's update check (Web Novels) with a
-//  22 s budget, and the Manhwa and Anime checks next to it when they are on and due (src/core/updates/
+//  22 s budget, and the Manhwa and Anime checks next to it, each when it is on and due (src/core/updates/
 //  section-updates.ts: round robin across runs, Wi-Fi only when asked). Then one local notification per section
 //  that found something; tapping it opens that section's Library, New Chapters on (UpdateNotices → LaunchActions "updates.<section>").
+//  When to ask iOS for the next run comes from the core (`refreshHours`: the soonest a section that is on is due,
+//  a day when all are off), after each run and each time the app goes to the background (updates.refreshPlan).
 //
 
 @preconcurrency import BackgroundTasks
@@ -24,12 +26,25 @@ enum BackgroundRefresh {
         }
     }
 
-    /// Ask for the next run (iOS decides when; typically hours apart, more often for apps used daily). The sections'
-    /// own intervals start at these 4 hours (UPDATE_INTERVALS_H), so this pacing covers them.
-    static func schedule() {
+    /// Ask for the next run, not before `hours` from now (iOS decides when; typically hours apart, more often for apps
+    /// used daily). 4 hours = the shortest section interval (UPDATE_INTERVALS_H), used until the core has said.
+    static func schedule(hours: Double = 4) {
         let req = BGAppRefreshTaskRequest(identifier: taskId)
-        req.earliestBeginDate = Date(timeIntervalSinceNow: 4 * 60 * 60)
+        req.earliestBeginDate = Date(timeIntervalSinceNow: min(max(hours, 1), 168) * 60 * 60)
         try? BGTaskScheduler.shared.submit(req)
+    }
+
+    /// Schedules from a core answer carrying `refreshHours` (updates.backgroundCheck / updates.refreshPlan); 4 h without one.
+    static func schedule(from result: Any?) {
+        let hours = ((result as? [String: Any])?["refreshHours"] as? NSNumber)?.doubleValue
+        schedule(hours: hours ?? 4)
+    }
+
+    /// The app went to the background: ask the core when the next run is due (the settings may have changed).
+    static func scheduleFromCore() {
+        CoreHost.shared.request("updates.refreshPlan") { ok, result in
+            schedule(from: ok ? result : nil)
+        }
     }
 
     private static func handle(_ task: BGAppRefreshTask) {
@@ -39,6 +54,7 @@ enum BackgroundRefresh {
         CoreHost.shared.start(launchReason: "background-refresh")
         let args: [String: Any] = ["budgetMs": 22_000, "network": RefreshNetwork.shared.current]
         CoreHost.shared.request("updates.backgroundCheck", args: args) { ok, result in
+            if ok { schedule(from: result) }
             UpdateNotices.post(UpdateNotices.from(ok: ok, result: result)) { done.finish(ok) }
         }
     }

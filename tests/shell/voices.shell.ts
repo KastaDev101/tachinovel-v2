@@ -136,11 +136,12 @@ describe('More › Voices (PC shell)', () => {
     expect(await voices.locator('.note').first().textContent()).toBe('Her own voice, with moods for the scene.');
     await shoot('voices');
 
-    // Light: v1's grouped background and white cards, dark text; dark: black and #1c1c1e cards, light text.
+    // Light: the design-A tokens (src/ui/shell/tokens-a.css): white page, #f2f2f7 cards, black text; dark: black and
+    // #1c1c1e cards, white text.
     await shell.page.emulateMedia({ colorScheme: 'light' });
-    expect(await colours('screen-voices')).toEqual({ panel: 'rgb(255, 255, 255)', card: 'rgb(243, 242, 248)', text: 'rgb(27, 27, 31)' });
+    expect(await colours('screen-voices')).toEqual({ panel: 'rgb(255, 255, 255)', card: 'rgb(242, 242, 247)', text: 'rgb(0, 0, 0)' });
     await shell.page.emulateMedia({ colorScheme: 'dark' });
-    expect(await colours('screen-voices')).toEqual({ panel: 'rgb(0, 0, 0)', card: 'rgb(28, 28, 30)', text: 'rgb(242, 240, 246)' });
+    expect(await colours('screen-voices')).toEqual({ panel: 'rgb(0, 0, 0)', card: 'rgb(28, 28, 30)', text: 'rgb(255, 255, 255)' });
     await shell.page.emulateMedia({ colorScheme: 'light' });
 
     await voices.getByTestId('voices-settings').click();

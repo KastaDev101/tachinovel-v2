@@ -3,6 +3,7 @@
  * sources fill the discovery home, genres and search. General by default; source-groups.ts has the rules.
  */
 import { signal } from '@preact/signals';
+import { onBackupRestored } from '../shell/backup-restored.ts';
 import { BROWSE_GROUPS, type BrowseGroup } from './source-groups.ts';
 
 export const BROWSE_GROUP_KEY = 'tachinovel.v2.manga.browseGroup';
@@ -20,6 +21,7 @@ function read(): BrowseGroup {
 }
 
 export const mangaBrowseGroup = signal<BrowseGroup>(read());
+onBackupRestored(() => (mangaBrowseGroup.value = read()));
 
 export function setMangaBrowseGroup(g: BrowseGroup): void {
   mangaBrowseGroup.value = g;

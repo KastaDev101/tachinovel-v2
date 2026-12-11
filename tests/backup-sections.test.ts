@@ -66,6 +66,7 @@ function phone(): { synced: ReturnType<typeof store>; local: ReturnType<typeof s
   put(local, 'media/history.json', { schemaVersion: 1, items: [savedPost('b', 4)] });
   put(local, 'media/progress.json', { schemaVersion: 1, items: { 'gal-1|b': [30, 120, 4] } });
   put(local, 'media/account-synced.json', { schemaVersion: 1, items: { 'gal-1': ['x1'] } });
+  put(local, 'media/seen.json', { schemaVersion: 1, items: { 's|gal-1': 40, 'g|gal-1|person|p1': 20 } });
   put(local, 'media/prefs.json', { hideAi: true, feedEnd: 'loop', hidden: [{ kind: 'genre', name: 'Tag One' }] });
   put(local, 'media/genre-aliases.json', { 'tag two': 'tag one' });
   put(local, 'media/downloads.json', { schemaVersion: 1, items: [{ id: 'd1', files: [] }] });
@@ -94,6 +95,7 @@ describe('backup sections', () => {
       'local/media/prefs.json',
       'local/media/progress.json',
       'local/media/saved.json',
+      'local/media/seen.json',
       'local/media/state.json',
       'ui/tachinovel.v2.galleryFilters',
     ]);
@@ -132,7 +134,10 @@ describe('backup sections', () => {
     put(p.synced, 'anime/settings.json', { schemaVersion: 1, autoNext: false });
     put(p.local, 'media/saved.json', { schemaVersion: 1, items: [savedPost('a', 1), savedPost('z', 7)] });
     put(p.local, 'media/prefs.json', { hideAi: false, hidden: [{ kind: 'genre', name: 'tag one' }, { kind: 'person', sourceId: 'gal-1', id: 'p9', name: 'P9' }] });
+    put(p.local, 'media/seen.json', { schemaVersion: 1, items: { 's|gal-1': 10, 's|gal-2': 5, 'g|gal-1|person|p1': 90 } });
     await restoreBackup(p, data, 'merge');
+    // ERO Home visit marks: the later visit wins per key, keys from both are kept.
+    expect(get(p.local, 'media/seen.json')).toEqual({ schemaVersion: 1, items: { 's|gal-1': 40, 's|gal-2': 5, 'g|gal-1|person|p1': 90 } });
     const ml = get(p.synced, 'manga/library.json') as { categories: string[]; entries: Record<string, { categories: string[]; lastReadAt?: number }> };
     expect(ml.categories).toEqual(['Done', 'Reading']);
     expect(Object.keys(ml.entries).sort()).toEqual(['src-a\u0001alpha', 'src-a\u0001beta']);
@@ -192,6 +197,10 @@ describe('backup sections', () => {
     expect(Object.keys(readUiPrefs(storage)).sort()).toEqual(['tachinovel.v2.anime.libraryList', 'tachinovel.v2.galleryFilters', 'tachinovel.v2.manga.prefs']);
     const back = { 'tachinovel.v2.manga.prefs': '{"mode":"rtl"}', 'tachinovel.v2.feedMuted': '1', 'tachinovel.v2.downloadQueue': 'evil' };
     expect(writeUiPrefs(storage, back, 'merge')).toEqual(['tachinovel.v2.feedMuted']);
+    // The series pages' last-used Add to Library choice travels too (Manhwa's inside its prefs, Anime's own key).
+    mem.set('tachinovel.v2.anime.lastList', 'watching');
+    expect(readUiPrefs(storage)['tachinovel.v2.anime.lastList']).toBe('watching');
+    mem.delete('tachinovel.v2.anime.lastList');
     expect(mem.get('tachinovel.v2.manga.prefs')).toBe('{"mode":"webtoon"}');
     expect(writeUiPrefs(storage, back, 'replace')).toEqual(['tachinovel.v2.manga.prefs', 'tachinovel.v2.feedMuted']);
     expect(mem.get('tachinovel.v2.manga.prefs')).toBe('{"mode":"rtl"}');

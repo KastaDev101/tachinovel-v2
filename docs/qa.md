@@ -18,7 +18,16 @@ node tools/ui-crawler.ts                    # personal flavor, dark + light, 4 w
 node tools/ui-crawler.ts --scheme=dark      # one appearance
 node tools/ui-crawler.ts --max-actions=200  # a quick partial run
 QA_VERBOSE=1 node tools/ui-crawler.ts --scheme=dark --workers=1   # log every tap with its effects
+npm run crawl:app                           # the whole app, section by section, 2 workers, + BUTTONS.md
+node tools/ui-crawler.ts --sections=manhwa,anime --scheme=dark --workers=2   # some sections only
+node tools/ui-crawler.ts --buttons-from=.cache/a,.cache/b   # BUTTONS.md from earlier runs (no crawl)
 ```
+
+`--sections=novels,manhwa,anime,ero,settings` runs one crawl per section: the app opens on that section (as a phone
+left there would) and only states of that section are explored, so each section gets its own budget
+(`--max-minutes` is per run) and report. `--buttons[=file]` also writes every activated control as element →
+screen → result → evidence, grouped by section, into `docs/qa/<today>/BUTTONS.md` (only the block between the
+`crawler:start` / `crawler:end` markers is rewritten; hand-written flows and fixes around it stay).
 
 Options: `--flavor=personal|store`, `--scheme=dark|light|both`, `--seed=N`, `--workers=N`,
 `--max-actions=N`, `--max-states=N`, `--max-minutes=N`, `--out=DIR`, `--no-build` (reuse the last build),
@@ -66,12 +75,17 @@ with click/pointer listeners, plus long-press targets (list rows and grid cells)
 middle of the reader, swipe from the left edge). Then it activates each control, starting from a fresh
 launch of the seeded app followed by the state's path, and records what happened.
 
+Manhwa and Anime run on their made-up demo sources (turned on once per launch); ERO on two synthetic gallery
+sources. The open section switcher counts as a modal (its scrim covers the screen; only the sections row can be
+tapped, and Back means tapping outside it); going back to another section's tab goes through the switcher.
+
 | Check | Fails when |
 |---|---|
 | Errors | an uncaught error or unhandled rejection, a `console.error`, v1's red crash box, or a "Something Went Wrong" state appears |
 | Dead control | nothing happened: no navigation, no visible change, no sheet or native popup, no core or native call, no scroll, focus or copy (re-tapping the current choice may do nothing). Before failing, it tries five quick taps (a hidden gesture, like the About version's Developer options) and a mouse click (desktop WebKit's tap emulation); either one working makes it a warning |
 | Time | a core call is still pending 5 s after the tap (warning when the UI takes longer than 1.5 s to settle) |
 | Back | the nav bar Back button doesn't leave the screen, or the screen it lands on is blank or broken |
+| Persistence | a switch or checkbox the crawler flipped is back in its old position after the app is relaunched on the same store (the way to the screen is replayed; switches inside a form saved by its own Save / Apply / Add button are drafts and skipped) |
 | Layout | the page scrolls sideways, an element sticks out of the screen unclipped, the end of a tab's content stays behind the tab bar, a fixed control sits under the status bar or on the home indicator, or a fixed control is covered by another element |
 | Core | a core call answers `ok:false` (warning: some are expected answers) |
 | Accessibility | a dialog covers the screen without `aria-modal="true"` (VoiceOver would still read and tap the screen behind it) |

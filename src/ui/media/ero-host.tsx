@@ -8,14 +8,14 @@ import { useEffect, useRef } from 'preact/hooks';
 import { pushV2 } from '../shell/routes.tsx';
 import type { BarTab } from '../shell/section-bar.tsx';
 import { eroReselect, eroTab, selectEroTab, swipePeek, type EroTab } from '../shell/sections.ts';
-import { buildEmbedded, buildEroHome, buildEroWatch, ensureEroSymbols, onGalleryStateChange, setEroPrivacy } from './ero-section.ts';
-import { openWatch, renderGalleries } from './media-ui.ts';
+import { buildEmbedded, buildEroHome, buildEroWatch, ensureEroSymbols, eroHomeShown, onGalleryStateChange, setEroPrivacy } from './ero-section.ts';
+import { openWatch } from './media-ui.ts';
 
 const TABS: { id: EroTab; label: string; icon: string }[] = [
   { id: 'home', label: 'Home', icon: 'flame.fill' },
   { id: 'saved', label: 'Saved', icon: 'bookmark.fill' },
   { id: 'downloads', label: 'Downloads', icon: 'arrow.down.circle.fill' },
-  { id: 'recent', label: 'Recent', icon: 'clock.fill' },
+  { id: 'recent', label: 'History', icon: 'clock.fill' },
   { id: 'watch', label: 'Watch', icon: 'play.rectangle.fill' },
 ];
 
@@ -77,10 +77,7 @@ export function EroSection({ active }: { active: boolean }): VNode {
       build(tab, host);
       return;
     }
-    if (tab === 'home' && cameBack) {
-      const list = host.querySelector<HTMLElement>('[data-ero-list]');
-      if (list) renderGalleries(list);
-    }
+    if (tab === 'home' && cameBack) eroHomeShown(host.querySelector<HTMLElement>('[data-testid="screen-ero"]'));
     const embedded = tab === 'saved' || tab === 'downloads' || tab === 'recent';
     if (embedded && cameBack && (tab === 'downloads' || dirty.current.has(tab))) {
       dirty.current.delete(tab);

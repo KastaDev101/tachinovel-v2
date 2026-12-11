@@ -4,18 +4,27 @@
  * section's Updates screen runs the same check (round-robin.ts) right away.
  *
  * Per section (Settings › Manhwa / Settings › Anime › Update Checks):
- *   synced  <section>/update-settings.json   on/off, how often, Wi-Fi only, ongoing series only (follows iCloud)
+ *   synced  <section>/update-settings.json   on/off, how often, Wi-Fi only, ongoing series only, skip unstarted /
+ *                                            unread series and chosen categories (follows iCloud)
  *   local   <section>/update-state.json      where the round robin stopped, when the pass began, and what was found
  *                                            since Updates was last opened (the notification's running total)
  * A background run checks a section when it is on, due (its interval since the pass began, or a pass a deadline cut
  * short), and on Wi-Fi when that is asked. Sources turned off or no longer installed are never checked (the services
  * leave them out of their units). Pure parts are unit-tested (tests/section-updates.test.ts).
+ *
+ * Web Novels (both flavors) keep the same two files under novels/ for their background check (Settings › Library ›
+ * Updates: Check in the Background, How Often, Only on Wi-Fi): v1's whole-library check runs when on and due; its
+ * state is just when the last run began and whether it finished (no round robin, no running total: native words the
+ * notice from the check's own count). refreshHours() turns every section's settings into when iOS is asked for the
+ * next background run (BackgroundRefresh.swift).
  */
 import type { FileStore } from '@v1/shared/contracts/platform.ts';
 import type { RoundRobinResult } from './round-robin.ts';
 
 export type UpdateSection = 'manga' | 'anime';
 export const UPDATE_SECTIONS: readonly UpdateSection[] = ['manga', 'anime'];
+/** The sections with update-check settings: Manhwa, Anime and Web Novels (whose check is v1's). */
+export type SettingsSection = UpdateSection | 'novels';
 
 /**
  * How often (hours). Web Novels' background check asks iOS for a run every 4 hours (BackgroundRefresh.schedule), so 4 h
@@ -31,9 +40,43 @@ export interface SectionUpdateSettings {
   wifiOnly: boolean;
   /** Skip series the source marks completed / finished (background and pull-to-refresh). */
   ongoingOnly: boolean;
+  /** Skip series not started (no chapter / episode read or watched, none opened). Manhwa and Anime. */
+  skipUnstarted: boolean;
+  /** Skip series that still have unread chapters / unwatched episodes (catch up first). Manhwa and Anime. */
+  skipUnread: boolean;
+  /** Manhwa categories never checked, by name ('' = Default). Anime has the same per list (its lists' own switch). */
+  skipCategories: string[];
 }
 
-export const DEFAULT_UPDATE_SETTINGS: SectionUpdateSettings = { enabled: true, intervalHours: 6, wifiOnly: false, ongoingOnly: false };
+export const DEFAULT_UPDATE_SETTINGS: SectionUpdateSettings = { enabled: true, intervalHours: 6, wifiOnly: false, ongoingOnly: false, skipUnstarted: false, skipUnread: false, skipCategories: [] };
+/** Web Novels: every background run, as before the setting existed (the skip settings aren't offered for novels). */
+export const NOVEL_UPDATE_SETTINGS: SectionUpdateSettings = { enabled: true, intervalHours: 4, wifiOnly: false, ongoingOnly: false, skipUnstarted: false, skipUnread: false, skipCategories: [] };
+
+export { skipForUpdate, type UpdateSkipFacts, type UpdateSkipRules } from './skip.ts';
+const defaultsFor = (s: SettingsSection): SectionUpdateSettings => (s === 'novels' ? NOVEL_UPDATE_SETTINGS : DEFAULT_UPDATE_SETTINGS);
+
+/** With every section off, iOS is still asked once a day (the app-update check rides the same background run). */
+export const IDLE_REFRESH_HOURS = 24;
+
+/**
+ * When to ask iOS for the next background run (hours from `now`): the soonest any section that is on becomes due
+ * (now = due, floored at 1 h), else IDLE_REFRESH_HOURS. iOS treats it as "not before"; the core still decides at the
+ * run which sections are due (dueReason).
+ */
+export function refreshHours(sections: readonly { settings: SectionUpdateSettings; state: SectionRunState }[], now: number): number {
+  let soonest = Infinity;
+  for (const { settings, state } of sections) {
+    if (!settings.enabled) continue;
+    const dueAt = state.passStartedAt === undefined || state.passComplete === false ? now : state.passStartedAt + settings.intervalHours * 3_600_000;
+    soonest = Math.min(soonest, (dueAt - now) / 3_600_000);
+  }
+  return soonest === Infinity ? IDLE_REFRESH_HOURS : Math.max(1, Math.round(soonest * 100) / 100);
+}
+
+/** The state after a Web Novels background check: when it began and whether it finished in the time budget. */
+export function afterNovelRun(state: SectionRunState, startedAt: number, finished: boolean, now: number): SectionRunState {
+  return { ...state, passStartedAt: startedAt, passComplete: finished, lastRunAt: now };
+}
 
 export interface PendingNotice {
   items: number;
@@ -49,7 +92,7 @@ export interface SectionRunState {
   /** The last pass got through every series (a deadline cut it short otherwise: the next run goes on). */
   passComplete?: boolean;
   lastRunAt?: number;
-  /** Found since Updates was last opened (updates.sections.seen clears it): the notification's numbers. */
+  /** Found since the new list was last opened (updates.sections.seen clears it): the notification's numbers. */
   pending: PendingNotice;
 }
 
@@ -63,7 +106,7 @@ const MAX_PENDING_SERIES = 200;
 
 export function cleanUpdateSettings(v: unknown, base: SectionUpdateSettings = DEFAULT_UPDATE_SETTINGS): SectionUpdateSettings {
   const o = isObj(v) ? v : {};
-  const bool = (k: 'enabled' | 'wifiOnly' | 'ongoingOnly'): boolean => {
+  const bool = (k: 'enabled' | 'wifiOnly' | 'ongoingOnly' | 'skipUnstarted' | 'skipUnread'): boolean => {
     const v = o[k];
     return typeof v === 'boolean' ? v : base[k];
   };
@@ -73,6 +116,11 @@ export function cleanUpdateSettings(v: unknown, base: SectionUpdateSettings = DE
     intervalHours: typeof h === 'number' && UPDATE_INTERVALS_H.includes(h) ? h : base.intervalHours,
     wifiOnly: bool('wifiOnly'),
     ongoingOnly: bool('ongoingOnly'),
+    skipUnstarted: bool('skipUnstarted'),
+    skipUnread: bool('skipUnread'),
+    skipCategories: Array.isArray(o['skipCategories'])
+      ? [...new Set((o['skipCategories'] as unknown[]).filter((c): c is string => typeof c === 'string' && c.length <= 60))].slice(0, 100)
+      : [...base.skipCategories],
   };
 }
 
@@ -158,8 +206,8 @@ export class SectionUpdateStore {
     this.local = stores.local;
   }
 
-  private static settingsPath = (s: UpdateSection): string => `${s}/update-settings.json`;
-  private static statePath = (s: UpdateSection): string => `${s}/update-state.json`;
+  private static settingsPath = (s: SettingsSection): string => `${s}/update-settings.json`;
+  private static statePath = (s: SettingsSection): string => `${s}/update-state.json`;
 
   private async readJson(store: FileStore, path: string): Promise<unknown> {
     const text = await store.readText(path).catch(() => null);
@@ -171,7 +219,7 @@ export class SectionUpdateStore {
     }
   }
 
-  private write(store: FileStore, section: UpdateSection, path: string, value: unknown): Promise<void> {
+  private write(store: FileStore, section: SettingsSection, path: string, value: unknown): Promise<void> {
     const run = this.writing.catch(() => undefined).then(async () => {
       try {
         store.mkdirp(section);
@@ -184,21 +232,21 @@ export class SectionUpdateStore {
     return run;
   }
 
-  async settings(section: UpdateSection): Promise<SectionUpdateSettings> {
-    return cleanUpdateSettings(await this.readJson(this.synced, SectionUpdateStore.settingsPath(section)));
+  async settings(section: SettingsSection): Promise<SectionUpdateSettings> {
+    return cleanUpdateSettings(await this.readJson(this.synced, SectionUpdateStore.settingsPath(section)), defaultsFor(section));
   }
 
-  async setSettings(section: UpdateSection, patch: unknown): Promise<SectionUpdateSettings> {
+  async setSettings(section: SettingsSection, patch: unknown): Promise<SectionUpdateSettings> {
     const next = cleanUpdateSettings(patch, await this.settings(section));
     await this.write(this.synced, section, SectionUpdateStore.settingsPath(section), { schemaVersion: 1, ...next });
     return next;
   }
 
-  async state(section: UpdateSection): Promise<SectionRunState> {
+  async state(section: SettingsSection): Promise<SectionRunState> {
     return cleanRunState(await this.readJson(this.local, SectionUpdateStore.statePath(section)));
   }
 
-  async setState(section: UpdateSection, state: SectionRunState): Promise<void> {
+  async setState(section: SettingsSection, state: SectionRunState): Promise<void> {
     await this.write(this.local, section, SectionUpdateStore.statePath(section), state);
   }
 
@@ -212,4 +260,8 @@ export class SectionUpdateStore {
 
 export function isUpdateSection(v: unknown): v is UpdateSection {
   return v === 'manga' || v === 'anime';
+}
+
+export function isSettingsSection(v: unknown): v is SettingsSection {
+  return v === 'novels' || isUpdateSection(v);
 }

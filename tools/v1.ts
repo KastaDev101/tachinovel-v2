@@ -154,6 +154,20 @@ export const NAV_INERT_PATCH: Patch = {
 };
 
 /**
+ * UI, both flavors: a jump over several screens (popToRoot: a tapped notification, a section switch, a running deep
+ * link) left the new top layer at its push offset (-30%, shifted left) and dimmed, since only an animated pop resets
+ * them: the new top layer is put back on screen whenever no transition runs. (A one-screen pop and a push already
+ * leave it this way, so nothing else changes.)
+ */
+export const NAV_TOP_RESET_PATCH: Patch = {
+  file: 'ui/components/navigator.tsx',
+  find: / {6}else if \(id === top\) \{\n {8}el\.classList\.remove\('covered'\);\n {6}\}/,
+  replace:
+    "      else if (id === top) {\n        el.classList.remove('covered');\n        if (running.current.length === 0) {\n          el.style.transform = '';\n          const dim = dimOf(el);\n          if (dim) dim.style.opacity = '0';\n        }\n      }",
+  why: 'the top layer is back on screen after popToRoot',
+};
+
+/**
  * UI, both flavors: a plain back button (`back`, no parent named) names the screen underneath for VoiceOver, like
  * iOS's back title ("Back to Library"); src/ui/shell/back-label.ts sets `globalThis.__TN_NAME_BACK__`.
  */

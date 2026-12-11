@@ -6,7 +6,8 @@
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { showToast } from '@v1/ui/state/toast.ts';
 import type { AnimeSeriesPrefs, AnimeSettings } from '../../core/anime/contract.ts';
-import { animeCall } from './data.ts';
+import { listFlag } from '../../core/anime/lists.ts';
+import { animeCall, animeLibrary, animeLists } from './data.ts';
 import { sweepWatchedDownloads } from './downloads.ts';
 
 type Rule = 'autoDownload' | 'deleteAfterWatched';
@@ -24,11 +25,14 @@ export async function editShowDownloadRules(sourceId: string, key: string): Prom
       animeCall<AnimeSettings>('anime.settings.get').catch(() => null),
     ]);
     const rules: Rule[] = ['autoDownload', 'deleteAfterWatched'];
-    const label = (r: Rule): string => (prefs[r] === undefined ? `Setting (${onOff(settings?.[r] ?? false)})` : onOff(prefs[r] === true));
+    // The setting's auto-download covers shows on lists with Auto-Download on (Library › Lists), as the core decides.
+    const entry = animeLibrary.peek()?.find((e) => e.sourceId === sourceId && e.key === key);
+    const byDefault = (r: Rule): boolean => (settings?.[r] ?? false) && (r !== 'autoDownload' || (!!entry && listFlag(animeLists.peek() ?? undefined, entry.list, 'autoDownload')));
+    const label = (r: Rule): string => (prefs[r] === undefined ? `Setting (${onOff(byDefault(r))})` : onOff(prefs[r] === true));
     const i = await actionSheet({ title: 'Download Rules', message: 'For this show only. Settings › Anime › Downloads has the defaults.', actions: rules.map((r) => ({ title: `${RULE_TITLE[r]}: ${label(r)}…` })) });
     const rule = rules[i];
     if (!rule) return;
-    const fallback = settings?.[rule] ?? false;
+    const fallback = byDefault(rule);
     const choices: (boolean | null)[] = [null, true, false];
     const j = await actionSheet({
       title: RULE_TITLE[rule],

@@ -20,6 +20,7 @@ function describeAnime(to: AnimeTo): string {
   switch (to.screen) {
     case 'search':
     case 'updates':
+    case 'lists':
       return `anime: ${to.screen}`;
     case 'genre':
       return `anime: genre ${to.genre}`;
@@ -50,6 +51,7 @@ export function describeRoute(r: Route | V2Route): string {
     case 'mangaDownloads':
     case 'mangaForYou':
     case 'mangaCategories':
+    case 'mangaUpdates':
     case 'mangaMigrateAll':
     case 'settingsNovels':
     case 'settingsManga':

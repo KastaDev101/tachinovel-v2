@@ -65,6 +65,18 @@ describe('trial verdicts', () => {
     expect((JSON.parse(s.files.get('manga/trial-verdicts.json') ?? '{}') as { verdicts?: unknown }).verdicts).toEqual({ 'msite61-manga': 'drop', 'msite62-manga': 'keep', 'msite63-manga': 'drop' });
   });
 
+  it('a verdict list that cannot be read right now is never written over (QA track 4)', async () => {
+    const s = store();
+    s.files.set('manga/trial-verdicts.json', JSON.stringify({ schemaVersion: 1, verdicts: { 'msite60-manga': 'keep', 'msite61-manga': 'drop' } }));
+    let offline = true;
+    const flaky = { ...s, readText: (p: string) => (offline ? Promise.reject(new Error('iCloud download failed')) : s.readText(p)) };
+    const t = new TrialVerdicts(flaky, () => undefined);
+    await expect(t.set('msite62-manga', 'keep')).rejects.toMatchObject({ code: 'STORAGE', retryable: true });
+    expect((JSON.parse(s.files.get('manga/trial-verdicts.json') ?? '{}') as { verdicts?: unknown }).verdicts).toEqual({ 'msite60-manga': 'keep', 'msite61-manga': 'drop' });
+    offline = false;
+    expect(await t.set('msite62-manga', 'keep')).toEqual({ 'msite60-manga': 'keep', 'msite61-manga': 'drop', 'msite62-manga': 'keep' });
+  });
+
   it('refuses bad input; a damaged file reads as no verdicts', async () => {
     const s = store();
     const a = new TrialVerdicts(s, () => undefined);

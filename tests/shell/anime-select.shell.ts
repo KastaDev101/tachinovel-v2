@@ -1,6 +1,8 @@
 /**
  * Anime select mode, episode bookmarks / range select and migration in the built UI (PC shell, personal flavor, the
  * anime demo: two made-up sites run by the real engine on browser storage, no site is contacted):
+ * - Add to Library's list sheet (the last-used list checked), then Anime › More › Lists: a new list becomes a tab, select
+ *   mode's List moves shows to it, deleting it moves them to the picked list (never out of the library);
  * - library select mode: count title, All / Invert, Unwatched, Remove with Undo, long-press enters it;
  * - a show: bookmark an episode (long-press menu), the Bookmarked filter, Select then a long-press range, Mark as Watched;
  * - Migrate: search the other sites for the show, preview what carries, Migrate opens it on the new site.
@@ -15,8 +17,8 @@ import { type PcShell, startPcShell } from '../helpers/pc-shell.ts';
 const root = path.resolve(import.meta.dirname, '..', '..');
 const shots = path.join(root, '.cache', 'shell-shots', 'sections');
 let shell: PcShell;
-/** The native action sheet answers with this title (cancels when it isn't offered). */
-let pick = '';
+/** The native action sheet answers with this title (cancels when it isn't offered); a list answers sheets in turn. */
+let pick: string | string[] = '';
 /** The show the series and migrate tests work on (its tile id = its library key). */
 let first = '';
 const libraryKeys = (): Promise<string[]> =>
@@ -59,7 +61,8 @@ describe('Anime select mode, bookmarks and migration (PC shell, demo sites)', ()
         ui: {
           actionSheet: (json, cb) => {
             const titles = (JSON.parse(json) as { actions: { title: string }[] }).actions.map((a) => a.title);
-            setImmediate(() => cb(null, titles.indexOf(pick)));
+            const want = Array.isArray(pick) ? (pick.shift() ?? '') : pick;
+            setImmediate(() => cb(null, titles.indexOf(want)));
           },
         },
       },
@@ -78,6 +81,7 @@ describe('Anime select mode, bookmarks and migration (PC shell, demo sites)', ()
   });
 
   it('two shows both demo sites list go into the library (Browse search)', async () => {
+    // Add to Library's sheet asks which list (the last-used one, Plan to Watch to start, is checked).
     await shell.page.getByTestId('anime-tab-browse').click();
     for (const name of ['Iron Lantern', 'Midnight Relay']) {
       const input = pane('browse').getByTestId('anime-search-input');
@@ -91,7 +95,14 @@ describe('Anime select mode, bookmarks and migration (PC shell, demo sites)', ()
       const s = top().getByTestId('screen-anime-series');
       await s.waitFor({ timeout: 5000 });
       await s.getByTestId('anime-library-toggle').click();
+      const sheet = shell.page.getByTestId('anime-list-sheet');
+      await sheet.getByTestId('anime-list-option').first().waitFor({ timeout: 8000 });
+      expect(await sheet.locator('[data-testid="anime-list-option"][aria-checked="true"]').getAttribute('data-id')).toBe('planning');
+      expect(await sheet.locator('[data-testid="anime-list-option"] .row-title').allTextContents()).toEqual(['Watching', 'Plan to Watch', 'Completed', 'Paused', 'Dropped']);
+      if (name === 'Iron Lantern') await shell.page.screenshot({ path: path.join(shots, 'anime-select-list-sheet.png') });
+      await sheet.getByTestId('anime-list-save').click();
       await expect.poll(() => s.getByTestId('anime-library-toggle').getAttribute('aria-pressed'), { timeout: 5000 }).toBe('true');
+      await expect.poll(() => s.getByTestId('anime-library-toggle').textContent(), { timeout: 5000 }).toContain('Plan to Watch');
       await back();
       await back();
     }
@@ -99,9 +110,55 @@ describe('Anime select mode, bookmarks and migration (PC shell, demo sites)', ()
     await expect.poll(() => tiles().count(), { timeout: 10_000 }).toBe(2);
   });
 
+  it('Lists: a new list is a tab, List moves shows to it, deleting it moves them to the picked list', async () => {
+    const lib = pane('library');
+    await shell.page.getByTestId('anime-tab-more').click();
+    await pane('more').getByTestId('anime-more-lists').click();
+    const screen = top().getByTestId('screen-anime-lists');
+    await screen.waitFor({ timeout: 10_000 });
+    await expect.poll(() => screen.locator('[data-testid^="anime-list-row-"]').count(), { timeout: 5000 }).toBe(5);
+    await screen.getByTestId('anime-add-list').click();
+    const edit = shell.page.getByTestId('anime-list-sheet');
+    await edit.getByTestId('anime-list-name').fill('Rewatch');
+    await edit.getByRole('button', { name: 'Save list' }).click();
+    await expect.poll(() => screen.locator('[data-testid^="anime-list-row-"] .row-title').allTextContents(), { timeout: 5000 }).toEqual(['Watching', 'Plan to Watch', 'Completed', 'Paused', 'Dropped', 'Rewatch']);
+    await shell.page.screenshot({ path: path.join(shots, 'anime-select-lists.png') });
+    await back();
+    await shell.page.getByTestId('anime-tab-library').click();
+    const rewatch = lib.locator('[data-testid^="anime-list-l"]', { hasText: 'Rewatch' });
+    await rewatch.waitFor({ timeout: 5000 });
+
+    // Select mode's List: both Plan to Watch shows to Rewatch.
+    pick = 'Select Shows';
+    await lib.getByTestId('anime-library-more').click();
+    await lib.getByTestId('anime-select-all').click();
+    pick = 'Rewatch';
+    await lib.getByTestId('anime-sel-list').click();
+    await expect.poll(() => tiles().count(), { timeout: 5000 }).toBe(0);
+    await rewatch.click();
+    await expect.poll(() => tiles().count(), { timeout: 5000 }).toBe(2);
+
+    // Delete Rewatch: its shows go to the list picked (Plan to Watch).
+    await shell.page.getByTestId('anime-tab-more').click();
+    await pane('more').getByTestId('anime-more-lists').click();
+    const screen2 = top().getByTestId('screen-anime-lists');
+    await screen2.waitFor({ timeout: 10_000 });
+    const row = screen2.locator('[data-testid^="anime-list-row-"]', { hasText: 'Rewatch' });
+    // Delete, then the move-to sheet: Plan to Watch.
+    pick = ['Delete', 'Plan to Watch'];
+    await row.click();
+    await expect.poll(() => screen2.locator('[data-testid^="anime-list-row-"]').count(), { timeout: 5000 }).toBe(5);
+    expect(await screen2.getByTestId('anime-list-row-planning').locator('.row-value').textContent()).toBe('2');
+    await back();
+    await shell.page.getByTestId('anime-tab-library').click();
+    await lib.getByTestId('anime-list-planning').click();
+    await expect.poll(() => tiles().count(), { timeout: 5000 }).toBe(2);
+  });
+
   it('library select mode: count, All / Invert, Unwatched, Remove with Undo, long-press enters it', async () => {
     const lib = pane('library');
-    await lib.getByTestId('anime-library-select').click();
+    pick = 'Select Shows';
+    await lib.getByTestId('anime-library-more').click();
     await lib.getByTestId('anime-select-toolbar').waitFor({ timeout: 5000 });
     await expect.poll(() => shell.page.locator('nav.tabbar').getAttribute('class'), { timeout: 5000 }).toContain('is-hidden');
     await expect.poll(libTitle, { timeout: 5000 }).toBe('Select Shows');
@@ -123,6 +180,39 @@ describe('Anime select mode, bookmarks and migration (PC shell, demo sites)', ()
     await expect.poll(libIds, { timeout: 5000 }).not.toContain(removed);
     await shell.page.getByTestId('toast-undo').click();
     await expect.poll(libIds, { timeout: 5000 }).toContain(removed);
+  });
+
+  it('Library header = Web Novels / Manhwa: Search, Sort & Filter (reversible sort), ⋯ › Update Library says what it found', async () => {
+    const lib = pane('library');
+    for (const id of ['anime-library-search-btn', 'anime-library-options', 'anime-library-more']) await lib.getByTestId(id).waitFor({ timeout: 5000 });
+    expect(await lib.getByTestId('anime-library-select').count()).toBe(0);
+    // Sort A-Z, tap again: Z-A.
+    await lib.getByTestId('anime-library-options').click();
+    const sheet = shell.page.getByTestId('anime-library-sheet');
+    await sheet.getByTestId('anime-sort-alpha').click();
+    const az = await libIds();
+    await sheet.getByTestId('anime-sort-alpha').click();
+    await expect.poll(libIds, { timeout: 5000 }).toEqual([...az].reverse());
+    // Source Missing: both demo sites are installed, so nothing passes (with Clear Filters).
+    await sheet.getByTestId('anime-filter-gone').click();
+    await lib.getByTestId('anime-library-filter-empty').waitFor({ timeout: 5000 });
+    await sheet.getByTestId('anime-filter-gone').click();
+    await sheet.getByTestId('anime-sort-lastWatched').click();
+    await sheet.getByTestId('sheet-close').click();
+    await expect.poll(() => shell.page.getByTestId('anime-library-sheet').count(), { timeout: 3000 }).toBe(0);
+    // Search filters the library by name.
+    const first = (await libIds())[0] ?? '';
+    await lib.getByTestId('anime-library-search-btn').click();
+    await lib.getByTestId('anime-library-search').fill('zzzz-no-show');
+    await lib.getByTestId('anime-library-search-empty').waitFor({ timeout: 5000 });
+    await lib.getByTestId('anime-library-search').fill('');
+    await expect.poll(libIds, { timeout: 5000 }).toContain(first);
+    // ⋯ › Update Library: the demo's real update check, then the toast with what it found.
+    pick = 'Update Library';
+    await lib.getByTestId('anime-library-more').click();
+    await expect
+      .poll(async () => (await shell.page.getByTestId('toast').allTextContents()).join(' '), { timeout: 15_000 })
+      .toMatch(/new episodes? found|up to date|No new episodes/);
   });
 
   it('a show: bookmark an episode, the Bookmarked filter, Select then a long-press range, Mark as Watched', async () => {
@@ -151,11 +241,21 @@ describe('Anime select mode, bookmarks and migration (PC shell, demo sites)', ()
     await expect.poll(() => top().getByTestId('anime-select-bar').count(), { timeout: 5000 }).toBe(0);
     for (const i of [1, 2, 3]) await expect.poll(() => rows.nth(i).getAttribute('class'), { timeout: 5000 }).toContain('is-watched');
     expect(await rows.nth(4).getAttribute('class')).not.toContain('is-watched');
+
+    // Change List (the in-library button): the sheet checks the show's own list; Watching, Save.
+    await s.getByTestId('anime-library-toggle').click();
+    const ls = shell.page.getByTestId('anime-list-sheet');
+    await expect.poll(() => ls.locator('[data-testid="anime-list-option"][aria-checked="true"]').getAttribute('data-id'), { timeout: 8000 }).toBe('planning');
+    await ls.getByTestId('anime-list-remove').waitFor({ timeout: 5000 });
+    await ls.locator('[data-testid="anime-list-option"][data-id="watching"]').click();
+    await ls.getByTestId('anime-list-save').click();
+    await expect.poll(() => s.getByTestId('anime-library-toggle').textContent(), { timeout: 5000 }).toContain('Watching');
   });
 
   it('Migrate: search the other sites, preview what carries, Migrate opens it on the new site', async () => {
     const s = top().getByTestId('screen-anime-series');
-    await s.getByTestId('anime-migrate').click();
+    pick = 'Migrate to Another Source';
+    await s.getByTestId('anime-series-more').click();
     const m = top().getByTestId('screen-migrate');
     await m.waitFor({ timeout: 10_000 });
     await expect.poll(() => m.locator('[data-testid="migrate-candidate"]').count(), { timeout: 10_000 }).toBeGreaterThan(0);
@@ -170,6 +270,13 @@ describe('Anime select mode, bookmarks and migration (PC shell, demo sites)', ()
     // Still two shows; the old one is gone from the library, the new one is in (with the episodes it had watched).
     await expect.poll(libraryKeys, { timeout: 5000 }).not.toContain(first);
     expect(await libraryKeys()).toHaveLength(2);
+    // The migrated show stays on the list it was moved to (Watching); the other one on Plan to Watch.
+    const onLists = await shell.page.evaluate(() =>
+      Object.values((JSON.parse(localStorage.getItem('tachinovel.v2.anime.demo.fs:synced/anime/library.json') ?? '{}') as { entries?: Record<string, { list: string }> }).entries ?? {})
+        .map((e) => e.list)
+        .sort(),
+    );
+    expect(onLists).toEqual(['planning', 'watching']);
   });
 
   it('no page errors', () => {

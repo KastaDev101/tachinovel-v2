@@ -11,7 +11,7 @@
  *   prune    the native side deletes saved episodes this list doesn't know (src/ui/anime/downloads.ts at start)
  *   pause / resume / remove
  *   autoNew  auto-download: the update check offers a show's new episodes; queued when it's on for the show (its own
- *            choice, else the setting for Watching shows), newest first up to the keep limit; each number is offered
+ *            choice, else the setting for shows on lists with Auto-Download on), newest first up to the keep limit; each number is offered
  *            once (a deleted episode stays deleted); older auto-downloaded ones past the limit are dropped
  *   sweep    delete after watched: saved episodes watched (or 90% played) for longer than the delay are dropped;
  *            dropped ids (also the ones autoNew trimmed) go back to the page, which deletes their files (if the page
@@ -48,8 +48,11 @@ export interface AnimeDownloadsDeps {
   subtitle(sourceId: string, url: string, headers: Record<string, string>): Promise<{ cues: AnimeCue[] }>;
   /** One show's watch progress (delete after watched, and auto-download skips watched episodes). */
   progressGet?(sourceId: string, key: string): Promise<AnimeSeriesProgress>;
-  /** The show's library entry, or null (auto-download's default covers Watching shows). */
-  libraryEntry?(sourceId: string, key: string): Promise<Pick<AnimeLibraryEntry, 'list' | 'name' | 'cover' | 'ids'> | null>;
+  /**
+   * The show's library entry, or null (auto-download's default covers shows on lists with Auto-Download on).
+   * `listAutoDownload`: its list's flag (absent: the starting rule, Watching only).
+   */
+  libraryEntry?(sourceId: string, key: string): Promise<(Pick<AnimeLibraryEntry, 'list' | 'name' | 'cover' | 'ids'> & { listAutoDownload?: boolean }) | null>;
 }
 
 const FILE = 'anime/downloads.json';
@@ -474,7 +477,8 @@ export class AnimeDownloads {
       this.d.prefsGet(sourceId, key).catch((): AnimeSeriesPrefs => ({})),
       this.d.libraryEntry ? this.d.libraryEntry(sourceId, key).catch(() => null) : Promise.resolve(null),
     ]);
-    const on = prefs.autoDownload ?? (settings.autoDownload && entry?.list === 'watching');
+    // The setting covers shows on lists with Auto-Download on (Watching at the start); a show's own choice wins.
+    const on = prefs.autoDownload ?? (settings.autoDownload && !!entry && (entry.listAutoDownload ?? entry.list === 'watching'));
     if (!on) return { queued: [], removed: [], reason: 'off' };
     const ref = showRef(sourceId, key);
     const progress = this.d.progressGet ? await this.d.progressGet(sourceId, key).catch(() => null) : null;

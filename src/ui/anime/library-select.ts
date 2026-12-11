@@ -5,7 +5,7 @@
  */
 import type { AnimeEpisodeWithState, AnimeLibraryEntry } from '../../core/anime/contract.ts';
 import { animeCall } from './data.ts';
-import { downloadEpisodes } from './downloads.ts';
+import { downloadEpisodes, sweepWatchedDownloads } from './downloads.ts';
 
 const IN_FLIGHT = 3;
 
@@ -37,13 +37,15 @@ async function eachShow(entries: readonly AnimeLibraryEntry[], gone: ReadonlySet
   return r;
 }
 
-/** Mark every episode of each show watched (or unwatched). */
-export function markShowsWatched(entries: readonly AnimeLibraryEntry[], gone: ReadonlySet<string>, watched: boolean): Promise<ShowsResult> {
-  return eachShow(entries, gone, async (e, eps) => {
+/** Mark every episode of each show watched (or unwatched); Delete After Watched then acts at once, as on a show's page. */
+export async function markShowsWatched(entries: readonly AnimeLibraryEntry[], gone: ReadonlySet<string>, watched: boolean): Promise<ShowsResult> {
+  const r = await eachShow(entries, gone, async (e, eps) => {
     const nums = eps.filter((x) => x.watched !== watched).map((x) => x.number);
     if (nums.length) await animeCall('anime.progress.mark', { sourceId: e.sourceId, key: e.key, episodes: nums, watched });
     return nums.length;
   });
+  if (watched && r.episodes > 0) await sweepWatchedDownloads();
+  return r;
 }
 
 /** Queue each show's unwatched episodes (the downloads engine skips ones already saved or queued). */

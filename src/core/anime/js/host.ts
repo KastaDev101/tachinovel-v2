@@ -124,6 +124,10 @@ export function cleanEntry(raw: unknown): AnimeEntry | null {
   }
   put(e, 'duration', num(raw.duration, 0, 1000));
   if (raw.adult === true) e.adult = true;
+  if (Array.isArray(raw.genres)) {
+    const g = raw.genres.map((x) => text(x, 60)).filter((x): x is string => !!x).slice(0, 40);
+    if (g.length) e.genres = g;
+  }
   if (isObj(raw.nextAiring)) {
     const ep = int(raw.nextAiring.episode, 0, 10000);
     const at = int(raw.nextAiring.at, 0, 1e11);
@@ -316,6 +320,7 @@ export function cleanFilterDefs(raw: unknown): AnimeFilterDef[] {
     if (typeof d.default === 'string') def.default = d.default.slice(0, 120);
     put(def, 'min', num(d.min));
     put(def, 'max', num(d.max));
+    if (d.verified === true && (kind === 'multi' || kind === 'tri')) def.verified = true;
     out.push(def);
   }
   return out;

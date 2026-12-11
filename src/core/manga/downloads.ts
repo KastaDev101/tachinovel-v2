@@ -31,6 +31,7 @@ import type {
   MangaPage,
 } from './contract.ts';
 import { cleanSettings } from './download-settings.ts';
+import { NO_SPACE, NO_SPACE_MESSAGE, NO_SPACE_WAIT_MS } from '../download-codes.ts';
 
 export { cleanSettings, DEFAULT_DOWNLOAD_SETTINGS } from './download-settings.ts';
 
@@ -515,6 +516,15 @@ export class MangaDownloads {
   }
 
   private failed(item: MangaDownload, message: string, code: string): void {
+    if (code === NO_SPACE) {
+      // A full iPhone (GalleryDownloader.swift): wait for space and try again later, without using up a try (like
+      // Anime's downloads); before, the chapter failed after three quick tries.
+      item.status = 'queued';
+      item.error = NO_SPACE_MESSAGE;
+      item.code = code;
+      item.retryAt = this.d.now() + NO_SPACE_WAIT_MS;
+      return;
+    }
     item.tries = (item.tries ?? 0) + 1;
     item.error = message.slice(0, 300);
     item.code = code;

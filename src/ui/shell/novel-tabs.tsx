@@ -12,6 +12,7 @@ import { effect, signal } from '@preact/signals';
 import { SettingsScreen } from '@v1/ui/screens/settings.tsx';
 import { activeTab, type TabName } from '@v1/ui/state/nav.ts';
 import { activeSection } from './sections.ts';
+import { installNovelUpdates } from './novel-updates.tsx';
 
 /** The v1 tab slot that shows Downloads. */
 export const NOVEL_DOWNLOADS_SLOT: TabName = 'updates';
@@ -31,6 +32,7 @@ let installed = false;
 export function installNovelTabs(): void {
   if (installed) return;
   installed = true;
+  installNovelUpdates();
   // A hook: v1's page calls it on every render (always, so the hook order never changes).
   globalThis.__TN_IN_TAB__ = () => useContext(InTab);
   globalThis.__TN_NOVEL_DL_SHOWN__ = () => shown.value;

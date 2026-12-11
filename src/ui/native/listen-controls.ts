@@ -29,6 +29,21 @@ export function formatSpeed(s: number): string {
   return `${String(snapSpeed(s))}×`;
 }
 
+/** Sleep timer chips, minutes (0 = off). Native: NarrationPlugin.setOptions {sleepMinutes} → NarrationController.setSleepTimer. */
+export const SLEEP_PRESETS = [0, 15, 30, 45, 60] as const;
+
+/** The chip's words: "Off" or "15 min". */
+export function sleepChip(minutes: number): string {
+  return minutes > 0 ? `${minutes} min` : 'Off';
+}
+
+/** The sleep timer's state line: "Off", or the minutes left until listening pauses ("Pauses in 12 min"). */
+export function sleepLabel(until: number, now: number): string {
+  if (!Number.isFinite(until) || until <= now) return 'Off';
+  const min = Math.ceil((until - now) / 60_000);
+  return min <= 1 ? 'Pauses in under a minute' : `Pauses in ${min} min`;
+}
+
 /** 0…1.5 → 0…150 (whole percent). */
 export function volumePercent(v: number): number {
   if (!Number.isFinite(v)) return 100;

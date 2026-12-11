@@ -1,7 +1,8 @@
 /**
  * Manhwa reader extras in the built UI (PC shell, iPhone touch emulation, Demo Sources: generated pages, no site is
  * contacted): webtoon auto-scroll (start, a real touchscreen tap pauses and it STAYS paused, a tap resumes, a held
- * finger holds it, Stop), the paged Scale modes, background and the page number.
+ * finger holds it, scrolling yourself stops it, Stop), full screen (status bar hidden only while the bars are, back on
+ * close), the paged Scale modes, background and the page number.
  * Screenshots: .cache/shell-shots/sections/manga-extras-<name>.png
  */
 import { mkdirSync } from 'node:fs';
@@ -19,6 +20,10 @@ const reader = () => top().getByTestId('screen-manga-reader');
 const scrollTop = (): Promise<number> => reader().getByTestId('manga-webtoon').evaluate((e) => e.scrollTop);
 const autoMode = (): Promise<string | null> => reader().getAttribute('data-auto');
 const bars = (): Promise<boolean> => reader().evaluate((e) => e.classList.contains('bars-visible'));
+/** The last StatusBar.hide / show call (src/ui/native/immersive.ts). */
+const statusBar = (): string | undefined => shell.pluginCalls.filter((c) => c.pluginId === 'StatusBar' && (c.methodName === 'hide' || c.methodName === 'show')).at(-1)?.methodName;
+/** The last TachiNative.setImmersive call (home indicator). */
+const homeIndicator = (): unknown => shell.pluginCalls.filter((c) => c.pluginId === 'TachiNative' && c.methodName === 'setImmersive').at(-1)?.options.on;
 
 function center(): { x: number; y: number } {
   const vp = shell.page.viewportSize() ?? { width: 393, height: 852 };
@@ -119,6 +124,40 @@ describe('Manhwa reader extras (PC shell, demo sources)', () => {
     await finger('touchend', 0);
     await expect.poll(scrollTop, { timeout: 3000 }).toBeGreaterThan(down + 20);
 
+    // Full screen while it runs with the bars hidden.
+    await expect.poll(statusBar, { timeout: 3000 }).toBe('hide');
+    expect(homeIndicator()).toBe(true);
+
+    // Scrolling yourself stops it for good: a wobble under 10 pt does nothing, a drag past it ends auto-scroll.
+    const drag = (type: string, y: number | null): Promise<boolean> =>
+      reader()
+        .getByTestId('manga-webtoon')
+        .evaluate(
+          (sc, [t, yy]) => {
+            const ev = new Event(t, { bubbles: true });
+            Object.defineProperty(ev, 'touches', { value: yy === null ? [] : [{ clientX: 200, clientY: yy }] });
+            return sc.dispatchEvent(ev);
+          },
+          [type, y] as const,
+        );
+    await drag('touchstart', 500);
+    await drag('touchmove', 506);
+    await shell.page.waitForTimeout(200);
+    expect(await autoMode()).toBe('running');
+    await drag('touchmove', 440);
+    await expect.poll(autoMode, { timeout: 3000 }).toBe('off');
+    await drag('touchend', null);
+    const stopped = await scrollTop();
+    await shell.page.waitForTimeout(700);
+    expect(await scrollTop()).toBe(stopped);
+
+    // Start again for the Stop button.
+    await showBars();
+    await expect.poll(statusBar, { timeout: 3000 }).toBe('show');
+    expect(homeIndicator()).toBe(false);
+    await reader().getByTestId('manga-auto').click();
+    await expect.poll(autoMode, { timeout: 3000 }).toBe('running');
+
     await shell.page.touchscreen.tap(c.x, c.y);
     await expect.poll(autoMode, { timeout: 3000 }).toBe('paused');
     await reader().getByTestId('manga-auto-stop').click();
@@ -133,6 +172,8 @@ describe('Manhwa reader extras (PC shell, demo sources)', () => {
     await shell.page.touchscreen.tap(c.x, c.y);
     await expect.poll(bars, { timeout: 3000 }).toBe(false);
     await expect.poll(() => reader().getByTestId('manga-page-number').textContent(), { timeout: 3000 }).toMatch(/^\d+ \/ \d+$/);
+    // Really on screen (it once kept v1's hidden pill style).
+    await expect.poll(() => reader().getByTestId('manga-page-number').evaluate((e) => Number(getComputedStyle(e).opacity)), { timeout: 3000 }).toBeGreaterThan(0.5);
     await pick('manga-bg', 'black');
   });
 
@@ -175,6 +216,22 @@ describe('Manhwa reader extras (PC shell, demo sources)', () => {
     await expect.poll(async () => (await box()).w, { timeout: 3000 }).toBeLessThanOrEqual(vp.width + 1);
     await showBars();
     await reader().getByTestId('manga-mode-webtoon').click();
+  });
+
+  it('full screen ends with the reader: hidden bars, then back brings the status bar and home indicator back', async () => {
+    const c = center();
+    if (await bars()) await shell.page.touchscreen.tap(c.x, c.y);
+    await expect.poll(bars, { timeout: 3000 }).toBe(false);
+    await expect.poll(statusBar, { timeout: 3000 }).toBe('hide');
+    await showBars();
+    await expect.poll(statusBar, { timeout: 3000 }).toBe('show');
+    await shell.page.touchscreen.tap(c.x, c.y);
+    await expect.poll(statusBar, { timeout: 3000 }).toBe('hide');
+    // Leave while still full screen (as a swipe back would): the unmount turns it off.
+    await reader().getByTestId('manga-reader-back').evaluate((b) => (b as HTMLElement).click());
+    await reader().waitFor({ state: 'detached', timeout: 5000 });
+    await expect.poll(statusBar, { timeout: 3000 }).toBe('show');
+    expect(homeIndicator()).toBe(false);
   });
 
   it('ran without page errors', () => {

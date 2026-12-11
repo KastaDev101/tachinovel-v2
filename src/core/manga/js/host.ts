@@ -107,6 +107,11 @@ export function cleanEntry(raw: unknown): MangaEntry | null {
   // List items may name the author and other titles (series matching across sources, src/ui/discover/series-match.ts).
   put(e, 'authors', names(raw.author));
   put(e, 'altTitles', texts(raw.altTitles, 8));
+  // The genres the site's list gives: genre rows check each series against them (src/ui/manga/genre-grid.ts).
+  put(e, 'tags', texts(raw.genres));
+  // The chapter count the site's list gives (the count filter, src/ui/discover/count-filter.ts).
+  const n = finite(raw.chapterCount);
+  if (n !== undefined && n >= 0 && n <= 100_000) e.chapterCount = Math.floor(n);
   return e;
 }
 
@@ -198,7 +203,7 @@ export function filtersFromJs(defs: unknown): MangaFilter[] {
         break;
       case 'multi':
       case 'tri':
-        out.push({ type: 'multi-select', id: def.id, title, options, ids, isGenre: /genre|tag/i.test(def.id), canExclude: def.kind === 'tri' });
+        out.push({ type: 'multi-select', id: def.id, title, options, ids, isGenre: /genre|tag/i.test(def.id), canExclude: def.kind === 'tri', ...(def.verified === true ? { verified: true } : {}) });
         break;
     }
   }

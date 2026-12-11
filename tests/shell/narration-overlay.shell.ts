@@ -473,6 +473,14 @@ describe('narration overlay over v1 screens (PC shell)', () => {
   it("doesn't cover the novel page's Resume button", async () => {
     await top().getByTestId('reader-back').click();
     await waitStack(3);
+    // The floating Resume shows once the inline one has scrolled away (design A): scroll the chapter list.
+    // This novel has 2 chapters (too short to scroll the inline row away), so give the list room first.
+    await top().locator('.screen-scroll, .scroll').first().evaluate((el) => {
+      const pad = document.createElement('div');
+      pad.style.height = '1600px';
+      (el.querySelector('.list-bottom-pad') ?? el.lastElementChild ?? el).after(pad);
+      el.scrollTo(0, el.scrollHeight);
+    });
     await expect.poll(() => playerVs('.fab'), { timeout: 3000 }).toMatchObject({ gap: 8 });
   });
 

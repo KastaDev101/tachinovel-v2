@@ -172,7 +172,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
                     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: GalleryDownloadStore.protection)
                 }
             } catch {
-                completion(.failure(GalleryDownloadFailure(message: "Could not make the download folder (\(error.localizedDescription))", code: "SAVE_FAILED")))
+                completion(.failure(GalleryDownloadFailure.saveFailed("Could not make the download folder (\(error.localizedDescription))", error)))
                 return
             }
             GalleryDownloadFolder.removeLeftovers(dir)
@@ -464,7 +464,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         } catch let failure as GalleryDownloadFailure {
             job.failure = failure
         } catch {
-            job.failure = GalleryDownloadFailure(message: "\(spec.name): could not be saved (\(error.localizedDescription))", code: "SAVE_FAILED")
+            job.failure = GalleryDownloadFailure.saveFailed("\(spec.name): could not be saved (\(error.localizedDescription))", error)
         }
     }
 

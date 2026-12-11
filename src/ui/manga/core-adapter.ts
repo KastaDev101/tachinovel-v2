@@ -24,6 +24,7 @@ import type {
 import type { MangaChapter, MangaDetails, MangaFilter, MangaHistoryEntry, MangaLibrary, MangaLibraryEntry, MangaListPage, MangaMigrateSummary, MangaPageImage, MangaSource, MangaSummary, MangaUpdate, MangaViewer } from './types.ts';
 import { rangeEnd, splitTri, type MangaFilterPicks } from './filter-values.ts';
 import { withPackedIcons } from '../shell/packed-icons.ts';
+import { countChapters } from '../discover/count-filter.ts';
 
 export type CoreCall = <T>(method: string, args?: unknown) => Promise<T>;
 
@@ -101,6 +102,8 @@ function summary(sourceId: string, e: MangaEntry): MangaSummary {
     ...(e.authors?.length ? { author: e.authors.join(', ') } : {}),
     ...(e.contentRating === 'nsfw' ? { nsfw: true } : {}),
     ...(e.altTitles?.length ? { altTitles: e.altTitles.slice(0, 8) } : {}),
+    ...(e.chapterCount !== undefined ? { chapterCount: e.chapterCount } : {}),
+    ...(e.tags?.length ? { tags: e.tags.slice(0, 60) } : {}),
   };
 }
 
@@ -139,6 +142,7 @@ export function filters(sourceId: string, defs: CoreFilter[]): MangaFilter[] {
           type: f.type === 'multi-select' ? 'multi' : f.type,
           options: f.options.map((label, i) => ({ value: ids[i] ?? label, label })),
           ...(f.type === 'multi-select' && f.canExclude ? { canExclude: true } : {}),
+          ...(f.type === 'multi-select' && f.verified === true ? { verified: true } : {}),
         });
         break;
       }
@@ -256,6 +260,12 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
         ...(viewer ? { viewer } : {}),
       } satisfies MangaDetails;
     }
+    case 'manga.chapterCount': {
+      // The count filter (src/ui/discover/count-cache.ts): the chapter list in the background lane, counted here and
+      // not kept (fillChapters keeps every chapter for the reader; hundreds of counted series would pile up).
+      const list = await call<MangaChapterWithState[]>('manga.chapters', { sourceId, manga: entryOf(a), background: true });
+      return { count: countChapters(list) };
+    }
     case 'manga.chapters': {
       const list = await fillChapters(call, sourceId, a);
       return list.map((c): MangaChapter => {
@@ -269,7 +279,7 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
           ...(c.scanlators?.length ? { scanlator: c.scanlators.join(', ') } : {}),
           ...(c.locked ? { locked: true } : {}),
           ...(read ? { read: true } : {}),
-          ...(at !== undefined && !read ? { lastPage: at } : {}),
+          ...(at !== undefined && !read ? { lastPage: at, ...(c.pages ? { pageCount: c.pages } : {}) } : {}),
           ...(downloaded ? { downloaded: true } : {}),
           ...(c.bookmarked ? { bookmarked: true } : {}),
         };
@@ -311,6 +321,13 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
         for (const e of before.entries)
           if (e.categories.some((c) => renames.has(c)))
             await call('manga.library.setCategory', { sourceId: e.sourceId, key: e.key, categories: e.categories.map((c) => renames.get(c) ?? c) });
+      // Update Checks' Don't Check These Categories follows a rename and forgets a deleted category.
+      const upd = await call<{ skipCategories?: string[] }>('updates.sections.get', { section: 'manga' }).catch(() => null);
+      if (upd?.skipCategories?.length) {
+        const names = new Set(wanted.map((c) => c.name as string));
+        const next = upd.skipCategories.map((c) => renames.get(c) ?? c).filter((c) => c === '' || names.has(c));
+        if (next.join('\u0001') !== upd.skipCategories.join('\u0001')) await call('updates.sections.set', { section: 'manga', settings: { skipCategories: next } }).catch(() => undefined);
+      }
       return library(await call<CoreLibrary>('manga.library.setCategories', { categories: wanted.map((c) => c.name as string) }));
     }
     case 'manga.history.remove':
@@ -344,6 +361,7 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
           chapterKey: h.chapterKey,
           chapterTitle: chapterTitle({ ...(h.chapterTitle ? { title: h.chapterTitle } : {}), ...(h.chapterNumber !== undefined ? { number: h.chapterNumber } : {}) }),
           page: h.page,
+          ...(h.pages ? { pageCount: h.pages } : {}),
           at: h.at,
         }),
       );
@@ -357,6 +375,7 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
           chapterKey: u.chapterKey,
           chapterTitle: chapterTitle({ ...(u.chapterTitle ? { title: u.chapterTitle } : {}), ...(u.chapterNumber !== undefined ? { number: u.chapterNumber } : {}) }),
           foundAt: u.foundAt,
+          ...(u.read === true ? { read: true } : {}),
         }),
       );
     case 'manga.updates.check':

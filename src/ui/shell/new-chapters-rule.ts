@@ -15,3 +15,23 @@ export function freshKeys<T>(list: readonly T[], o: { key: (u: T) => string; fou
 export function newSince<T>(list: readonly T[], seenAt: number, o: { foundAt: (u: T) => number; unread: (u: T) => boolean }): boolean {
   return list.some((u) => o.unread(u) && o.foundAt(u) > seenAt);
 }
+
+/** Web Novels › Library's New Chapters filter, kept on this device (like Manhwa's Library filters). */
+export const NOVEL_NEW_ONLY_KEY = 'tachinovel.v2.novels.newOnly';
+
+export function readNewOnly(store: Pick<Storage, 'getItem'>): boolean {
+  try {
+    return store.getItem(NOVEL_NEW_ONLY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function writeNewOnly(store: Pick<Storage, 'setItem' | 'removeItem'>, on: boolean): void {
+  try {
+    if (on) store.setItem(NOVEL_NEW_ONLY_KEY, '1');
+    else store.removeItem(NOVEL_NEW_ONLY_KEY);
+  } catch {
+    // storage full: kept for this run
+  }
+}

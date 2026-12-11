@@ -13,10 +13,13 @@
 import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { SplashScreen } from '@capacitor/splash-screen';
 import { installBootTiming } from './boot-timing.ts';
+import { installImmersive } from './immersive.ts';
 import { installStatusBar } from './status-bar.ts';
 
 interface TachiNativePlugin {
   setKeepAwake(opts: { on: boolean }): Promise<void>;
+  /** Readers with their bars hidden: the home indicator auto-hides (MainViewController; immersive.ts). Build 417 and older reject it. */
+  setImmersive(opts: { on: boolean }): Promise<void>;
   /** Web content process terminations since the last call (WebContentRecovery.swift). */
   consumeRecovery(): Promise<{ terminations: number }>;
   /** Browse › Galleries: blur the app in the app switcher while a gallery screen is open (PrivacyShield.swift). */
@@ -89,8 +92,6 @@ interface TachiNativePlugin {
 }
 
 export interface GalleryPowerState {
-  /** Only builds with the offline Enhance feature (removed 2026-12-10) sent it; nothing reads it. */
-  charging?: boolean;
   thermal: 'nominal' | 'fair' | 'serious' | 'critical';
   lowPower: boolean;
   cellular?: boolean;
@@ -150,3 +151,4 @@ function hideSplashAfterBoot(): void {
 installWakeLock();
 hideSplashAfterBoot();
 installStatusBar();
+installImmersive(TachiNative);

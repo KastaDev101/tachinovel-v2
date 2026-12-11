@@ -6,7 +6,7 @@
   justify-content: center;
   gap: 6px;
   margin: 4px var(--gutter) 10px;
-  font-size: 12.5px;
+  font-size: min(0.7353rem, 20.0px);
   color: var(--label-2);
 }
 
@@ -76,7 +76,7 @@
 .an-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px 10px;
+  gap: 22px 12px;
   padding: 4px var(--gutter) 8px;
 }
 
@@ -97,22 +97,24 @@
 }
 
 .an-hrow .an-tile {
-  width: 112px;
+  width: 118px;
   flex: none;
 }
 
+/* Design A tile text: title 13/16 semibold, 2 lines; subtitle 12/16 secondary. */
 .an-tile-title {
   display: -webkit-box;
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 600;
-  line-height: 1.25;
+  line-height: 1.231;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
 
 .an-tile-sub {
-  font-size: 11.5px;
+  font-size: var(--fs-caption);
+  line-height: 1.333;
   color: var(--label-2);
 }
 
@@ -124,9 +126,9 @@
   border-radius: 6px;
   background: var(--tint);
   color: var(--on-tint, #fff);
-  font-size: 11px;
+  font-size: var(--fs-caption-2);
   font-weight: 700;
-  line-height: 18px;
+  line-height: 1.636;
 }
 
 .an-inlib {
@@ -200,14 +202,14 @@
 }
 
 .an-shelf-src {
-  color: var(--label-3);
-  font-size: 14px;
+  color: var(--label-2);
+  font-size: min(0.8235rem, 22.4px);
   font-weight: 500;
 }
 
 .an-hrow {
   display: flex;
-  gap: 10px;
+  gap: 12px;
   padding: 0 var(--gutter) 4px;
   scroll-padding: 0 var(--gutter);
 }
@@ -216,8 +218,8 @@
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 5px;
-  width: 210px;
+  gap: 6px;
+  width: 262px;
   padding: 0;
   border: 0;
   background: none;
@@ -225,18 +227,26 @@
   text-align: left;
 }
 
+/* Design A Continue Watching: 16:9 card, radius 14, a glass play circle at the bottom left over the art. */
+.an-cw > .an-poster {
+  border-radius: 14px;
+}
+
 .an-cw-play {
   position: absolute;
-  bottom: 10px;
-  left: 10px;
+  bottom: 12px;
+  left: 12px;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border-radius: 50%;
-  background: rgb(0 0 0 / 0.55);
+  background: rgba(255, 255, 255, 0.2);
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.25), 0 2px 10px rgba(0, 0, 0, 0.3);
   color: #fff;
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
 }
 
 .an-srcicon {
@@ -250,7 +260,7 @@
   overflow: hidden;
   border-radius: 22%;
   color: #fff;
-  font-size: 16px;
+  font-size: min(0.9412rem, 25.6px);
   font-weight: 700;
 }
 
@@ -306,9 +316,10 @@
   padding-top: 0;
 }
 
+/* Under the (transparent until scrolled) nav bar too, like the novel hero: no empty band above the banner. */
 .an-hero {
   position: relative;
-  margin: calc(-1 * var(--safe-top, 0px)) 0 0;
+  margin: calc(-1 * (var(--safe-top, 0px) + var(--nav-h))) 0 0;
 }
 
 .an-hero-art {
@@ -346,34 +357,36 @@
 
 .an-title {
   margin: 0 0 4px;
-  font-size: var(--fs-title-2, 22px);
-  font-weight: 800;
-  line-height: 1.15;
+  font-size: min(1.4118rem, 38.4px);
+  font-weight: 700;
+  line-height: 1.208;
+  letter-spacing: -0.024em;
 }
 
 .an-facts {
   margin: 2px 0 0;
   color: var(--label-2);
-  font-size: 13px;
+  font-size: var(--fs-footnote);
 }
 
 .an-cta {
   padding: 16px var(--gutter) 2px;
 }
 
+/* Design A primary: a 52 pt tint capsule. */
 .an-play {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   width: 100%;
-  height: 46px;
+  height: 52px;
   border: 0;
-  border-radius: 10px;
+  border-radius: 26px;
   background: var(--tint);
   color: var(--on-tint, #fff);
-  font-size: 16px;
-  font-weight: 700;
+  font-size: var(--fs-body);
+  font-weight: 600;
 }
 
 .an-progress.is-cta {
@@ -385,19 +398,20 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px var(--gutter) 4px;
+  padding: 12px var(--gutter) 14px;
 }
 
 .an-action {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  min-height: 40px;
+  padding: 8px 16px;
   border: 0;
-  border-radius: 10px;
-  background: var(--fill-3);
+  border-radius: 20px;
+  background: var(--fill-2);
   color: var(--label);
-  font-size: 14px;
+  font-size: min(0.8235rem, 22.4px);
   font-weight: 600;
 }
 
@@ -426,8 +440,10 @@
 
 .an-eps-count {
   margin: 0;
-  font-size: var(--fs-title-3, 20px);
+  font-size: var(--fs-title-2, 22px);
+  line-height: 1.273;
   font-weight: 700;
+  letter-spacing: -0.022em;
 }
 
 .an-season {
@@ -436,7 +452,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 17px;
+  font-size: var(--fs-body);
   font-weight: 700;
 }
 
@@ -448,7 +464,7 @@
   border: 0;
   background: none;
   color: var(--tint);
-  font-size: 14px;
+  font-size: min(0.8235rem, 22.4px);
 }
 
 .an-eps {
@@ -504,14 +520,14 @@
   border-radius: 4px;
   background: rgb(0 0 0 / 0.65);
   color: #fff;
-  font-size: 10.5px;
-  line-height: 15px;
+  font-size: var(--fs-caption-2, 11px);
+  line-height: 1.364;
 }
 
 .an-ep-main {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
   padding-top: 2px;
 }
@@ -521,7 +537,7 @@
   align-items: center;
   gap: 6px;
   color: var(--label-2);
-  font-size: 12px;
+  font-size: var(--fs-caption, 12px);
   font-weight: 700;
 }
 
@@ -532,25 +548,26 @@
 .an-ep-title {
   display: -webkit-box;
   overflow: hidden;
-  font-size: 14.5px;
-  font-weight: 600;
-  line-height: 1.25;
+  /* Design A rows: 17/22 like the chapter rows of Web Novels and Manhwa (audit A5). */
+  font-size: var(--fs-body, 17px);
+  font-weight: 500;
+  line-height: 1.294;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
 }
 
 .an-ep-sub {
-  color: var(--label-3);
-  font-size: 12px;
+  color: var(--label-2);
+  font-size: var(--fs-footnote, 13px);
 }
 
 .an-filler {
-  padding: 0 5px;
+  padding: 0 4px;
   border-radius: 4px;
   background: var(--orange);
   color: #fff;
-  font-size: 10px;
-  line-height: 15px;
+  font-size: var(--fs-caption-2, 11px);
+  line-height: 1.364;
 }
 
 /* ---- list rows (Updates, History) ---- */
@@ -558,7 +575,7 @@
   margin: 0;
   padding: 14px var(--gutter) 6px;
   color: var(--label-2);
-  font-size: 13px;
+  font-size: var(--fs-footnote);
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.02em;
@@ -599,13 +616,13 @@
 }
 
 .an-lrow-title {
-  font-size: 15px;
+  font-size: var(--fs-subhead);
   font-weight: 600;
 }
 
 .an-lrow-sub {
   color: var(--label-2);
-  font-size: 12.5px;
+  font-size: min(0.7353rem, 20.0px);
 }
 
 .an-lrow-play {
@@ -1261,10 +1278,29 @@
   color: var(--orange);
 }
 
-.an-ep-dl-pct {
+.an-ep-dl.is-running,
+.an-ep-dl.is-queued {
   color: var(--tint);
-  font-size: 11px;
-  font-weight: 700;
+}
+
+/* A download's progress ring (series.tsx), like the manga chapter rows'. */
+.an-dl-ring {
+  transform: rotate(-90deg);
+}
+
+.an-dl-ring circle {
+  fill: none;
+  stroke-width: 2.5;
+}
+
+.an-dl-ring-track {
+  stroke: var(--fill-3, rgba(120, 120, 128, 0.24));
+}
+
+.an-dl-ring-fill {
+  stroke: currentColor;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 300ms linear;
 }
 
 .an-ep-saved {

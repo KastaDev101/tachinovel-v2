@@ -15,8 +15,9 @@
 import type { FileStore } from '@v1/shared/contracts/platform.ts';
 import { BACKUP_UI_KEYS } from './ui-keys.ts';
 
-export type BackupSection = 'manga' | 'anime' | 'ero';
-export const BACKUP_SECTIONS: readonly BackupSection[] = ['manga', 'anime', 'ero'];
+/** `app`: app-wide screen settings (ui-keys.ts) and Web Novels' background-check settings, always included. */
+export type BackupSection = 'manga' | 'anime' | 'ero' | 'app';
+export const BACKUP_SECTIONS: readonly BackupSection[] = ['manga', 'anime', 'ero', 'app'];
 
 /** "synced/<path>" | "local/<path>" → parsed JSON; "ui/<key>" → the localStorage text. */
 export type SectionFiles = Record<string, unknown>;
@@ -26,6 +27,7 @@ export interface BackupData {
   manga?: SectionFiles;
   anime?: SectionFiles;
   ero?: SectionFiles;
+  app?: SectionFiles;
 }
 
 export interface BackupStores {
@@ -102,6 +104,22 @@ const mangaLibrary: Merge = (cur, bak) => {
   return { ...out, categories: cats.filter((c): c is string => typeof c === 'string').slice(0, 50) };
 };
 
+/**
+ * The anime library: shows by key (this phone's copy wins) and its lists (anime/lists.ts) unioned by id, this phone's
+ * order first, then lists only the backup has. A show whose list neither side has gets it back on load
+ * (upgradeAnimeLibrary), so a merge never hides a show. Old backups (no lists) merge the same way.
+ */
+const animeLibrary: Merge = (cur, bak) => {
+  const out = rec('entries')(cur, bak);
+  const seen = new Set<string>();
+  const lists = [...arr(cur.lists), ...arr(bak.lists)].filter((l) => {
+    const id = str(l.id);
+    return !!id && !seen.has(id) && !!seen.add(id);
+  });
+  const version = Math.max(n(cur.listsVersion), n(bak.listsVersion));
+  return { ...out, ...(lists.length ? { lists: lists.slice(0, 50) } : {}), ...(version ? { listsVersion: version } : {}) };
+};
+
 const mediaPrefs: Merge = (cur, bak) => {
   const hid = (x: J): string => `${str(x.kind)}|${str(x.sourceId)}|${str(x.id)}|${x.sourceId ? '' : str(x.name).trim().toLowerCase()}`;
   const m = new Map<string, J>();
@@ -127,7 +145,7 @@ const SPECS: Record<BackupSection, Spec[]> = {
     { store: 'synced', path: 'manga/update-settings.json', merge: keepCurrent },
   ],
   anime: [
-    { store: 'synced', path: 'anime/library.json', merge: rec('entries') },
+    { store: 'synced', path: 'anime/library.json', merge: animeLibrary },
     { store: 'synced', path: 'anime/progress.json', merge: rec('series', seriesMarks('episodes', 'watched', 'last', 'bookmarks')) },
     { store: 'synced', path: 'anime/history.json', merge: list('entries', refKey, 300) },
     { store: 'synced', path: 'anime/prefs.json', merge: rec('series') },
@@ -140,16 +158,22 @@ const SPECS: Record<BackupSection, Spec[]> = {
     { store: 'local', path: 'media/history.json', merge: list('items', postKey, 300) },
     { store: 'local', path: 'media/progress.json', merge: newestRow },
     { store: 'local', path: 'media/account-synced.json', merge: unionArrays },
+    // ERO Home's visit marks: the later visit wins per source/person (an older backup never brings back "new" posts).
+    { store: 'local', path: 'media/seen.json', merge: rec('items', (c, b) => Math.max(n(c), n(b))) },
     { store: 'local', path: 'media/prefs.json', merge: mediaPrefs },
     { store: 'local', path: 'media/genre-aliases.json', merge: flat },
   ],
+  // Settings › Library › Updates: Web Novels' background check (section-updates.ts; v1's own backup doesn't know it).
+  app: [{ store: 'synced', path: 'novels/update-settings.json', merge: keepCurrent }],
 };
 
 /** Folders whose JSON files (one per source: its own settings) travel with a section; current files win in a merge. */
 const DIRS: Record<BackupSection, { store: keyof BackupStores; dir: string }[]> = {
   manga: [{ store: 'local', dir: 'manga/settings' }],
+  // Anime adapters keep no settings of their own (anime/storage is adapter scratch space; none writes to it today).
   anime: [],
   ero: [],
+  app: [],
 };
 
 const SAFE_NAME = /^[A-Za-z0-9._-]{1,120}\.json$/;

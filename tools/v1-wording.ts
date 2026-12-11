@@ -11,7 +11,7 @@
  * Each patch must match exactly once, so a v1 change to these lines fails the build instead of quietly
  * bringing the old copy back. Requested upstream: let the platform supply these texts (docs/parity.md).
  */
-import { NAV_BACK_NAME_PATCH, NAV_INERT_PATCH, type Patch } from './v1.ts';
+import { NAV_BACK_NAME_PATCH, NAV_INERT_PATCH, NAV_TOP_RESET_PATCH, type Patch } from './v1.ts';
 
 /** A RegExp that matches `s` literally. */
 function literal(s: string): RegExp {
@@ -75,8 +75,10 @@ export function wordingPatches(): Patch[] {
       ),
       why: 'Help: next chapters while listening',
     },
-    // Navigation (tools/v1.ts): covered screens are inert; a plain back button names the screen underneath.
+    // Navigation (tools/v1.ts): covered screens are inert; a plain back button names the screen underneath; the top
+    // layer is back on screen after a jump over several screens (popToRoot).
     NAV_INERT_PATCH,
+    NAV_TOP_RESET_PATCH,
     NAV_BACK_NAME_PATCH,
     // v2 moved these pages from v1's More tab to the Settings section, so their back button (and VoiceOver's
     // "Back to …") names Settings. Library, Reader, Extensions and Downloads stay under Web Novels › More.
@@ -89,11 +91,51 @@ export function wordingPatches(): Patch[] {
       replace: 'title="Help & Tips"\n$1back="Settings"',
       why: 'Help & Tips: back to Settings',
     },
+    // v2 moved Backup & Restore to the Settings section (More › App Settings), so Help names that path.
+    {
+      file: HELP,
+      find: literal('To restore one, open More › Backup & Restore:'),
+      replace: text('To restore one, open Settings › Backup & Restore:'),
+      why: 'Help: Backup & Restore is in Settings',
+    },
+    {
+      file: HELP,
+      find: literal("a: 'More › Backup & Restore › Export Library List makes"),
+      replace: text("a: 'Settings › Backup & Restore › Export Library List makes"),
+      why: 'Help: Export Library List is in Settings',
+    },
+    // Browse's "Add more sources" card: with no suggestion left (all installed, or none known yet) the copy ended in a
+    // colon over nothing.
+    {
+      file: 'ui/screens/browse.tsx',
+      find: literal('<span class="get-started-text">Each source is a site TachiNovel can read from. These work well right now:</span>'),
+      replace: text(
+        '<span class="get-started-text">{suggestions.length > 0 || available.status !== \'ok\' ? \'Each source is a site TachiNovel can read from. These work well right now:\' : \'Each source is a site TachiNovel can read from. See All Extensions lists every one you can add.\'}</span>',
+      ),
+      why: 'Browse: the get-started card never ends in a colon over nothing',
+    },
+    // First run (personal flavor): v1's three cards only know novels; a new user must learn that Manhwa, Anime and
+    // ERO sit behind the bottom-left button (QA 2026-12-11 user tests: "where is manhwa?").
+    {
+      file: 'ui/screens/onboarding.tsx',
+      find: literal("  {\n    icon: 'square.grid.2x2.fill',\n    badge: 'ellipsis',\n    title: 'Long-press for more',"),
+      replace: text(
+        "  ...(__FLAVOR__ === 'personal'\n    ? [{ icon: 'square.grid.2x2.fill', title: 'Novels, manhwa, anime and more', text: 'Tap the first button in the bottom bar to switch between Web Novels, Manhwa, Anime, ERO and Settings. Each one keeps its own library and tabs.' }]\n    : []),\n  {\n    icon: 'square.grid.2x2.fill',\n    badge: 'ellipsis',\n    title: 'Long-press for more',",
+      ),
+      why: 'Intro: the section switcher (personal flavor)',
+    },
     {
       file: 'ui/lib/whats-new-data.ts',
       find: /export const WHATS_NEW: readonly WhatsNewRelease\[\] = \[\n[\s\S]*?\n\];/,
       replace: 'export const WHATS_NEW: readonly WhatsNewRelease[] = globalThis.__TN_WHATS_NEW__ ?? [];',
       why: "What's New lists v2's releases",
+    },
+    // The app has no sharing (QA design audit 2026-12-11): the export note says "to keep", not "to keep or share".
+    {
+      file: SETTINGS,
+      find: literal('footer="A list of your novels to keep or share: a spreadsheet (CSV) or plain text. It isn’t a backup and can’t be restored."'),
+      replace: text('footer="A list of your novels to keep: a spreadsheet (CSV) or plain text. It isn’t a backup and can’t be restored."'),
+      why: 'Backup › Export: no sharing in the app',
     },
   ];
 }

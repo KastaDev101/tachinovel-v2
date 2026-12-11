@@ -59,6 +59,12 @@ describe('manga reader parts', () => {
     expect(parsePrefs('nope').mode).toBe('auto');
   });
 
+  it('parsePrefs: the last-used library categories (Add to Library) are kept, junk dropped, absent until used', () => {
+    expect(parsePrefs(null).lastCategories).toBeUndefined();
+    expect(parsePrefs(JSON.stringify({ lastCategories: ['Reading', '', 7, 'x'.repeat(81), 'Weekly'] })).lastCategories).toEqual(['Reading', 'Weekly']);
+    expect(parsePrefs(JSON.stringify({ lastCategories: [] })).lastCategories).toEqual([]);
+  });
+
   it('resumeChapter: in progress, else the next after the newest read, else the first', () => {
     const ch = (n: number, extra: Partial<MangaChapter> = {}): MangaChapter => ({ key: `c${n}`, title: `Chapter ${n}`, number: n, ...extra });
     // Newest first.
@@ -207,12 +213,16 @@ describe('core adapter: categories and history', () => {
     const call = <T,>(method: string, args?: unknown): Promise<T> => {
       calls.push({ method, args });
       if (method === 'manga.library.setCategories') lib = { ...lib, categories: (args as { categories: string[] }).categories };
+      // Update Checks › Don't Check These Categories: Later (renamed), Reading (deleted below), Default.
+      if (method === 'updates.sections.get') return Promise.resolve({ skipCategories: ['Later', 'Reading', ''] } as T);
       return Promise.resolve((method.startsWith('manga.library') ? lib : { removed: 1 }) as T);
     };
     const out = (await coreAnswer(call, 'manga.library.setCategories', { categories: [{ id: 'Later', name: 'Someday' }, { id: 'new:x', name: 'Done' }] })) as MangaLibrary;
-    expect(calls.map((c) => c.method)).toEqual(['manga.library.get', 'manga.library.setCategory', 'manga.library.setCategories']);
+    expect(calls.map((c) => c.method)).toEqual(['manga.library.get', 'manga.library.setCategory', 'updates.sections.get', 'updates.sections.set', 'manga.library.setCategories']);
     expect(calls[1]?.args).toEqual({ sourceId: 'src', key: 'k1', categories: ['Reading', 'Someday'] });
-    expect(calls[2]?.args).toEqual({ categories: ['Someday', 'Done'] });
+    // The skip list follows the rename and forgets the deleted category.
+    expect(calls[3]?.args).toEqual({ section: 'manga', settings: { skipCategories: ['Someday', ''] } });
+    expect(calls[4]?.args).toEqual({ categories: ['Someday', 'Done'] });
     expect(out.categories).toEqual([{ id: 'Someday', name: 'Someday' }, { id: 'Done', name: 'Done' }]);
     await coreAnswer(call, 'manga.history.remove', { all: true });
     expect(calls.at(-1)).toEqual({ method: 'manga.history.remove', args: { all: true } });
@@ -223,6 +233,22 @@ describe('core adapter: categories and history', () => {
 
 describe('demo provider', () => {
   beforeEach(() => resetDemo());
+
+  it('Resume follows the last-opened chapter; Mark as Unread on it starts over (same as the core)', async () => {
+    const ref = { sourceId: 'demo-webtoon', key: 's0' };
+    await demoCall('manga.progress.set', { ...ref, chapterKey: 'c2', page: 0, pageCount: 10 });
+    expect(await demoCall('manga.progress.last', ref)).toEqual({ chapterKey: 'c2' });
+    await demoCall('manga.progress.mark', { ...ref, chapterKeys: ['c1'], read: false });
+    expect(await demoCall('manga.progress.last', ref)).toEqual({ chapterKey: 'c2' });
+    await demoCall('manga.progress.mark', { ...ref, chapterKeys: ['c1', 'c2'], read: false });
+    expect(await demoCall('manga.progress.last', ref)).toEqual({});
+    const lib = await demoCall<MangaLibrary>('manga.library.get');
+    expect(lib.entries.find((e) => e.sourceId === 'demo-webtoon' && e.key === 's0')).toBeDefined();
+    expect(lib.entries.find((e) => e.sourceId === 'demo-webtoon' && e.key === 's0')?.lastChapterKey).toBeUndefined();
+    // Opening a chapter again brings it back.
+    await demoCall('manga.progress.set', { ...ref, chapterKey: 'c3', page: 1, pageCount: 10 });
+    expect(await demoCall('manga.progress.last', ref)).toEqual({ chapterKey: 'c3' });
+  });
 
   it('has three sources with filters, a seeded library and readable pages; a locked chapter says so', async () => {
     const sources = await demoCall<MangaSource[]>('manga.sources');
@@ -308,11 +334,14 @@ describe('lazy Manhwa script split', () => {
       expect(inChunk(f, ANIME_MIGRATE_CHUNK)).toBe(true);
       expect(inChunk(f, ANIME_CHUNK)).toBe(false);
     }
-    // ui-manga-browse.js: the Browse tab; its rows and grid (discover.tsx) stay in ui-manga.js for Search and Genre.
-    for (const f of [m('browse.tsx'), m('browse.css'), m('browse-header.ts')]) {
+    // ui-manga-browse.js: the Browse tab, search and a genre's grid with the merged-grid engine they share
+    // (discover.tsx), and the chapter-count bar and sheet (the Library opens them through it); the count store and
+    // filter logic stay in ui-manga.js (the Library and the tiles' counts).
+    const disc = (f: string): string => path.join(root, 'src', 'ui', 'discover', f);
+    for (const f of [m('browse.tsx'), m('browse.css'), m('browse-header.ts'), m('search.tsx'), m('discover.tsx'), m('genre-grid.ts'), m('count-controls.tsx'), disc('home.tsx'), disc('count-sheet.tsx'), disc('count-bar.tsx'), disc('count-range.ts')]) {
       expect(inChunk(f, MANGA_BROWSE_CHUNK)).toBe(true);
       expect(inChunk(f)).toBe(false);
     }
-    expect(inChunk(m('discover.tsx'))).toBe(true);
+    for (const f of [m('counts.ts'), disc('count-filter.ts'), disc('count-cache.ts'), disc('count-ui.tsx')]) expect(inChunk(f)).toBe(true);
   });
 });

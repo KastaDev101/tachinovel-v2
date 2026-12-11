@@ -69,6 +69,8 @@ export interface AnimeEntry {
   ids: AnimeIds;
   /** Next episode to air (unix seconds). */
   nextAiring?: { episode: number; at: number };
+  /** Its genres when the list gives them (genre grids keep an entry only if they name the genre). */
+  genres?: string[];
 }
 
 export interface AnimeSeasonLink {
@@ -195,6 +197,8 @@ export interface AnimeFilterDef {
   default?: string;
   min?: number;
   max?: number;
+  /** multi/tri genre filter whose options passed the live genre audit (genre grids trust its lists). */
+  verified?: boolean;
 }
 
 /** Values by filter id: multi = ids; tri = {include, exclude}; range = [from, to]; sort/select/text = a string. */
@@ -320,9 +324,34 @@ export interface AnimeThumb {
 /** "<sourceId>\u0001<key>". */
 export type AnimeRef = string;
 
-/** The library's lists (Crunchyroll/AniList style), shown as category tabs. */
-export type AnimeList = 'watching' | 'planning' | 'completed' | 'paused' | 'dropped';
-export const ANIME_LISTS: readonly AnimeList[] = ['watching', 'planning', 'completed', 'paused', 'dropped'];
+/**
+ * A library list's id (the lists are the Library's tabs; the user makes, renames, reorders and deletes them: Anime ›
+ * More › Lists). The five starting lists keep the ids older versions saved ('watching' … 'dropped', ANIME_LISTS), so
+ * their shows map 1:1; lists the user makes get ids of their own (anime/lists.ts).
+ */
+export type AnimeList = string;
+/** The five starting lists (the fixed lists of older versions). */
+export type AnimeStarterList = 'watching' | 'planning' | 'completed' | 'paused' | 'dropped';
+export const ANIME_LISTS: readonly AnimeStarterList[] = ['watching', 'planning', 'completed', 'paused', 'dropped'];
+
+/** One library list, in the Library's tab order. */
+export interface AnimeListInfo {
+  id: AnimeList;
+  /** 1-40 characters, unique (case-insensitive). */
+  name: string;
+  /** Check for new episodes: update checks (pull to refresh, background) and New Episodes cover its shows. Starting lists: on, except Dropped. */
+  updates: boolean;
+  /** Settings › Anime › Auto-Download New Episodes covers its shows (a show's own choice still wins). Starting lists: Watching only. */
+  autoDownload: boolean;
+}
+
+/** anime.library.setLists: a list as the Lists screen sends it (no id or an unknown one = a new list; new lists check for updates, no auto-download). */
+export interface AnimeListEdit {
+  id?: string;
+  name: string;
+  updates?: boolean;
+  autoDownload?: boolean;
+}
 
 export interface AnimeLibraryEntry {
   sourceId: string;
@@ -352,6 +381,8 @@ export interface AnimeLibraryEntry {
 
 export interface AnimeLibrary {
   entries: AnimeLibraryEntry[];
+  /** The lists in tab order (never empty). */
+  lists: AnimeListInfo[];
 }
 
 export interface AnimeEpisodeProgress {
@@ -383,6 +414,7 @@ export interface AnimeMigrateResult {
 /** Remembered per series: the last audio picked (starts on sub), auto-skip, subtitle language. */
 export interface AnimeSeriesPrefs {
   audio?: AnimeAudio;
+  /** Skip intros and credits in this show (series ⋯ › Skip Intros & Credits); unset = Settings › Anime › Player. */
   autoSkip?: boolean;
   /** Subtitle language code; '' = off. */
   subLang?: string;
@@ -390,6 +422,10 @@ export interface AnimeSeriesPrefs {
   autoDownload?: boolean;
   /** Delete saved episodes once watched (anime/downloads.ts sweep); unset = Settings › Anime › Downloads. */
   deleteAfterWatched?: boolean;
+  /** The series page's episode list: newest first (unset = episode 1 first). */
+  episodesDesc?: boolean;
+  /** The series page's episode list shows bookmarked episodes only. */
+  bookmarkedOnly?: boolean;
 }
 
 export interface AnimeHistoryEntry {
@@ -452,7 +488,7 @@ export interface AnimeSettings {
   seekStep: number;
   /** Picture in Picture starts by itself when the app is left during playback. */
   autoPip: boolean;
-  /** Default for every show without its own choice: queue new episodes of Watching shows as they come out. */
+  /** Default for every show without its own choice: queue new episodes as they come out, for shows on lists with Auto-Download on (Watching at the start). */
   autoDownload: boolean;
   /** Auto-downloaded episodes kept per show, the newest ones (0 = no limit). Episodes saved by hand never count. */
   autoDownloadKeep: number;
@@ -580,8 +616,14 @@ export interface AnimeMethods {
   /** A seek-preview sprite map (WebVTT), parsed. */
   'anime.thumbnails': { args: { sourceId: string; url: string; headers?: Record<string, string> }; result: AnimeThumb[] };
   'anime.library.get': { args: void; result: AnimeLibrary };
+  /** `list`: a list's id (unknown or absent: the show's list, else Plan to Watch, else the first list). */
   'anime.library.add': { args: { sourceId: string; entry: AnimeEntry; list?: AnimeList }; result: AnimeLibraryEntry };
   'anime.library.setList': { args: { sourceId: string; key: string; list: AnimeList }; result: AnimeLibraryEntry };
+  /**
+   * Make, rename, reorder and delete lists: the full new list in tab order (at least one). Shows on a deleted list
+   * move to `moveTo[deletedId]` (else the first list): never out of the library.
+   */
+  'anime.library.setLists': { args: { lists: AnimeListEdit[]; moveTo?: Record<string, string> }; result: AnimeLibrary };
   'anime.library.remove': { args: { sourceId: string; key: string }; result: { removed: boolean } };
   /**
    * Playback position (every few seconds, on pause and on close). Counts as watched at 90% or at the outro start
@@ -616,9 +658,12 @@ export interface AnimeMethods {
     result: AnimeMigrateResult;
   };
   'anime.history.list': { args: { limit?: number } | undefined; result: AnimeHistoryEntry[] };
-  'anime.history.remove': { args: { sourceId: string; key: string } | { all: true }; result: { removed: number } };
+  /** `episode`: only that episode's row; without it, every row of the show. */
+  'anime.history.remove': { args: { sourceId: string; key: string; episode?: number } | { all: true }; result: { removed: number } };
   /** New episodes for library series (each source's "recent" feed, one request per source, cached 10 min). */
   'anime.updates.list': { args: { refresh?: boolean } | undefined; result: AnimeUpdateEntry[] };
+  /** Pull to refresh: every show checked now (like updates.list with refresh), answering what it found. */
+  'anime.updates.check': { args: void; result: { checked: number; newChapters: number; failed: number } };
   'anime.prefs.get': { args: { sourceId: string; key: string }; result: AnimeSeriesPrefs };
   'anime.prefs.set': { args: { sourceId: string; key: string; prefs: AnimeSeriesPrefs }; result: AnimeSeriesPrefs };
   'anime.settings.get': { args: void; result: AnimeSettings };

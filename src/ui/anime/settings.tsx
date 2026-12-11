@@ -18,7 +18,7 @@ import { UpdateChecksSection } from '../shell/update-checks.tsx';
 import { SourceIcon } from './browse.tsx';
 import { animeUiError } from './common.tsx';
 import { ANIME_QUALITIES, sweepWatchedDownloads } from './downloads.ts';
-import { animeCall, animeDemo, animeDemoChosen, animeDisabled, animeSources, loadAnimeSources, resetAnimeDemo, setAnimeDemo, setAnimeSourceEnabled } from './data.ts';
+import { animeCall, animeDemo, animeDemoChosen, animeDisabled, animeLists, animeSources, loadAnimeLibrary, loadAnimeSources, resetAnimeDemo, setAnimeDemo, setAnimeSourceEnabled } from './data.ts';
 
 const QUALITY = ANIME_QUALITIES;
 const SIZES: { value: AnimeSubSize; label: string }[] = [
@@ -38,6 +38,11 @@ const COLORS = [
   { value: '#9be7ff', label: 'Cyan' },
 ];
 const STEPS = [5, 10, 15, 30].map((v) => ({ value: String(v), label: `${v} seconds` }));
+const FONTS: { value: AnimeSettings['style']['font']; label: string }[] = [
+  { value: 'system', label: 'System' },
+  { value: 'rounded', label: 'Rounded' },
+  { value: 'serif', label: 'Serif' },
+];
 const KEEP = [0, 1, 2, 3, 5, 10].map((v) => ({ value: String(v), label: v ? `Newest ${v}` : 'No Limit' }));
 const DELAYS = [
   { value: '0', label: 'Right Away' },
@@ -116,6 +121,8 @@ export function AnimeSettingsScreen(): VNode {
   const sources = animeSources.value;
   useEffect(() => {
     void loadAnimeSources().catch(() => undefined);
+    // Library › Lists shows the real count even when the Library tab was never opened this run.
+    if (!animeLists.peek()) void loadAnimeLibrary().catch(() => undefined);
   }, [animeDemoChosen.value]);
   const load = (): void => void animeCall<AnimeSettings>('anime.settings.get').then(setS, (e: unknown) => setError(animeUiError(e)));
   useEffect(load, [animeDemoChosen.value]);
@@ -156,8 +163,10 @@ export function AnimeSettingsScreen(): VNode {
             <SelectRow title="Language" value={s.subLang} options={LANGS.some((l) => l.value === s.subLang) ? LANGS : [...LANGS, { value: s.subLang, label: s.subLang }]} onChange={(v) => void patch({ subLang: v })} testId="anime-set-sublang" />
             <SelectRow title="Size" value={s.style.size} options={SIZES} onChange={(v) => void patch({ style: { size: v } })} testId="anime-set-subsize" />
             <SelectRow title="Background" value={s.style.background} options={BACKS} onChange={(v) => void patch({ style: { background: v } })} testId="anime-set-subback" />
-            <SelectRow title="Colour" value={s.style.color} options={COLORS.some((c) => c.value === s.style.color) ? COLORS : [...COLORS, { value: s.style.color, label: s.style.color }]} onChange={(v) => void patch({ style: { color: v } })} testId="anime-set-subcolor" />
-            <div class="an-sub-sample" data-testid="anime-sub-sample">
+            <SelectRow title="Color" value={s.style.color} options={COLORS.some((c) => c.value === s.style.color) ? COLORS : [...COLORS, { value: s.style.color, label: s.style.color }]} onChange={(v) => void patch({ style: { color: v } })} testId="anime-set-subcolor" />
+            <SelectRow title="Font" value={s.style.font} options={FONTS} onChange={(v) => void patch({ style: { font: v === 'rounded' || v === 'serif' ? v : 'system' } })} testId="anime-set-subfont" />
+            <SwitchRow title="Outline" subtitle="A thin dark edge around each letter" checked={s.style.outline} onChange={(v) => void patch({ style: { outline: v } })} testId="anime-set-suboutline" />
+            <div class={`an-sub-sample font-${s.style.font}${s.style.outline ? ' is-outline' : ''}`} data-testid="anime-sub-sample">
               <span class={`an-cue-line is-${s.style.background}`} style={{ color: s.style.color, fontSize: `${{ small: 14, medium: 17, large: 21, xlarge: 26 }[s.style.size]}px` }}>
                 Subtitles look like this
               </span>
@@ -170,6 +179,9 @@ export function AnimeSettingsScreen(): VNode {
           <Section header="Content">
             <SwitchRow title="Show 18+ Titles" subtitle="In Browse and the recommendations, from sources that list them" checked={s.adult} onChange={(v) => void patch({ adult: v })} testId="anime-set-adult" />
           </Section>
+          <Section header="Library">
+            <Row title="Lists" value={String(animeLists.value?.length ?? 5)} chevron onClick={() => pushV2({ name: 'anime', to: { screen: 'lists' } })} testId="anime-set-lists" />
+          </Section>
           <UpdateChecksSection section="anime" testPrefix="anime-set" />
           <Section header="Downloads" footer="Episodes are saved in the show’s Sub or Dub, with their subtitles and skip times, in the app only (not in iCloud backups).">
             <SelectRow title="Quality" value={s.downloadQuality} options={QUALITY} onChange={(v) => void patch({ downloadQuality: v })} testId="anime-set-download-quality" />
@@ -177,7 +189,7 @@ export function AnimeSettingsScreen(): VNode {
           </Section>
           <Section
             header="Automatic Downloads"
-            footer="New episodes of Watching shows are saved when an update check finds them; a show can turn it on or off for itself in its Download Episodes menu. The limit keeps only the newest auto-downloaded episodes of each show (older ones are deleted); episodes you save yourself never count."
+            footer="New episodes of shows on lists with Auto-Download on (Watching to start; Library › Lists) are queued when an update check finds them (ones found while the app is closed download the next time you open it); a show can turn it on or off for itself in its Download Episodes menu. The limit keeps only the newest auto-downloaded episodes of each show (older ones are deleted); episodes you save yourself never count. Delete After Watched deletes while the app is open or when it next opens, never mid-episode."
           >
             <SwitchRow title="Auto-Download New Episodes" checked={s.autoDownload} onChange={(v) => void patch({ autoDownload: v })} testId="anime-set-autodownload" />
             <SelectRow title="Keep per Show" value={String(s.autoDownloadKeep)} options={KEEP.some((k) => k.value === String(s.autoDownloadKeep)) ? KEEP : [...KEEP, { value: String(s.autoDownloadKeep), label: `Newest ${s.autoDownloadKeep}` }]} onChange={(v) => void patch({ autoDownloadKeep: Number(v) })} testId="anime-set-autodownload-keep" />

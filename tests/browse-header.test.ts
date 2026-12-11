@@ -54,7 +54,7 @@ describe('Browse header', () => {
   });
 
   it('grid rows are three 2:3 covers plus the text box and the row gap', () => {
-    // 440 pt wide: (440 - 20 - 16) / 3 = 134.67 → cover 202 + 60 + 16.
-    expect(gridRowHeight(440)).toBeCloseTo(278, 1);
+    // 440 pt wide, design A margins: (440 - 40 - 24) / 3 = 125.33 → cover 188 + 60 + 22.
+    expect(gridRowHeight(440)).toBeCloseTo(270, 1);
   });
 });

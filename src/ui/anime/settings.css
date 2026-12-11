@@ -28,3 +28,17 @@
   background: none;
   color: var(--red, #ff3b30);
 }
+
+/* Settings › Anime › Subtitles sample: Font and Outline as the players draw them (anime.css .an-cues, AnimeSubtitleView). */
+.an-sub-sample.font-rounded {
+  font-family: var(--font-rounded, ui-rounded, system-ui);
+}
+
+.an-sub-sample.font-serif {
+  font-family: ui-serif, Georgia, serif;
+}
+
+.an-sub-sample.is-outline .an-cue-line {
+  -webkit-text-stroke: 0.6px #000;
+  paint-order: stroke fill;
+}

@@ -26,12 +26,13 @@
   scroll-snap-stop: always;
 }
 
+/* Design A hero card (DECISION.md §4): inset 20, 244 tall, radius 22, art + bottom gradient. */
 .dc-slide-art {
   position: relative;
   display: block;
   overflow: hidden;
-  aspect-ratio: 16 / 11;
-  border-radius: 14px;
+  height: 244px;
+  border-radius: 22px;
   background: var(--cover-placeholder, var(--fill-3));
 }
 
@@ -56,9 +57,9 @@
 
 .dc-slide-fade {
   position: absolute;
-  inset: 35% var(--gutter) 0;
-  border-radius: 0 0 14px 14px;
-  background: linear-gradient(to bottom, transparent, rgb(0 0 0 / 0.78));
+  inset: 0 var(--gutter);
+  border-radius: 22px;
+  background: linear-gradient(to bottom, transparent 30%, rgb(0 0 0 / 0.78));
   pointer-events: none;
 }
 
@@ -73,32 +74,34 @@
 
 .dc-slide-info {
   position: absolute;
-  right: calc(var(--gutter) + 16px);
-  bottom: 14px;
-  left: calc(var(--gutter) + 16px);
+  right: calc(var(--gutter) + 18px);
+  bottom: 18px;
+  left: calc(var(--gutter) + 18px);
   z-index: 2;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   color: #fff;
   pointer-events: none;
 }
 
 .dc-kicker {
-  font-size: 11.5px;
+  font-size: var(--fs-caption);
+  line-height: 1.333;
   font-weight: 700;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
-  opacity: 0.85;
+  opacity: 0.8;
 }
 
 .dc-slide-title {
   display: -webkit-box;
   margin: 0;
   overflow: hidden;
-  font-size: 24px;
-  font-weight: 800;
-  line-height: 1.12;
+  font-size: var(--fs-hero, 26px);
+  font-weight: 700;
+  line-height: 1.154;
+  letter-spacing: -0.025em;
   text-shadow: 0 1px 8px rgb(0 0 0 / 0.45);
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -106,14 +109,15 @@
 
 .dc-slide-meta {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--fs-footnote);
+  line-height: 1.385;
   opacity: 0.85;
 }
 
 .dc-slide-actions {
   display: flex;
-  gap: 8px;
-  margin-top: 8px;
+  gap: 10px;
+  margin-top: 10px;
   pointer-events: auto;
 }
 
@@ -122,29 +126,34 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 36px;
-  padding: 0 14px;
+  min-height: 42px;
+  padding: 0 16px;
   border: 0;
-  border-radius: 18px;
-  background: rgb(255 255 255 / 0.22);
+  border-radius: 21px;
+  background: rgb(255 255 255 / 0.18);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.25);
   color: #fff;
-  font-size: 15px;
+  font-size: var(--fs-subhead);
   font-weight: 600;
-  -webkit-backdrop-filter: blur(12px) saturate(1.6);
-  backdrop-filter: blur(12px) saturate(1.6);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
 }
 
 .dc-btn.is-primary {
-  padding: 0 18px;
+  padding: 0 20px;
   background: #fff;
+  box-shadow: none;
   color: #000;
+  font-size: var(--fs-body);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .dc-dots {
   display: flex;
   justify-content: center;
   gap: 6px;
-  padding-top: 9px;
+  padding-top: 12px;
 }
 
 .dc-dot {
@@ -152,21 +161,22 @@
   height: 6px;
   border-radius: 3px;
   background: var(--label-3);
-  opacity: 0.45;
+  opacity: 1;
   transition:
     width 0.2s ease,
     opacity 0.2s ease;
 }
 
 .dc-dot.is-on {
-  width: 16px;
+  width: 18px;
   background: var(--label);
   opacity: 1;
 }
 
 /* ---- rows ---- */
+/* Design A section rhythm: 26 above a header, 10-12 below; header 22/28 bold + a chevron that taps to See All. */
 .dc-row {
-  margin: 4px 0 16px;
+  margin: var(--sec-gap, 26px) 0 0;
 }
 
 .dc-row-head {
@@ -174,51 +184,64 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 12px;
-  padding: 6px var(--gutter) 8px;
+  padding: 0 var(--gutter) var(--head-gap, 10px);
 }
 
 .dc-row-title {
   margin: 0;
+  min-width: 0;
   color: var(--label);
-  font-size: var(--fs-title-3, 20px);
+  font-size: var(--fs-title-2, 22px);
+  line-height: 1.273;
   font-weight: 700;
+  letter-spacing: -0.022em;
 }
 
 .dc-row-more {
-  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
   padding: 0;
   border: 0;
   background: none;
-  color: var(--tint);
-  font-size: 15px;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+}
+
+.dc-row-chev {
+  flex: none;
+  color: var(--label-3);
 }
 
 .dc-row-note {
-  margin: -6px var(--gutter) 8px;
+  margin: -6px var(--gutter) 10px;
   color: var(--label-2);
-  font-size: 13px;
+  font-size: var(--fs-footnote);
 }
 
 .dc-hrow {
   display: flex;
-  gap: 10px;
+  gap: var(--row-gap, 12px);
   padding: 0 var(--gutter) 4px;
   scroll-padding: 0 var(--gutter);
 }
 
 .dc-hrow > * {
   flex: none;
-  width: 112px;
+  width: 118px;
 }
 
 .dc-hrow.is-wide > * {
-  width: 220px;
+  width: 262px;
 }
 
 .dc-skel-tile {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 
 .dc-skel-cover {
@@ -260,5 +283,5 @@
 .dc-tile-sub {
   margin-top: -3px;
   color: var(--label-2);
-  font-size: 11.5px;
+  font-size: min(0.6765rem, 18.4px);
 }

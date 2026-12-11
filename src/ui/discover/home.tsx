@@ -126,11 +126,16 @@ export function DiscoverRow<T>(props: {
   return (
     <section class="dc-row" data-testid={props.testId} aria-busy={props.items ? undefined : 'true'}>
       <div class="dc-row-head">
-        <h2 class="dc-row-title">{props.title}</h2>
-        {props.onMore && props.items && (
-          <button type="button" class="dc-row-more tap tap-dim" onClick={props.onMore} data-testid={props.testId ? `${props.testId}-more` : undefined}>
-            See All
-          </button>
+        {/* Design A: the whole header taps to See All (title + chevron); without a See All it is a plain heading. */}
+        {props.onMore && props.items ? (
+          <h2 class="dc-row-title">
+            <button type="button" class="dc-row-more tap tap-dim" onClick={props.onMore} aria-label={`${props.title}, See All`} data-testid={props.testId ? `${props.testId}-more` : undefined}>
+              {props.title}
+              <Icon name="chevron.right" size={18} class="dc-row-chev" />
+            </button>
+          </h2>
+        ) : (
+          <h2 class="dc-row-title">{props.title}</h2>
         )}
       </div>
       {props.note && <p class="dc-row-note">{props.note}</p>}

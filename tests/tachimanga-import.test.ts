@@ -311,7 +311,8 @@ describe('MangaService.importTachimanga', () => {
 
     // first chapter list: Tachimanga's URLs become the adapter's keys (by chapter number)
     const list = await svc.chapters('js-demo', { key: 'alpha', title: 'Fake Alpha' });
-    expect(list.filter((c) => c.read).map((c) => c.key)).toEqual(['alpha-1', 'alpha-2', 'alpha-3']);
+    // (the adapter lists oldest first; the core turns it newest first)
+    expect(list.filter((c) => c.read).map((c) => c.key)).toEqual(['alpha-3', 'alpha-2', 'alpha-1']);
     const p = await svc.progressGet('js-demo', 'alpha');
     expect(p.lastChapterKey).toBe('alpha-4');
     expect(p.chapters['alpha-4']).toMatchObject({ read: false, page: 7 });

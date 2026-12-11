@@ -51,6 +51,7 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
     public let jsName = "TachiNative"
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "setKeepAwake", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setImmersive", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "consumeRecovery", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "playVideo", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "videoCaps", returnType: CAPPluginReturnPromise),
@@ -101,6 +102,19 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.main.async {
             UIApplication.shared.isIdleTimerDisabled = on
             call.resolve()
+        }
+    }
+
+    /// Readers with their bars hidden (src/ui/native/immersive.ts): the home indicator auto-hides
+    /// (MainViewController.homeIndicatorHidden). The status bar itself is the StatusBar plugin's.
+    @objc func setImmersive(_ call: CAPPluginCall) {
+        let on = call.getBool("on", false)
+        let bridge = self.bridge
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                (bridge?.viewController as? MainViewController)?.homeIndicatorHidden = on
+                call.resolve()
+            }
         }
     }
 

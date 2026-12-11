@@ -21,6 +21,7 @@
     "cap:copy": "npm run build && npx cap copy ios",
     "test:shell": "vitest run --config vitest.shell.config.ts",
     "crawl": "node tools/ui-crawler.ts",
+    "crawl:app": "node tools/ui-crawler.ts --scheme=dark --workers=2 --sections=novels,manhwa,anime,ero,settings --max-states=400 --max-actions=6000 --max-minutes=60 --out=.cache/crawler-app --buttons",
     "dev:phone": "node tools/dev-phone.ts",
     "sweep:galleries": "node tools/gallery-sweep.ts",
     "sweep:manga": "vitest run --config vitest.shell.config.ts tests/shell/manga.shell.ts tests/shell/sections.shell.ts",

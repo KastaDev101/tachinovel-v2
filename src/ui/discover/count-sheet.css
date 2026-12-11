@@ -1,0 +1,104 @@
+/* The count filter's sheet (count-sheet.tsx). */
+
+.cs {
+  padding: 4px var(--gutter) calc(16px + var(--safe-bottom, 0px));
+}
+
+/* quick picks: five equal pills across the sheet */
+.cs-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.cs-preset.chip {
+  position: relative;
+  justify-content: center;
+  height: 36px;
+  padding: 0 6px;
+  border-radius: 18px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.cs-preset::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0;
+}
+
+.cs-preset.is-selected {
+  background: var(--tint);
+  color: var(--on-tint);
+}
+
+.cs-h {
+  margin: 22px 0 8px;
+  color: var(--label-2);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.cs-fields {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.cs-field {
+  flex: none;
+  width: 88px;
+  height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--fill-3);
+  color: var(--label);
+  font: inherit;
+  font-size: 20px;
+  font-weight: 600;
+  text-align: center;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.cs-field::placeholder {
+  color: var(--label-3);
+  font-weight: 500;
+}
+
+.cs-field:focus {
+  outline: 2px solid var(--tint);
+  outline-offset: 0;
+}
+
+.cs-word {
+  color: var(--label-2);
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.cs-hint {
+  min-height: 20px;
+  margin: 10px 0 14px;
+  color: var(--label-2);
+  font-size: 13px;
+}
+
+.cs-hint.is-ready {
+  color: var(--label);
+}
+
+.cs-apply {
+  width: 100%;
+}
+
+.cs-note {
+  margin: 12px 2px 0;
+  color: var(--label-2);
+  font-size: 12px;
+  line-height: 1.35;
+}

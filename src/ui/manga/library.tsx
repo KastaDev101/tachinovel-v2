@@ -8,10 +8,11 @@
  */
 import type { VNode } from 'preact';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { BarButton, CheckRow, Row, SearchField, Section } from '@v1/ui/components/controls.tsx';
+import { BarButton, CheckRow, Row, SearchField, Section, Segmented, Stepper } from '@v1/ui/components/controls.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { EmptyState, ErrorState, SkeletonGrid } from '@v1/ui/components/feedback.tsx';
-import { NovelGrid, type GridNovel } from '@v1/ui/components/novel-grid.tsx';
+import type { GridNovel } from '@v1/ui/components/novel-grid.tsx';
+import { WindowedGrid } from './windowed-grid.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
 import { Sheet } from '@v1/ui/components/sheet.tsx';
 import { toUiError } from '@v1/ui/bridge/client.ts';
@@ -24,57 +25,29 @@ import { selectMangaTab } from '../shell/sections.ts';
 import { DemoNote, useMangaReselect } from './common.tsx';
 import { loadMangaLibrary, loadMangaSources, mangaCall, mangaChanged, mangaFreshSeries, mangaLibrary, mangaSources } from './data.ts';
 import { newFilterRequest } from '../shell/new-chapters.ts';
+import { DEFAULT_VIEW, FILTERS, MAX_COLUMNS, MIN_COLUMNS, SORT_LABEL, VIEW_KEY, goneEntries, passesFilters, pickSort, readView, sortArrow, sortEntries, type Filter, type Sort, type View } from './library-view.ts';
 import type { MangaLibrary, MangaLibraryEntry } from './types.ts';
 import { mangaDownloads } from './downloads.ts';
 import { bulkToast, downloadUnread, markSeriesRead } from './library-select.ts';
 import { invertSelection, selectAllOrNone } from '../shell/select-range.ts';
+import { onBackupRestored } from '../shell/backup-restored.ts';
+import { SOURCE_REMOVED } from '../shell/source-removed.ts';
+import { updateCheckText } from '../shell/update-result.ts';
+import { countFilters, countPasses, rangeLabel, setCountFilter } from '../discover/count-filter.ts';
+import { maxAgeFor, useCountView } from '../discover/count-ui.tsx';
+import { countJob, mangaCounts } from './counts.ts';
+import { mangaBrowseScript } from './more.tsx';
+import type { MangaBrowseUi } from './browse-entry.ts';
 
-type Sort = 'lastRead' | 'updated' | 'alpha' | 'unread' | 'added';
-/** 'new': unread chapters an update check found this week (data.ts mangaFreshSeries); a tapped notification sets it. */
-type Filter = 'unread' | 'completed' | 'downloaded' | 'new';
-
-const SORT_LABEL: Record<Sort, string> = { lastRead: 'Last Read', updated: 'Last Updated', alpha: 'Alphabetical', unread: 'Unread Count', added: 'Date Added' };
-const VIEW_KEY = 'tachinovel.v2.manga.libraryView';
-
-interface View {
-  sort: Sort;
-  filters: Filter[];
-  category: string;
-}
-
-function readView(): View {
-  try {
-    const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? '{}') as Partial<View>;
-    return {
-      sort: v.sort && v.sort in SORT_LABEL ? v.sort : 'lastRead',
-      filters: Array.isArray(v.filters) ? v.filters.filter((f): f is Filter => f === 'unread' || f === 'completed' || f === 'downloaded' || f === 'new') : [],
-      category: typeof v.category === 'string' ? v.category : '',
-    };
-  } catch {
-    return { sort: 'lastRead', filters: [], category: '' };
-  }
-}
+/** The Filter rows: what each one keeps (the footer under them says how Unread and New Since Last Check differ). */
+const FILTER_LABEL: Record<Filter, string> = { unread: 'Unread', new: 'New Since Last Check', completed: 'Completed', downloaded: 'Downloaded', gone: 'Source Missing' };
 
 type Item = GridNovel & { entry: MangaLibraryEntry; gone: boolean };
 
-export const SOURCE_REMOVED = 'Source removed';
+/** A library series' chapter count: the last chapter list the app saw, else a background count (count filter). */
+const entryCount = (e: MangaLibraryEntry, maxAge?: number): number | undefined => (e.chapterCount !== undefined && e.chapterCount > 0 ? e.chapterCount : mangaCounts.get(`${e.sourceId}:${e.key}`, maxAge));
 
-/** Library series whose source is not installed (`installed` null = the source list has not loaded: none). */
-export function goneEntries(list: readonly MangaLibraryEntry[], installed: ReadonlySet<string> | null): Set<string> {
-  return new Set(installed ? list.filter((e) => !installed.has(e.sourceId)).map((e) => `${e.sourceId}:${e.key}`) : []);
-}
-
-export function sortEntries(list: readonly MangaLibraryEntry[], sort: Sort): MangaLibraryEntry[] {
-  const out = [...list];
-  const by: Record<Sort, (a: MangaLibraryEntry, b: MangaLibraryEntry) => number> = {
-    lastRead: (a, b) => (b.lastReadAt ?? 0) - (a.lastReadAt ?? 0) || b.addedAt - a.addedAt,
-    updated: (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
-    alpha: (a, b) => a.title.localeCompare(b.title),
-    unread: (a, b) => b.unread - a.unread,
-    added: (a, b) => b.addedAt - a.addedAt,
-  };
-  return out.sort(by[sort]);
-}
+export { SOURCE_REMOVED, goneEntries, sortEntries };
 
 /** The last notification request the Library acted on (newFilterRequest counts up). */
 let handledRequest = 0;
@@ -83,9 +56,17 @@ export function MangaLibraryScreen(): VNode {
   const lib = mangaLibrary.value;
   const [error, setError] = useState<ReturnType<typeof toUiError> | null>(null);
   const [view, setViewState] = useState<View>(readView);
+  // A restore brought the backup's sort, filters and category back.
+  useEffect(() => onBackupRestored(() => setViewState(readView())), []);
   // Settings › Manhwa › Downloads › Downloaded Count on Covers (on by default).
   const dlBadges = mangaDownloads.value?.settings.badges ?? true;
   const [optionsOpen, setOptionsOpen] = useState(false);
+  // The chapter-count filter (count-filter.ts): its range, and its bar and sheet from the Browse script.
+  const range = countFilters.value['manga.library'] ?? null;
+  const countAge = maxAgeFor(range);
+  const countVersion = mangaCounts.version.value;
+  const [countOpen, setCountOpen] = useState(false);
+  const countUi = useBrowseUi(range !== null || countOpen);
   const [searchOpen, setSearchOpen] = useState(false);
   const [search, setSearch] = useState('');
   /** Select mode: the selected "sourceId:key"s (null = not selecting). */
@@ -108,15 +89,45 @@ export function MangaLibraryScreen(): VNode {
     try {
       await loadMangaLibrary();
       setError(null);
-      // Pull to refresh also looks for new chapters (the engine's update check), then shows the new counts.
-      if (mangaLibrary.peek()?.entries.length) {
-        await mangaCall('manga.updates.check').catch(() => undefined);
-        mangaChanged();
-      }
+      // Pull to refresh also looks for new chapters (the engine's update check), then shows the new counts and says
+      // what it found (a pull never ends in silence).
+      if (mangaLibrary.peek()?.entries.length) await checkUpdates();
     } catch (err) {
       setError(toUiError(err));
     }
   };
+  /** The update check (pull to refresh, ⋯ › Update Library): the new counts, then a toast with what it found. */
+  async function checkUpdates(): Promise<void> {
+    const r = await mangaCall<{ newChapters?: number; failed?: number }>('manga.updates.check').catch(() => null);
+    mangaChanged();
+    if (r) showToast(updateCheckText(r));
+    else errorToast('Couldn’t check for new chapters');
+  }
+  const [updating, setUpdating] = useState(false);
+  /** ⋯ (the same set as Web Novels' and Anime's): Update Library, Select, New Chapters by date, Search All Sources. */
+  async function moreMenu(): Promise<void> {
+    const has = (lib?.entries.length ?? 0) > 0;
+    const acts: { title: string; run: () => void }[] = [
+      ...(has
+        ? [
+            {
+              title: 'Update Library',
+              run: () => {
+                if (updating) return;
+                setUpdating(true);
+                showToast('Checking for new chapters…');
+                void checkUpdates().finally(() => setUpdating(false));
+              },
+            },
+            { title: 'Select Series', run: () => setSelected(new Set()) },
+          ]
+        : []),
+      { title: 'New Chapters by Date', run: () => pushV2({ name: 'mangaUpdates' }) },
+      { title: 'Search All Sources', run: () => pushV2({ name: 'mangaSearch', ...(search.trim() ? { query: search.trim() } : {}) }) },
+    ];
+    const i = await actionSheet({ actions: acts.map((a) => ({ title: a.title })) });
+    acts[i]?.run();
+  }
   useEffect(() => {
     if (!mangaSources.peek()) void loadMangaSources().catch(() => undefined);
     if (!mangaLibrary.peek())
@@ -149,35 +160,44 @@ export function MangaLibraryScreen(): VNode {
   // Sort and filter's Filter rows; the category counts follow them (what each tab would show).
   const f = view.filters;
   const fresh = mangaFreshSeries.value;
-  const newOnly = f.includes('new');
-  const passes = (e: MangaLibraryEntry): boolean =>
-    (!f.includes('unread') || e.unread > 0) && (!f.includes('completed') || e.status === 'completed') && (!f.includes('downloaded') || (e.downloaded ?? 0) > 0) && (!newOnly || fresh.has(`${e.sourceId}:${e.key}`));
+  // New Since Last Check and Source Missing look through the whole library, whatever category is open.
+  const newOnly = f.includes('new') || f.includes('gone');
+  const srcList = mangaSources.value;
+  const gone = useMemo(() => goneEntries(lib?.entries ?? [], srcList ? new Set(srcList.map((s) => s.id)) : null), [lib, srcList]);
+  const passes = (e: MangaLibraryEntry): boolean => passesFilters(e, f, { fresh, gone });
   const counts = useMemo(() => {
     const m = new Map<string, number>();
     for (const e of lib?.entries ?? []) {
-      if (!passes(e)) continue;
+      // A series counted out of the range isn't counted in its tab (one still being counted is).
+      if (!passes(e) || (range && countPasses(range, entryCount(e, countAge)) === false)) continue;
       if (e.categoryIds.length === 0) m.set('', (m.get('') ?? 0) + 1);
       for (const c of e.categoryIds) m.set(c, (m.get(c) ?? 0) + 1);
     }
     return m;
-  }, [lib, f, fresh]);
+  }, [lib, f, fresh, gone, range, countVersion]);
 
-  const srcList = mangaSources.value;
-  const gone = useMemo(() => goneEntries(lib?.entries ?? [], srcList ? new Set(srcList.map((s) => s.id)) : null), [lib, srcList]);
   const q = search.trim().toLowerCase();
   const items: Item[] = useMemo(() => {
     // Searching and New Chapters look through the whole library, whatever category is open.
     let list = (lib?.entries ?? []).filter((e) => (q || newOnly ? true : cats.length === 0 || (category === '' ? e.categoryIds.length === 0 : e.categoryIds.includes(category))));
     if (q) list = list.filter((e) => e.title.toLowerCase().includes(q) || (e.author ?? '').toLowerCase().includes(q));
     list = list.filter(passes);
-    return sortEntries(list, view.sort).map((e) => {
+    return sortEntries(list, view.sort, view.reverse).map((e) => {
       const k = `${e.sourceId}:${e.key}`;
       const g = gone.has(k);
       // tm-…: brought in from a Tachimanga backup with no source here (manga.import.tachimanga)
-      const subtitle = g ? (e.sourceId.startsWith('tm-') ? 'Source missing' : SOURCE_REMOVED) : e.lastChapterTitle;
+      let subtitle = g ? (e.sourceId.startsWith('tm-') ? 'Source missing' : SOURCE_REMOVED) : e.lastChapterTitle;
+      // A chapter-count filter or sort: each series' count (or "Counting…" until it's known).
+      if (!g && (range || view.sort === 'chapters')) {
+        const c = entryCount(e, countAge);
+        subtitle = c !== undefined ? `${c} chapter${c === 1 ? '' : 's'}` : range ? 'Counting…' : subtitle;
+      }
       return { key: k, name: e.title, cover: e.cover, ...(subtitle ? { subtitle } : {}), entry: e, gone: g };
     });
-  }, [lib, category, view, q, cats.length, gone, fresh]);
+  }, [lib, category, view, q, cats.length, gone, fresh, range, countVersion]);
+  // Under a range: the series whose count passes, and those still being counted (a gone source can't be counted).
+  const countView = useCountView(mangaCounts, 'manga.library', items, (it, age) => ({ count: entryCount(it.entry, age), job: it.gone ? null : countJob(it.entry) }));
+  const visible = countView.items ?? items;
 
   const toggleSel = (k: string): void =>
     setSelected((cur) => {
@@ -273,16 +293,16 @@ export function MangaLibraryScreen(): VNode {
     else pushV2({ name: 'mangaMigrateAll', sourceId: '', keys: list.map((e) => `${e.sourceId}:${e.key}`) });
   };
 
-  const filtered = view.filters.length > 0 || view.sort !== 'lastRead';
-  const shown = items.map((it) => it.key);
+  const filtered = view.filters.length > 0 || view.sort !== DEFAULT_VIEW.sort || view.reverse || range !== null;
+  const shown = visible.map((it) => it.key);
   const allPicked = selected !== null && shown.length > 0 && shown.every((k) => selected.has(k));
   const right = selecting ? (
     <BarButton text="Done" bold onClick={() => setSelected(null)} testId="manga-select-done" />
   ) : (
     <>
-      {(lib?.entries.length ?? 0) > 0 && <BarButton icon="checkmark.circle" label="Select" onClick={() => setSelected(new Set())} testId="manga-library-select" />}
-      <BarButton icon="magnifyingglass" label="Search library" onClick={() => setSearchOpen(true)} testId="manga-library-search-btn" />
-      <BarButton icon="line.3.horizontal.decrease" label="Sort and filter" active={view.filters.length > 0} onClick={() => setOptionsOpen(true)} testId="manga-library-options" />
+      {(lib?.entries.length ?? 0) > 0 && <BarButton icon="magnifyingglass" label="Search library" active={searchOpen} onClick={() => setSearchOpen(true)} testId="manga-library-search-btn" />}
+      {(lib?.entries.length ?? 0) > 0 && <BarButton icon="line.3.horizontal.decrease" label="Sort and filter" active={view.filters.length > 0 || range !== null} onClick={() => setOptionsOpen(true)} testId="manga-library-options" />}
+      <BarButton icon="ellipsis" iconClass="is-vertical" label="More" onClick={() => void moreMenu()} testId="manga-library-more" />
     </>
   );
   const left = selected ? (
@@ -339,14 +359,21 @@ export function MangaLibraryScreen(): VNode {
   else if (!lib) body = <SkeletonGrid count={9} columns={3} />;
   else if (lib.entries.length === 0)
     body = <EmptyState icon="books.vertical.fill" title="Your Library Is Empty" message="Add series from Browse and they show up here, with new chapters counted." action={{ label: 'Browse Sources', onClick: () => selectMangaTab('browse') }} testId="manga-library-empty" />;
-  else if (items.length === 0)
-    body = q ? <EmptyState icon="magnifyingglass" title="No Results" message={`Nothing in your library matches “${search}”.`} /> : <EmptyState icon="line.3.horizontal.decrease" title="Nothing Here" message={filtered ? 'No series match these filters.' : 'This category is empty.'} />;
+  else if (visible.length === 0)
+    body = q ? (
+      <EmptyState icon="magnifyingglass" title="No Results" message={`Nothing in your library matches “${search}”.`} />
+    ) : range && items.length > 0 ? (
+      <EmptyState icon="number" title="No Series Match" message={`Nothing here has ${rangeLabel(range, 'ch', true).replace(/^E/, 'e')}.`} action={{ label: 'Clear Filter', onClick: () => setCountFilter('manga.library', null) }} testId="manga-library-count-empty" />
+    ) : (
+      <EmptyState icon="line.3.horizontal.decrease" title="Nothing Here" message={filtered ? 'No series match these filters.' : 'This category is empty.'} />
+    );
   else
     body = (
-      <NovelGrid
-        items={items}
-        display="comfortable"
-        columns={3}
+      <WindowedGrid
+        scroller={scroller}
+        items={visible}
+        display={view.display}
+        columns={view.columns}
         onOpen={open}
         onContinue={(it) => void cont(it)}
         canContinue={(it) => it.entry.lastChapterKey !== undefined || it.entry.lastReadAt !== undefined}
@@ -358,10 +385,15 @@ export function MangaLibraryScreen(): VNode {
       />
     );
 
+  // Design A: one line under the large title, from the library itself (every series, and their unread chapters).
+  const allEntries = lib?.entries ?? [];
+  const unreadTotal = allEntries.reduce((n, e) => n + (e.unread ?? 0), 0);
+  const subtitle = !selecting && allEntries.length > 0 ? `Manhwa · ${allEntries.length} series${unreadTotal > 0 ? ` · ${unreadTotal} unread` : ''}` : undefined;
   return (
     <Screen
       title={selecting ? (n > 0 ? `${n} Selected` : 'Select Series') : 'Library'}
       large={!selecting}
+      {...(subtitle ? { subtitle } : {})}
       right={right}
       {...(left ? { left } : {})}
       {...(accessory ? { accessory } : {})}
@@ -371,19 +403,77 @@ export function MangaLibraryScreen(): VNode {
       testId="screen-manga-library"
     >
       <DemoNote />
+      {range && lib && lib.entries.length > 0 && countUi && <countUi.CountBar view={countView} unit="ch" onEdit={() => setCountOpen(true)} onClear={() => setCountFilter('manga.library', null)} testId="manga-library-count" />}
       {body}
+      {countUi && <countUi.CountFilterSheet open={countOpen} unit="ch" value={range} onApply={(r) => setCountFilter('manga.library', r)} onClose={() => setCountOpen(false)} testId="manga-library-count-sheet" />}
       <Sheet open={optionsOpen} onClose={() => setOptionsOpen(false)} title="Library" detents={['fit']} testId="manga-library-sheet">
         <div class="grouped">
-          <Section header="Filter">
-            <CheckRow variant="checkbox" title="Unread" checked={view.filters.includes('unread')} onClick={() => setView({ filters: toggle(view.filters, 'unread') })} testId="manga-filter-unread" />
-            <CheckRow variant="checkbox" title="Completed" checked={view.filters.includes('completed')} onClick={() => setView({ filters: toggle(view.filters, 'completed') })} testId="manga-filter-completed" />
-            <CheckRow variant="checkbox" title="Downloaded" checked={view.filters.includes('downloaded')} onClick={() => setView({ filters: toggle(view.filters, 'downloaded') })} testId="manga-filter-downloaded" />
-            <CheckRow variant="checkbox" title="New Chapters" checked={newOnly} onClick={() => setView({ filters: toggle(view.filters, 'new') })} testId="manga-filter-new" />
-          </Section>
-          <Section header="Sort">
-            {(Object.keys(SORT_LABEL) as Sort[]).map((s) => (
-              <CheckRow key={s} title={SORT_LABEL[s]} checked={view.sort === s} onClick={() => setView({ sort: s })} testId={`manga-sort-${s}`} />
+          <Section
+            header="Filter"
+            footer="Unread: any chapter you haven’t read yet. New Since Last Check: unread chapters an update check found in the last week. Source Missing: series whose source isn’t installed (select them all, then Migrate)."
+          >
+            {FILTERS.map((x) => (
+              <CheckRow key={x} variant="checkbox" title={FILTER_LABEL[x]} checked={view.filters.includes(x)} onClick={() => setView({ filters: toggle(view.filters, x) })} testId={`manga-filter-${x}`} />
             ))}
+          </Section>
+          {f.includes('new') && (
+            <Section>
+              <Row
+                title="New Chapters by Date"
+                chevron
+                onClick={() => {
+                  setOptionsOpen(false);
+                  pushV2({ name: 'mangaUpdates' });
+                }}
+                testId="manga-filter-new-list"
+              />
+            </Section>
+          )}
+          <Section header="Chapters">
+            <Row
+              title="Chapter Count"
+              value={range ? rangeLabel(range, 'ch') : 'Any'}
+              chevron
+              onClick={() => {
+                setOptionsOpen(false);
+                setCountOpen(true);
+              }}
+              testId="manga-filter-chapters"
+            />
+          </Section>
+          <Section header="Sort" footer="Tap the selected option again to reverse the order.">
+            {(Object.keys(SORT_LABEL) as Sort[]).map((x) => (
+              <CheckRow
+                key={x}
+                title={SORT_LABEL[x]}
+                checked={view.sort === x}
+                trailing={view.sort === x ? <Icon name={sortArrow(view)} size={15} class="sort-dir" /> : null}
+                onClick={() => setView(pickSort(view, x))}
+                testId={`manga-sort-${x}`}
+              />
+            ))}
+          </Section>
+          <Section header="Display">
+            <div class="sheet-pad">
+              <Segmented
+                options={[
+                  { value: 'comfortable', label: 'Comfortable' },
+                  { value: 'compact', label: 'Compact' },
+                  { value: 'list', label: 'List' },
+                ]}
+                value={view.display}
+                onChange={(display) => setView({ display })}
+                label="Display"
+              />
+            </div>
+            {view.display !== 'list' && (
+              <div class="row" data-testid="manga-library-columns">
+                <span class="row-main">
+                  <span class="row-title">Columns</span>
+                </span>
+                <Stepper label="Columns" value={view.columns} min={MIN_COLUMNS} max={MAX_COLUMNS} step={1} onChange={(columns) => setView({ columns })} />
+              </div>
+            )}
           </Section>
           <Section>
             <Row
@@ -409,6 +499,15 @@ function ToolbarButton(props: { icon: string; label: string; onClick: () => void
       <span>{props.label}</span>
     </button>
   );
+}
+
+/** The Browse script's count bar and sheet once `want` (a range is set or the sheet asked for): it's fetched as Manhwa opens. */
+function useBrowseUi(want: boolean): MangaBrowseUi | undefined {
+  const [ui, setUi] = useState<MangaBrowseUi | undefined>(mangaBrowseScript.loaded());
+  useEffect(() => {
+    if (want && !ui) void mangaBrowseScript.load().then(setUi, () => showToast('Couldn’t open the chapter filter.'));
+  }, [want, ui]);
+  return ui;
 }
 
 function toggle<T>(list: readonly T[], v: T): T[] {

@@ -41,7 +41,8 @@ const DEMO_STATE = JSON.stringify({
 });
 
 async function longPress(target: ReturnType<typeof top>): Promise<void> {
-  await target.scrollIntoViewIfNeeded();
+  // the middle of the screen: a toast (e.g. "Bookmarked") sits over the bottom rows
+  await target.evaluate((el) => el.scrollIntoView({ block: 'center' }));
   // let a scroll (and a closing sheet) settle: a press during momentum is not a long-press
   await shell.page.waitForTimeout(400);
   const box = await target.boundingBox();
@@ -93,7 +94,9 @@ describe('Manhwa select mode, bookmarks and migration (PC shell, demo sources)',
 
   it('library select mode: count, Select All / Invert, Mark Read, Remove with Undo, long-press enters it', async () => {
     const lib = pane('library');
-    await lib.getByTestId('manga-library-select').click();
+    // Select is in the Library's ⋯, like Web Novels' and Anime's (no unlabelled ✓ button).
+    pick = 'Select Series';
+    await lib.getByTestId('manga-library-more').click();
     await lib.getByTestId('manga-select-toolbar').waitFor({ timeout: 5000 });
     await expect.poll(() => shell.page.locator('nav.tabbar').getAttribute('class'), { timeout: 5000 }).toContain('is-hidden');
     await tile('demo-webtoon:s0').click();
@@ -147,8 +150,135 @@ describe('Manhwa select mode, bookmarks and migration (PC shell, demo sources)',
     pick = 'Mark as Read';
     await top().getByTestId('manga-select-more').click();
     await expect.poll(() => top().getByTestId('manga-select-bar').count(), { timeout: 5000 }).toBe(0);
-    for (const k of picked) await expect.poll(() => s.locator(`[data-key="${k}"]`).getAttribute('class'), { timeout: 5000 }).toContain('is-read');
+    for (const k of picked) await expect.poll(() => s.locator(`[data-key="${k}"] .chapter-row`).getAttribute('class'), { timeout: 5000 }).toContain('is-read');
     await back();
+  });
+
+  it('a series page: download button per chapter, the ⋯ menu, Add to Library into categories (New Category…, last used, long-press)', async () => {
+    await tile('demo-webtoon:s1').click();
+    const s = top().getByTestId('screen-manga-series');
+    await s.waitFor({ timeout: 5000 });
+    const rows = s.locator('[data-testid="manga-chapter-row"]');
+    await expect.poll(() => rows.count(), { timeout: 5000 }).toBeGreaterThan(4);
+    // The row's download button: arrow → (ring) → check; the check offers Delete Download.
+    // (the newest chapters of a demo series can be locked: those show a lock and no download)
+    const key = await rows.filter({ has: shell.page.getByTestId('manga-chapter-download') }).first().getAttribute('data-key');
+    expect(await s.getByTestId('manga-chapter-locked').count()).toBeGreaterThan(0);
+    expect(await s.getByTestId('manga-chapter-locked').count()).toBe(await s.locator('[data-testid="manga-chapter-row"]:has(.chapter-row.is-locked)').count());
+    const row = s.locator(`[data-testid="manga-chapter-row"][data-key="${key}"]`);
+    await row.getByTestId('manga-chapter-download').click();
+    await expect.poll(() => row.getByTestId('manga-chapter-downloaded').count(), { timeout: 20_000 }).toBe(1);
+    await shell.page.screenshot({ path: path.join(shots, 'manga-series-chapter-downloaded.png') });
+    pick = 'Delete Download';
+    await row.getByTestId('manga-chapter-downloaded').click();
+    await expect.poll(() => row.getByTestId('manga-chapter-download').count(), { timeout: 10_000 }).toBe(1);
+    expect(sheets[sheets.length - 1]).toEqual(['Delete Download']);
+
+    // ⋯ holds what used to sit between the genres and the chapters: one "other sources" entry (Search All Sources is
+    // inside its sheet), separate from Migrate (which moves the progress).
+    pick = '';
+    await s.getByTestId('manga-series-more').click();
+    await expect.poll(() => sheets[sheets.length - 1]?.includes('Migrate to Another Source…'), { timeout: 5000 }).toBe(true);
+    expect(sheets[sheets.length - 1]).toEqual(expect.arrayContaining(['Edit Categories…', 'Migrate to Another Source…']));
+    expect(sheets[sheets.length - 1]?.filter((t) => /Other Sources|Also On/.test(t))).toHaveLength(1);
+    expect(sheets[sheets.length - 1]).not.toContain('Search All Sources');
+    expect(await s.locator('[data-testid="manga-migrate"], [data-testid="manga-also-on"], [data-testid="manga-global-search"]').count()).toBe(0);
+
+    const toggle = s.getByTestId('manga-library-toggle');
+    const inLib = (): Promise<string | null> => toggle.getAttribute('aria-pressed');
+    const cats = (): Promise<string[]> => shell.page.evaluate(() => (JSON.parse(localStorage.getItem('tachinovel.v2.manga.demo') ?? '{}') as { library?: Record<string, { categoryIds: string[] }> }).library?.['demo-webtoon:s1']?.categoryIds ?? ['(gone)']);
+    const sheet = shell.page.getByTestId('manga-category-sheet');
+    // No categories yet: Add to Library adds to Default at once.
+    await toggle.click();
+    await expect.poll(inLib, { timeout: 5000 }).toBe('false');
+    await toggle.click();
+    await expect.poll(inLib, { timeout: 5000 }).toBe('true');
+    expect(await sheet.count()).toBe(0);
+
+    // Edit Categories: New Category… typed inline is created and checked; Save moves the series there.
+    pick = 'Edit Categories…';
+    await s.getByTestId('manga-series-more').click();
+    await sheet.getByTestId('manga-category-new').click();
+    await sheet.getByTestId('manga-category-new-name').fill('Weekly');
+    await sheet.getByTestId('manga-category-new-name').press('Enter');
+    await expect.poll(() => sheet.locator('[data-testid="manga-category-option"][aria-checked="true"]').count(), { timeout: 5000 }).toBe(1);
+    await sheet.getByTestId('manga-category-save').click();
+    await expect.poll(cats, { timeout: 5000 }).toHaveLength(1);
+
+    // Now there are categories: Add to Library asks, with the last-used one checked.
+    await toggle.click();
+    await expect.poll(inLib, { timeout: 5000 }).toBe('false');
+    await toggle.click();
+    await expect.poll(() => sheet.locator('[data-testid="manga-category-option"][aria-checked="true"]').count(), { timeout: 5000 }).toBe(1);
+    await shell.page.waitForTimeout(400);
+    await shell.page.screenshot({ path: path.join(shots, 'manga-series-category-sheet.png') });
+    await sheet.getByTestId('manga-category-save').click();
+    await expect.poll(inLib, { timeout: 5000 }).toBe('true');
+    await expect.poll(cats, { timeout: 5000 }).toHaveLength(1);
+
+    // A long-press on Add to Library skips the sheet: straight into the last-used category.
+    await toggle.click();
+    await expect.poll(inLib, { timeout: 5000 }).toBe('false');
+    await expect.poll(() => sheet.count(), { timeout: 3000 }).toBe(0);
+    await longPress(toggle);
+    await expect.poll(inLib, { timeout: 5000 }).toBe('true');
+    expect(await sheet.count()).toBe(0);
+    await expect.poll(cats, { timeout: 5000 }).toHaveLength(1);
+
+    // Back to Default (the next tests look at the Default tab).
+    await s.getByTestId('manga-series-more').click();
+    await sheet.locator('[data-testid="manga-category-option"]').first().click();
+    await sheet.getByTestId('manga-category-save').click();
+    await expect.poll(cats, { timeout: 5000 }).toEqual([]);
+    await back();
+  });
+
+  it('Library Sort & Filter: Source Missing keeps only the gone series (Select All → Migrate); sort reverses; list display', async () => {
+    const lib = pane('library');
+    await lib.getByTestId('manga-library-options').click();
+    const sheet = shell.page.getByTestId('manga-library-sheet');
+    await sheet.waitFor({ timeout: 5000 });
+    await sheet.getByTestId('manga-filter-gone').click();
+    await expect.poll(libKeys, { timeout: 5000 }).toEqual(['demo-gone:s1']);
+    // A-Z then tap again: Z-A (the order on screen follows).
+    await sheet.getByTestId('manga-filter-gone').click();
+    await sheet.getByTestId('manga-sort-alpha').click();
+    const az = await libKeys();
+    await sheet.getByTestId('manga-sort-alpha').click();
+    await expect.poll(libKeys, { timeout: 5000 }).toEqual([...az].reverse());
+    await sheet.getByTestId('manga-sort-alpha').click();
+    await sheet.getByTestId('manga-filter-gone').click();
+    await sheet.getByTestId('sheet-close').click();
+    await expect.poll(() => shell.page.getByTestId('manga-library-sheet').count(), { timeout: 3000 }).toBe(0);
+    // Select All → Migrate with one gone series opens its migrate screen.
+    pick = 'Select Series';
+    await lib.getByTestId('manga-library-more').click();
+    await lib.getByTestId('manga-select-all').click();
+    await expect.poll(libTitle, { timeout: 5000 }).toBe('1 Selected');
+    await lib.getByTestId('manga-sel-migrate').click();
+    await top().getByTestId('screen-migrate').waitFor({ timeout: 5000 });
+    await back();
+    // Clear the filter (the next tests use the whole library) and leave select mode.
+    if (await lib.getByTestId('manga-select-toolbar').isVisible().catch(() => false)) await lib.getByTestId('manga-select-done').click().catch(() => undefined);
+    await lib.getByTestId('manga-library-options').click();
+    await shell.page.getByTestId('manga-filter-gone').click();
+    await shell.page.getByTestId('manga-library-sheet').getByTestId('sheet-close').click();
+    await expect.poll(() => libKeys().then((k) => k.length), { timeout: 5000 }).toBe(4);
+  });
+
+  it('⋯ › New Chapters by Date opens the Manhwa New Chapters list (not a tab); Manhwa › More has it too', async () => {
+    const lib = pane('library');
+    pick = 'New Chapters by Date';
+    await lib.getByTestId('manga-library-more').click();
+    const scr = top().getByTestId('screen-manga-new');
+    await scr.waitFor({ timeout: 5000 });
+    expect(sheets.at(-1)).toEqual(['Update Library', 'Select Series', 'New Chapters by Date', 'Search All Sources']);
+    await back();
+    await shell.page.getByTestId('manga-tab-more').click();
+    await pane('more').getByTestId('manga-more-new').click();
+    await top().getByTestId('screen-manga-new').waitFor({ timeout: 5000 });
+    await back();
+    await shell.page.getByTestId('manga-tab-library').click();
   });
 
   it('a series whose source is gone migrates: search, preview of what carries, Migrate opens it on the new source', async () => {

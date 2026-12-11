@@ -5,6 +5,7 @@
  * series here too. Pure parsing and resolving (unit-tested); the signal and writers sit at the bottom.
  */
 import { signal } from '@preact/signals';
+import { onBackupRestored } from '../shell/backup-restored.ts';
 import { mangaPrefs, type MangaPrefs, type TapZones } from './prefs.ts';
 
 export type ScaleMode = 'screen' | 'width' | 'height' | 'original' | 'smart';
@@ -117,6 +118,8 @@ function read(): ReaderStore {
 }
 
 export const readerStore = signal<ReaderStore>(read());
+// A restore wrote the backup's reader settings back: use them from now on.
+onBackupRestored(() => (readerStore.value = read()));
 
 function save(next: ReaderStore): void {
   readerStore.value = next;
@@ -136,6 +139,26 @@ export function setReaderSetting(scope: string, patch: SeriesOverrides, setPrefs
     if (Object.keys(p).length) setPrefs(p);
   }
   save(withSetting(readerStore.peek(), scope, patch));
+}
+
+/**
+ * A migrated series ("sourceId:key" → the target's): its reading mode (prefs.perSeries) and its own reader settings
+ * move with it; the target's own, if it had any, win.
+ */
+export function moveSeriesSettings(from: string, to: string, setPrefs: (p: Partial<MangaPrefs>) => void): void {
+  if (from === to) return;
+  const per = mangaPrefs.peek().perSeries;
+  const mode = per[from];
+  if (mode !== undefined) {
+    const { [from]: _gone, ...rest } = per;
+    setPrefs({ perSeries: { ...rest, ...(rest[to] === undefined ? { [to]: mode } : {}) } });
+  }
+  const store = readerStore.peek();
+  const own = store.series[from];
+  if (own) {
+    const { [from]: _old, ...series } = store.series;
+    save({ ...store, series: { ...series, ...(series[to] === undefined ? { [to]: own } : {}) } });
+  }
 }
 
 export function resetSeriesSettings(id?: string): void {
