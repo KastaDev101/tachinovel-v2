@@ -28,6 +28,9 @@ public class LiveReloadPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc private func stateChanged() {
         guard Thread.isMainThread else { return }
+        // Capture the bridge, not self: a CAPPlugin isn't Sendable, so sending self into the main-actor closure is a
+        // Swift 6 data-race error (the pattern every plugin here uses; tests/swift-concurrency.test.ts).
+        let bridge = self.bridge
         MainActor.assumeIsolated {
             guard let view = bridge?.viewController?.view else { return }
             LiveReloadOverlay.update(in: view)
@@ -39,6 +42,7 @@ public class LiveReloadPlugin: CAPPlugin, CAPBridgedPlugin {
     /// UI puts the user back on the screen it showed (WebContentRecovery's restore, src/ui/native/recovery.ts).
     @objc private func reloadPage() {
         guard Thread.isMainThread else { return }
+        let bridge = self.bridge
         MainActor.assumeIsolated {
             guard let controller = bridge?.viewController as? CAPBridgeViewController else { return }
             WebContentRecoveryState.mark()

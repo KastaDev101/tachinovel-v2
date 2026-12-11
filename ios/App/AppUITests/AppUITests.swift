@@ -140,7 +140,9 @@ final class AppUITests: XCTestCase {
         let novel = element(beginning: "Alpha Story")
         let resume = element(beginning: "Resume")
         let text = element(containing: "Nobody answered")
-        try tapTab("Library", until: novel)
+        // Step 3 ends on the Settings section's root, where Library (a Web Novels tab) isn't in the tab bar: switch
+        // section first (toLibrary), as a user would.
+        try toLibrary(until: novel)
         try tap(novel, "\"Alpha Story…\"", timeout: 30, until: resume)
         try require(resume, "the Resume button", timeout: 60)
         shot("05-novel")
@@ -477,6 +479,12 @@ extension AppUITests {
         try step("library") {
             let skip = element(label: "Skip")
             if try appears(skip, timeout: 15) { try tap(skip, "\"Skip\"", untilGone: true) }
+            // The app reopens in the section it was closed in (the first test may have stopped in Settings): go to
+            // Web Novels › Library, where the restored novel must be.
+            let tabBar = web.descendants(matching: .any)
+                .matching(NSPredicate(format: "label == 'Library' OR label == 'Web Novels' OR label BEGINSWITH 'Sections (now'")).firstMatch
+            try require(tabBar, "the tab bar", timeout: 30)
+            try toLibrary(until: novel)
             try require(novel, "the restored sample novel (run after testRestoreReadAndListen)", timeout: 15)
         }
         try documentPicker()

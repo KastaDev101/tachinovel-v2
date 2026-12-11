@@ -103,6 +103,7 @@
 		1D8706865065CC922B565E89 /* LiveReload.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52EC0F5F532CF4EB1330EF43 /* LiveReload.swift */; };
 		8C8E78403FA8784DF180C706 /* LiveReloadSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91ACC601A44B777675B9D42D /* LiveReloadSync.swift */; };
 		4A40D2F424A36A0627CA8F79 /* LiveReloadPlugin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5ACE03F500899F6E1A33EAF7 /* LiveReloadPlugin.swift */; };
+		7BE79242C28AC60A5DD4C274 /* NativeHostAPI+Bundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4113E1E6B22D85E0808B4773 /* NativeHostAPI+Bundle.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -213,6 +214,7 @@
 		52EC0F5F532CF4EB1330EF43 /* LiveReload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/LiveReload.swift"; sourceTree = "<group>"; };
 		91ACC601A44B777675B9D42D /* LiveReloadSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/LiveReloadSync.swift"; sourceTree = "<group>"; };
 		5ACE03F500899F6E1A33EAF7 /* LiveReloadPlugin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/LiveReloadPlugin.swift"; sourceTree = "<group>"; };
+		4113E1E6B22D85E0808B4773 /* NativeHostAPI+Bundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/NativeHostAPI+Bundle.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -360,6 +362,7 @@
 				52EC0F5F532CF4EB1330EF43 /* LiveReload.swift */,
 				91ACC601A44B777675B9D42D /* LiveReloadSync.swift */,
 				5ACE03F500899F6E1A33EAF7 /* LiveReloadPlugin.swift */,
+				4113E1E6B22D85E0808B4773 /* NativeHostAPI+Bundle.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -573,6 +576,7 @@
 				1D8706865065CC922B565E89 /* LiveReload.swift in Sources */,
 				8C8E78403FA8784DF180C706 /* LiveReloadSync.swift in Sources */,
 				4A40D2F424A36A0627CA8F79 /* LiveReloadPlugin.swift in Sources */,
+				7BE79242C28AC60A5DD4C274 /* NativeHostAPI+Bundle.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

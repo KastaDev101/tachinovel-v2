@@ -58,9 +58,11 @@ function interfaceMembers(src: string, name: string): string[] {
   return [...out];
 }
 const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
+/** The `__native` object's Swift: NativeHostAPI.swift plus its extension file (bundle, crypto). */
+const hostApiSwift = (): string => `${read(`${NATIVE}/Core/NativeHostAPI.swift`)}\n${read(`${NATIVE}/Core/NativeHostAPI+Bundle.swift`)}`;
 
 describe('packed sources: where they are packed, read and found', () => {
-  const bundledFn = braceBody(read(`${NATIVE}/Core/NativeHostAPI.swift`), read(`${NATIVE}/Core/NativeHostAPI.swift`).indexOf('static func bundled('));
+  const bundledFn = braceBody(hostApiSwift(), hostApiSwift().indexOf('static func bundled('));
   const swiftEmbedded = sorted([...bundledFn.matchAll(/rel\.hasPrefix\("([\w-]+\/)"\)/g)].map((m) => m[1] as string));
   /** Prefixes the core reads packed files under (core.ts readBundled: host.bundle.read(`<prefix>${rel}`)). */
   const coreReads = sorted([...read('src/core/core.ts').matchAll(/readBundled: \(rel\) => host\.bundle\.read\(`([\w-]+\/)\$\{/g)].map((m) => m[1] as string));
@@ -217,7 +219,7 @@ describe('CoreHost.request names exist in the core', () => {
 });
 
 describe('the native host object: NativeHostAPI.swift vs the Node mock', () => {
-  const swift = read(`${NATIVE}/Core/NativeHostAPI.swift`);
+  const swift = hostApiSwift();
   const make = braceBody(swift, swift.indexOf('func makeObject('));
   const groups = new Map<string, string>(); // key -> builder function
   const rootKeys: string[] = [];

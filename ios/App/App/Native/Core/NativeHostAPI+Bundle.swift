@@ -1,0 +1,74 @@
+//
+//  NativeHostAPI+Bundle.swift — the stateless parts of `__native` (NativeHostAPI.swift): `bundle` (read-only core
+//  files and modules under public/core/ of the web bundle this launch runs) and `crypto` (web update signatures).
+//  Split out so NativeHostAPI's class body stays under SwiftLint's type_body_length.
+//
+//  No `import Capacitor` here (JSValue name clash). JSVal = JavaScriptCore.JSValue.
+//
+
+import CryptoKit
+import Foundation
+@preconcurrency import JavaScriptCore
+
+extension NativeHostAPI {
+    // MARK: - App bundle (read-only core files under public/core/)
+
+    /// core/ of the web bundle this launch runs (the app's, or a web update: WebBundle.swift).
+    private static func bundled(_ rel: String) -> URL? {
+        guard !rel.contains(".."), !rel.hasPrefix("/") else { return nil }
+        // Gallery, manga and anime sources packed into the app file on the PC: always the shipped copy (a web update
+        // doesn't carry them).
+        if rel.hasPrefix("media-sources/") || rel.hasPrefix("manga-sources/") || rel.hasPrefix("anime-sources/") {
+            return WebBundle.embeddedRoot.appendingPathComponent(rel)
+        }
+        return WebBundle.activeRoot.appendingPathComponent("core", isDirectory: true).appendingPathComponent(rel)
+    }
+
+    // MARK: - Crypto (web update signatures, src/core/ota/ota.ts)
+
+    func crypto(in ctx: JSContext) -> JSVal {
+        let o = JSVal(newObjectIn: ctx)!
+        let sha256Hex: @convention(block) (String) -> String = { text in
+            SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        let verifyEd25519: @convention(block) (String, String, String) -> Bool = { publicKey, message, signature in
+            guard let keyData = Data(base64Encoded: publicKey), let signatureData = Data(base64Encoded: signature),
+                  let key = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData) else { return false }
+            return key.isValidSignature(signatureData, for: Data(message.utf8))
+        }
+        set(o, "sha256Hex", fn(sha256Hex))
+        set(o, "verifyEd25519", fn(verifyEd25519))
+        return o
+    }
+
+    func bundle(in ctx: JSContext) -> JSVal {
+        let o = JSVal(newObjectIn: ctx)!
+        let read: @convention(block) (String) -> JSVal = { rel in
+            guard let url = Self.bundled(rel), let s = try? String(contentsOf: url, encoding: .utf8) else { return Self.null() }
+            return Self.string(s)
+        }
+        let loadModule: @convention(block) (String) -> JSVal = { rel in
+            guard let url = Self.bundled(rel), let code = try? String(contentsOf: url, encoding: .utf8) else {
+                Self.raise("Bundled module missing: \(rel)")
+                return Self.null()
+            }
+            let wrapped = "(function (module, exports, require) {" + code + "\n})"
+            // evaluateScript reports a SyntaxError to the context's exceptionHandler (CoreHost's only logs
+            // it) and returns undefined; capture it and rethrow to the caller as the contract requires.
+            let ctx = Self.current()
+            let saved = ctx.exceptionHandler
+            var thrown: JSVal?
+            ctx.exceptionHandler = { _, exception in thrown = exception }
+            let result = ctx.evaluateScript(wrapped, withSourceURL: url)
+            ctx.exceptionHandler = saved
+            if let thrown {
+                ctx.exception = thrown
+                return Self.null()
+            }
+            return result ?? Self.null()
+        }
+        set(o, "read", fn(read))
+        set(o, "loadModule", fn(loadModule))
+        return o
+    }
+}

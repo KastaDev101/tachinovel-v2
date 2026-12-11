@@ -12,7 +12,6 @@
 //  No `import Capacitor` here (JSValue name clash). JSVal = JavaScriptCore.JSValue.
 //
 
-import CryptoKit
 import Foundation
 import ImageIO
 @preconcurrency import JavaScriptCore
@@ -45,19 +44,19 @@ final class NativeHostAPI {
         timers.removeAll()
     }
 
-    // MARK: - Helpers
+    // MARK: - Helpers (internal, not private: NativeHostAPI+Bundle.swift's extension uses them)
 
     /// A Swift @convention(block) closure as an object JSC turns into a JS function.
-    private func fn<T>(_ block: T) -> AnyObject { unsafeBitCast(block, to: AnyObject.self) }
+    func fn<T>(_ block: T) -> AnyObject { unsafeBitCast(block, to: AnyObject.self) }
 
-    private static func current() -> JSContext { JSContext.current() }
+    static func current() -> JSContext { JSContext.current() }
 
-    private static func null() -> JSVal { JSVal(nullIn: current()) }
+    static func null() -> JSVal { JSVal(nullIn: current()) }
 
-    private static func string(_ s: String) -> JSVal { JSVal(object: s, in: current()) }
+    static func string(_ s: String) -> JSVal { JSVal(object: s, in: current()) }
 
     /// Raise a JS exception from inside a block (JSC throws it when the block returns).
-    private static func raise(_ message: String) {
+    static func raise(_ message: String) {
         let ctx = current()
         ctx.exception = JSVal(newErrorFromMessage: message, in: ctx)
     }
@@ -75,7 +74,7 @@ final class NativeHostAPI {
         }
     }
 
-    private func set(_ obj: JSVal, _ name: String, _ value: Any) {
+    func set(_ obj: JSVal, _ name: String, _ value: Any) {
         obj.setObject(value, forKeyedSubscript: name as NSString)
     }
 
@@ -344,67 +343,6 @@ final class NativeHostAPI {
         }
         set(o, "set", fn(setTimer))
         set(o, "clear", fn(clearTimer))
-        return o
-    }
-
-    // MARK: - App bundle (read-only core files under public/core/)
-
-    /// core/ of the web bundle this launch runs (the app's, or a web update: WebBundle.swift).
-    private static func bundled(_ rel: String) -> URL? {
-        guard !rel.contains(".."), !rel.hasPrefix("/") else { return nil }
-        // Gallery, manga and anime sources packed into the app file on the PC: always the shipped copy (a web update
-        // doesn't carry them).
-        if rel.hasPrefix("media-sources/") || rel.hasPrefix("manga-sources/") || rel.hasPrefix("anime-sources/") {
-            return WebBundle.embeddedRoot.appendingPathComponent(rel)
-        }
-        return WebBundle.activeRoot.appendingPathComponent("core", isDirectory: true).appendingPathComponent(rel)
-    }
-
-    // MARK: - Crypto (web update signatures, src/core/ota/ota.ts)
-
-    private func crypto(in ctx: JSContext) -> JSVal {
-        let o = JSVal(newObjectIn: ctx)!
-        let sha256Hex: @convention(block) (String) -> String = { text in
-            SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
-        }
-        let verifyEd25519: @convention(block) (String, String, String) -> Bool = { publicKey, message, signature in
-            guard let keyData = Data(base64Encoded: publicKey), let signatureData = Data(base64Encoded: signature),
-                  let key = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData) else { return false }
-            return key.isValidSignature(signatureData, for: Data(message.utf8))
-        }
-        set(o, "sha256Hex", fn(sha256Hex))
-        set(o, "verifyEd25519", fn(verifyEd25519))
-        return o
-    }
-
-    private func bundle(in ctx: JSContext) -> JSVal {
-        let o = JSVal(newObjectIn: ctx)!
-        let read: @convention(block) (String) -> JSVal = { rel in
-            guard let url = Self.bundled(rel), let s = try? String(contentsOf: url, encoding: .utf8) else { return Self.null() }
-            return Self.string(s)
-        }
-        let loadModule: @convention(block) (String) -> JSVal = { rel in
-            guard let url = Self.bundled(rel), let code = try? String(contentsOf: url, encoding: .utf8) else {
-                Self.raise("Bundled module missing: \(rel)")
-                return Self.null()
-            }
-            let wrapped = "(function (module, exports, require) {" + code + "\n})"
-            // evaluateScript reports a SyntaxError to the context's exceptionHandler (CoreHost's only logs
-            // it) and returns undefined; capture it and rethrow to the caller as the contract requires.
-            let ctx = Self.current()
-            let saved = ctx.exceptionHandler
-            var thrown: JSVal?
-            ctx.exceptionHandler = { _, exception in thrown = exception }
-            let result = ctx.evaluateScript(wrapped, withSourceURL: url)
-            ctx.exceptionHandler = saved
-            if let thrown {
-                ctx.exception = thrown
-                return Self.null()
-            }
-            return result ?? Self.null()
-        }
-        set(o, "read", fn(read))
-        set(o, "loadModule", fn(loadModule))
         return o
     }
 
