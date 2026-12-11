@@ -242,7 +242,8 @@
   pointer-events: none;
 }
 
-/* ===== 4. Tab bar: a section circle + a 5-tab capsule (two floating glass pieces, G2) ===== */
+/* ===== 4. Tab bar: ONE connected glass capsule, the section switcher + 5 tabs, no gap (Kasta 2026-12-11:
+   "all connected ... the bar is the same size ... no gap", like the bar before look A). ===== */
 .tabbar.sb {
   left: calc(var(--tab-inset) + var(--safe-left));
   right: calc(var(--tab-inset) + var(--safe-right));
@@ -257,7 +258,7 @@
 
 .tabbar.sb .sb-row {
   inset: 0;
-  gap: 0;
+  gap: 2px;
   padding: 4px;
   transition:
     opacity 220ms ease,
@@ -277,54 +278,34 @@
   transition: none;
 }
 
-/* The sections row (switcher open, or Settings): one glass capsule. */
-.tabbar.sb .sb-sections {
-  border-radius: calc(var(--tab-h) / 2);
-  background: var(--glass-bg);
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
-  box-shadow: var(--glass-shadow);
-}
-
-/* The tabs row: the circle on the left, the capsule after a 10 pt gap. */
+/* Both rows (tabs, and sections when the switcher is open or in Settings) are the same single glass capsule. */
+.tabbar.sb .sb-sections,
 .tabbar.sb .sb-tabs {
-  padding-left: calc(var(--tab-h) + 10px + 4px);
-}
-
-.tabbar.sb .sb-tabs::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 0 calc(var(--tab-h) + 10px);
   border-radius: calc(var(--tab-h) / 2);
   background: var(--glass-bg);
   -webkit-backdrop-filter: var(--glass-filter);
   backdrop-filter: var(--glass-filter);
   box-shadow: var(--glass-shadow);
-  pointer-events: none;
 }
 
+/* The switcher sits inside the capsule as its first item: grid glyph over the section's name, a hairline after it. */
 .tabbar.sb .sb-switch {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: var(--tab-h);
-  height: var(--tab-h);
-  flex: none;
-  border-radius: 50%;
-  background: var(--glass-bg);
-  -webkit-backdrop-filter: var(--glass-filter);
-  backdrop-filter: var(--glass-filter);
-  box-shadow: var(--glass-shadow);
+  flex: 0.9;
+  border-radius: 27px;
   color: var(--label);
 }
 
-.tabbar.sb .sb-switch::after,
 .tabbar.sb .sb-switch::before {
   display: none;
 }
 
-.tabbar.sb .sb-switch .tabbar-label {
-  display: none;
+.tabbar.sb .sb-switch::after {
+  display: block;
+  top: 14px;
+  bottom: 14px;
+  right: -2px;
+  width: 1px;
+  background: var(--separator);
 }
 
 .tabbar.sb .sb-pill {
@@ -356,12 +337,6 @@
 .tabbar.sb .tabbar-icon > svg {
   width: 23px;
   height: 23px;
-}
-
-.tabbar.sb .sb-switch .tabbar-icon > .icon,
-.tabbar.sb .sb-switch .tabbar-icon > svg {
-  width: 26px;
-  height: 26px;
 }
 
 .tabbar.sb .tabbar-label {
