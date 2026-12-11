@@ -168,6 +168,19 @@ describe('Main sections (PC shell)', () => {
     await shell.page.locator('.section-pane.is-active .tab-pane.is-active[data-tab="library"]').waitFor({ timeout: 10_000 });
   });
 
+  it('a section switch ticks the haptic without giving focus to its hidden switch (VoiceOver would find it)', async () => {
+    // CI 12-11 (AppUITests): WebKit's label activation focused haptic()'s aria-hidden switch, and focused it was in
+    // the accessibility tree as an unlabeled switch on the Settings screens (and took focus from whatever had it).
+    await switchTo('settings');
+    await switchTo('novels');
+    const state = await shell.page.evaluate(() => {
+      const hidden = document.querySelector<HTMLInputElement>('label[aria-hidden="true"] > input[switch]');
+      return { haptic: hidden !== null, focused: hidden !== null && document.activeElement === hidden };
+    });
+    expect(state.haptic, 'haptic() ran (its hidden switch exists)').toBe(true);
+    expect(state.focused, 'the hidden haptic switch holds focus').toBe(false);
+  });
+
   it('ran without page errors', () => {
     expect(shell.pageErrors).toEqual([]);
     expect(shell.consoleErrors.filter((e) => !/403|Failed to load resource|blocked/i.test(e))).toEqual([]);

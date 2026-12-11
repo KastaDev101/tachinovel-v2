@@ -68,9 +68,15 @@ export function installPressManager(): void {
 
 let hapticLabel: HTMLLabelElement | null = null;
 
-/** Light haptic tick on iOS 18+ (clicking a label of a switch input). No-op elsewhere. */
+/**
+ * Light haptic tick on iOS 18+ (clicking a label of a switch input). No-op elsewhere.
+ * WebKit's label activation focuses the switch: that would take focus from whatever had it (a search field loses
+ * its keyboard) and, focused, the aria-hidden switch is exposed to VoiceOver as an unlabeled control (CI 12-11:
+ * "element type 40" at 0,0 after a section switch). Focus goes straight back to where it was.
+ */
 export function haptic(): void {
   try {
+    const before = document.activeElement;
     if (!hapticLabel) {
       hapticLabel = document.createElement('label');
       hapticLabel.className = 'sr-only';
@@ -83,6 +89,11 @@ export function haptic(): void {
       document.body.append(hapticLabel);
     }
     hapticLabel.click();
+    const input = hapticLabel.firstElementChild;
+    if (input instanceof HTMLElement && document.activeElement === input) {
+      input.blur();
+      if (before instanceof HTMLElement && before !== document.body && before.isConnected) before.focus({ preventScroll: true });
+    }
   } catch {
     // ignore
   }
