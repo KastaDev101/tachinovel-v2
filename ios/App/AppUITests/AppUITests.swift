@@ -74,29 +74,22 @@ final class AppUITests: XCTestCase {
             try tapSection("Settings", until: element(label: "Backup & Restore"))
             checkControlsLabeled("Settings section")
             try tap(element(label: "Backup & Restore"), "\"Backup & Restore\"", until: backupRow)
-            // A tap that lands while the action sheet is still animating can close it without choosing Restore…
-            // (CI, 2026-10-07): reopen it from the backup row rather than waiting for a sheet that's gone.
-            var merged = false
-            for attempt in 1...3 where !merged {
-                try tap(backupRow, "the sample backup", timeout: 30, until: app.buttons["Restore…"])
-                if try waitForNative("Restore…", timeout: 20) {
-                    try tapOnce(nativeButton("Restore…"), "native button \"Restore…\"", timeout: 5)
-                    merged = try appears(element(label: "Merge"), timeout: 15)
-                }
-                if !merged { print("UITEST-RETRY restore sheet: attempt \(attempt) didn't reach Merge") }
-            }
-            if !merged { try tapNative("Restore…", until: element(label: "Merge")) }
-            shot("02-restore-sheet")
-            try tap(element(label: "Merge"), "\"Merge\"")
-            // The backup lists the demo source: confirm reinstalling it from its site. (When the step runs
-            // again after a page reload, the source is already installed and the app doesn't ask.) The source
-            // must be back too ("and 1 source"): without it the novel page can't list chapters, and the read
-            // step fails far from the cause (CI 12-11: the site timed out, "Restored 1 novel and 0 sources").
+            // The backup lists the demo source, reinstalled from its site, and it must come back too ("and 1 source"):
+            // without it the novel page can't list chapters, and the read step fails far from the cause. On a fresh CI
+            // simulator the certificate service may not answer a new app for a while (docs/ui-tests.md "Flakiness";
+            // 12-11: "Restored 1 novel and 0 sources" after 3 timeouts): restore again, as the app's own "Try again."
+            // says, at most 3 rounds, 30 s apart.
             let restored = element(containing: "Restored 1 novel and 1 source")
             let anyRestored = element(containing: "Restored 1 novel")
-            if try waitForNative("Install", or: anyRestored, timeout: 30) { try tapNative("Install") }
-            try require(anyRestored, "the restore confirmation", timeout: 60)
-            if !restored.exists { shot("restored-without-source") }
+            for round in 1...3 {
+                try restoreSampleBackup(backupRow, until: anyRestored)
+                if restored.exists { break }
+                shot("restored-without-source-\(round)")
+                if round == 3 { break }
+                print("UITEST-RETRY restore: round \(round) brought the novel back without its source")
+                _ = waitUntilGone(anyRestored, timeout: 10)
+                Thread.sleep(forTimeInterval: 30)
+            }
             try require(restored, "the restore confirmation with the source reinstalled (\"and 1 source\")", timeout: 2)
         }
         shot("03-restored")
@@ -139,6 +132,28 @@ final class AppUITests: XCTestCase {
     /// (alphabetical order), which restores the sample backup it uses.
     func testSystemSheetsAndListenControls() throws {
         try nativeSurfaces()
+    }
+
+    /// The sample backup's row › Restore… › Merge (› Install when the app asks to reinstall the source), until the
+    /// restore's confirmation shows.
+    private func restoreSampleBackup(_ backupRow: XCUIElement, until done: XCUIElement) throws {
+        // A tap that lands while the action sheet is still animating can close it without choosing Restore…
+        // (CI, 2026-10-07): reopen it from the backup row rather than waiting for a sheet that's gone.
+        var merged = false
+        for attempt in 1...3 where !merged {
+            try tap(backupRow, "the sample backup", timeout: 30, until: app.buttons["Restore…"])
+            if try waitForNative("Restore…", timeout: 20) {
+                try tapOnce(nativeButton("Restore…"), "native button \"Restore…\"", timeout: 5)
+                merged = try appears(element(label: "Merge"), timeout: 15)
+            }
+            if !merged { print("UITEST-RETRY restore sheet: attempt \(attempt) didn't reach Merge") }
+        }
+        if !merged { try tapNative("Restore…", until: element(label: "Merge")) }
+        shot("02-restore-sheet")
+        try tap(element(label: "Merge"), "\"Merge\"")
+        // (When the step runs again after a page reload, the source is already installed and the app doesn't ask.)
+        if try waitForNative("Install", or: done, timeout: 30) { try tapNative("Install") }
+        try require(done, "the restore confirmation", timeout: 90)
     }
 
     private func readChapterOne() throws {

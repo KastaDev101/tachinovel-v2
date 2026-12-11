@@ -80,34 +80,53 @@ if ! site_up; then
 fi
 trap 'kill $SERVER 2>/dev/null || sudo kill $SERVER 2>/dev/null || true' EXIT
 
-# --- First HTTPS connection from the simulator, before the app's ---
-# On a freshly booted CI simulator the first HTTPS connections hung for 35-50 s and never reached the site (12-11:
-# the restore's source reinstall timed out 3 times, "Restored 1 novel and 0 sources", and the novel page had no
-# chapters). Safari in the simulator opens the site once (same resolver and trust store as the app) and the script
-# waits for its request in the fixture log, so the app starts on a warm simulator; the time it took is printed.
-before=$(grep -c "GET /spec.json" "$OUT/fixture-site.log" || true)
-start=$(date +%s)
-xcrun simctl openurl "$UDID" "https://$SITE_HOST/spec.json" || echo "::warning::simctl openurl failed"
-warm=""
-for _ in $(seq 1 240); do
-  if [ "$(grep -c "GET /spec.json" "$OUT/fixture-site.log" || true)" -gt "$before" ]; then warm=yes; break; fi
-  sleep 0.5
-done
-if [ -n "$warm" ]; then
-  echo "Simulator reached the fixture site over HTTPS after $(( $(date +%s) - start )) s"
-else
-  echo "::warning title=Simulator network::the simulator's first HTTPS request did not reach the fixture site within 120 s"
-fi
-xcrun simctl terminate "$UDID" com.apple.mobilesafari 2>/dev/null || true
-
 # --- Sample backup (synthetic) ---
 node tools/ui-fixtures.ts backup www "$OUT/sample-backup.json"
 export TEST_RUNNER_TACHI_UITEST_BACKUP
 TEST_RUNNER_TACHI_UITEST_BACKUP="$(cat "$OUT/sample-backup.json")"
 
-# --- Build and run ---
+# --- Build ---
 set +e
-xcodebuild test -project ios/App/App.xcodeproj -scheme AppUITests -configuration Debug \
+xcodebuild build-for-testing -project ios/App/App.xcodeproj -scheme AppUITests -configuration Debug \
+  -destination "id=$UDID" -derivedDataPath build/DerivedData-ui \
+  CODE_SIGNING_ALLOWED=NO > "$OUT/xcodebuild-ui-build.log" 2>&1
+STATUS=$?
+set -e
+if [ $STATUS -ne 0 ]; then
+  grep -E "error:|\*\* (TEST|BUILD)" "$OUT/xcodebuild-ui-build.log" | tail -40 || true
+  exit $STATUS
+fi
+
+# --- A certificate service that answers new apps, before the app's first HTTPS request ---
+# A fresh CI simulator's trustd downloads a trust store asset, restarts itself for it and rebuilds its revocation
+# database (valid.apple.com); while it waits to exit for the new asset ("Will exit when clean") a process that is new
+# to it can get no TLS trust answer for minutes. 12-11: the app's first requests to the fixture site stopped at
+# "asked to evaluate TLS Trust" for 15 s each, 3 tries, with trustd idle, so the restore brought the novel back
+# without its source and the novel page had no chapters. The build above covers most of that window; then Safari
+# (a new client too: same resolver and trust store as the app) opens the site, again every 60 s, until its request
+# shows in the fixture log (at most 10 min); the time it took is printed.
+before=$(grep -c "GET /spec.json" "$OUT/fixture-site.log" || true)
+start=$(date +%s)
+warm=""
+for attempt in $(seq 1 10); do
+  xcrun simctl terminate "$UDID" com.apple.mobilesafari 2>/dev/null || true
+  xcrun simctl openurl "$UDID" "https://$SITE_HOST/spec.json?probe=$attempt" || echo "::warning::simctl openurl failed"
+  for _ in $(seq 1 120); do
+    if [ "$(grep -c "GET /spec.json" "$OUT/fixture-site.log" || true)" -gt "$before" ]; then warm=yes; break; fi
+    sleep 0.5
+  done
+  [ -n "$warm" ] && break
+done
+if [ -n "$warm" ]; then
+  echo "Simulator reached the fixture site over HTTPS after $(( $(date +%s) - start )) s (Safari try $attempt)"
+else
+  echo "::warning title=Simulator network::Safari in the simulator did not reach the fixture site over HTTPS within 10 min"
+fi
+xcrun simctl terminate "$UDID" com.apple.mobilesafari 2>/dev/null || true
+
+# --- Run ---
+set +e
+xcodebuild test-without-building -project ios/App/App.xcodeproj -scheme AppUITests -configuration Debug \
   -destination "id=$UDID" -derivedDataPath build/DerivedData-ui \
   -resultBundlePath "$OUT/AppUITests.xcresult" \
   CODE_SIGNING_ALLOWED=NO > "$OUT/xcodebuild-ui.log" 2>&1
