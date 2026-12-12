@@ -18,7 +18,7 @@ import { Sheet } from '@v1/ui/components/sheet.tsx';
 import { attachLongPress } from '@v1/ui/lib/gestures.ts';
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
-import { type AnimeDetailsResult, type AnimeEntry, type AnimeEpisodeWithState, type AnimeQuality, type AnimeSeriesPrefs, type AnimeSettings } from '../../core/anime/contract.ts';
+import { type AnimeDetailsResult, type AnimeEntry, type AnimeEpisodeWithState, type AnimeFranchise, type AnimeFranchiseItem, type AnimeQuality, type AnimeSeriesPrefs, type AnimeSettings } from '../../core/anime/contract.ts';
 import { resumeEpisode } from '../../core/anime/playback.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { AnimeTile, entryLine, FORMAT_LABEL, isRemovedTitle, minutes, nameOf, Poster, ProgressBar, relSeconds, STATUS_LABEL, useAsync } from './common.tsx';
@@ -31,6 +31,25 @@ import { estimateDownloadBytes } from './download-size.ts';
 import { playEpisode } from './player.ts';
 import { addRange, invertKeys } from '../shell/select-range.ts';
 
+
+/**
+ * A season picker line: "Season 2", "Season 3 · Part 2", "Season 4 · The Final Season", "Movie · The Last Attack".
+ * The label alone when the title says nothing more.
+ */
+export function seasonPickLabel(it: Pick<AnimeFranchiseItem, 'kind' | 'label' | 'detail'>): string {
+  const norm = (t: string): string => t.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  let detail = it.detail.trim();
+  if (it.kind === 'season' && norm(detail).startsWith(norm(it.label))) detail = detail.slice(it.label.length).replace(/^[\s:\-–—,]+/, '');
+  if (it.kind !== 'season') detail = detail.replace(/^(?:the\s+)?(?:movie|ova|oad|special|specials)\b[\s:\-–—]*/i, '');
+  return detail && norm(detail) !== norm(it.label) ? `${it.label} · ${detail}` : it.label;
+}
+
+const PICK_GROUPS: { kind: AnimeFranchiseItem['kind']; name: string }[] = [
+  { kind: 'season', name: 'Seasons' },
+  { kind: 'movie', name: 'Movies' },
+  { kind: 'ova', name: 'OVAs' },
+  { kind: 'special', name: 'Specials' },
+];
 
 /** A download's progress ring (the manga rows' look). */
 function DlRing(props: { fraction: number }): VNode {
@@ -50,6 +69,18 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
   const details = useAsync(() => animeCall<AnimeDetailsResult>('anime.details', { sourceId: props.sourceId, key }), [id]);
   const episodes = useAsync(() => animeCall<AnimeEpisodeWithState[]>('anime.episodes', { sourceId: props.sourceId, key }), [id]);
   const prefs = useAsync(() => animeCall<AnimeSeriesPrefs>('anime.prefs.get', { sourceId: props.sourceId, key }), [id]);
+  // One show, not seven: its seasons, movies and specials (anime/franchise.ts), in order, for the picker. The page
+  // opens on the season being watched (the one watched last, else the library's), once.
+  const franchiseVersion = animeVersion.value;
+  const franchise = useAsync(() => animeCall<AnimeFranchise>('anime.franchise', { sourceId: props.sourceId, key: props.animeKey }), [props.sourceId, props.animeKey, franchiseVersion]);
+  const jumped = useRef(false);
+  useEffect(() => {
+    const f = franchise.data;
+    if (jumped.current || !f) return;
+    jumped.current = true;
+    if (f.current !== key && f.items.some((i) => i.key === f.current)) setKey(f.current);
+  }, [franchise.data]);
+  const parts = franchise.data && franchise.data.items.length > 1 ? franchise.data : null;
   const [expanded, setExpanded] = useState(false);
   const [desc, setDesc] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -71,7 +102,8 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
   const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
 
   const d: Partial<AnimeDetailsResult> & Pick<AnimeEntry, 'key' | 'title' | 'ids'> = details.data ?? (key === props.animeKey ? props.preview : undefined) ?? { key, title: {}, ids: {} };
-  const name = nameOf(d.title);
+  // The show's name when this is one part of it (the picker says which part).
+  const name = parts?.name || nameOf(d.title);
   const inLib = animeLibraryKeys.value.has(id);
   const list = episodes.data ?? [];
   const resume = useMemo(() => resumeEpisode(list), [list]);
@@ -135,7 +167,7 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
   /** The sheet's kind, kept while it slides away (title and button don't flip). */
   const [listKind, setListKind] = useState<'add' | 'change'>('add');
   /** The show's list now (the library's copy is the freshest; the details answer as it loaded). */
-  const curList = animeLibrary.value?.find((e) => e.sourceId === props.sourceId && e.key === key)?.list ?? details.data?.list;
+  const curList = animeLibrary.value?.find((e) => e.sourceId === props.sourceId && (e.key === key || e.members?.includes(key) || e.group?.keys.includes(key)))?.list ?? details.data?.list;
   // The list picker lives in ui-anime-more.js: fetch it now, so Add to Library opens without a spinner.
   useEffect(() => animeMoreScript.prefetch(), []);
 
@@ -559,7 +591,41 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
         </div>
       )}
       <div class="an-eps-head">
-        {d.seasons && d.seasons.length > 1 ? (
+        {parts ? (
+          <label class="an-season tap tap-dim" data-testid="anime-season-picker">
+            <span class="ellipsis" data-testid="anime-season-current">{(() => {
+              const cur = parts.items.find((s) => s.key === key);
+              return cur ? seasonPickLabel(cur) : 'Season';
+            })()}</span>
+            <Icon name="chevron.down" size={12} />
+            <select
+              class="row-select-native"
+              value={key}
+              aria-label="Season"
+              onChange={(e) => {
+                setKey(e.currentTarget.value);
+                setExpanded(false);
+              }}
+            >
+              {PICK_GROUPS.map((g) => {
+                const items = parts.items.filter((i) => i.kind === g.kind);
+                if (items.length === 0) return null;
+                const options = items.map((s) => (
+                  <option key={s.key} value={s.key}>
+                    {seasonPickLabel(s)}
+                    {s.watched ? ` (${s.episodes && s.watched >= s.episodes ? 'watched' : `${s.watched} watched`})` : ''}
+                  </option>
+                ));
+                // Only seasons: a plain list; seasons and movies/specials: one heading each.
+                return parts.items.every((i) => i.kind === 'season') ? options : (
+                  <optgroup key={g.kind} label={g.name}>
+                    {options}
+                  </optgroup>
+                );
+              })}
+            </select>
+          </label>
+        ) : d.seasons && d.seasons.length > 1 ? (
           <label class="an-season tap tap-dim" data-testid="anime-season-picker">
             <span class="ellipsis">{(() => {
               const cur = d.seasons.find((s) => s.key === key);
@@ -617,7 +683,11 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
         <section class="an-shelf">
           <h2 class="an-shelf-title">More Like This</h2>
           <div class="an-hrow hscroll">
-            {d.recommendations.map((r) => (
+            {d.recommendations.filter((r, i, all) => {
+              // One tile per show: not this show's own seasons, not two seasons of the same other show.
+              if (parts?.items.some((p) => p.key === r.key)) return false;
+              return !r.group || all.findIndex((x) => x.group?.id === r.group?.id) === i;
+            }).map((r) => (
               <AnimeTile key={r.key} item={{ id: r.key, entry: r, sub: entryLine(r) }} libraryKey={`${props.sourceId}\u0001${r.key}`} onOpen={() => pushV2({ name: 'anime', to: { screen: 'series', sourceId: props.sourceId, key: r.key, preview: r } })} />
             ))}
           </div>

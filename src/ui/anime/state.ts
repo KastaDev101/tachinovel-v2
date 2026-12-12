@@ -28,4 +28,14 @@ export const animeNewEpisodes = signal(0);
 /** Bumped when watch progress or the library changed (Updates / History / series pages reload when shown). */
 export const animeVersion = signal(0);
 
-export const animeLibraryKeys = computed(() => new Set((animeLibrary.value ?? []).map((e) => `${e.sourceId}\u0001${e.key}`)));
+/**
+ * Every title the library covers: each entry's own key, the seasons it folded in (`members`) and the other known
+ * seasons of its show (`group.keys`), so a tile of any season of a library show shows the "in library" mark.
+ */
+export const animeLibraryKeys = computed(() => {
+  const out = new Set<string>();
+  for (const e of animeLibrary.value ?? []) {
+    for (const k of [e.key, ...(e.members ?? []), ...(e.group?.keys ?? [])]) out.add(`${e.sourceId}\u0001${k}`);
+  }
+  return out;
+});

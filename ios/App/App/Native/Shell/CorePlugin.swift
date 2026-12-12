@@ -247,11 +247,14 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     return out
                 }
                 let skipped = saved.skipped.map { skip -> [String: Any] in
-                    ["name": skip.name, "code": skip.code, "message": skip.message]
+                    ["name": skip.name, "code": skip.code, "message": skip.message, "detail": skip.detail]
                 }
                 call.resolve(["dir": saved.dir, "files": files, "skipped": skipped])
             case .failure(let problem):
-                call.reject(problem.message, problem.code)
+                // detail (step, stream kind, HTTP status, native error…) arrives as the rejection's data.detail
+                // (the page's Download Problems list, src/ui/media/download-problems.ts).
+                let data: [String: Any]? = problem.detail.isEmpty ? nil : ["detail": problem.detail]
+                call.reject(problem.message, problem.code, nil, data)
             }
         })
     }

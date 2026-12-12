@@ -14,6 +14,7 @@ import { openSection } from '../shell/sections.ts';
 import { DemoNote } from './common.tsx';
 import { demoChosen, loadMangaLibrary, loadMangaSources, mangaLibrary, setDemoSources } from './data.ts';
 import { MangaSourcesSection } from './sources-settings.tsx';
+import { BrowseTabsSection } from './browse-tabs-settings.tsx';
 import { MODE_LABEL, mangaPrefs, setMangaPrefs } from './prefs.ts';
 import { readerStore, resetSeriesSettings } from './reader-prefs.ts';
 import { MangaDownloadSettings } from './downloads-screen.tsx';
@@ -94,6 +95,7 @@ export function MangaSettingsScreen(): VNode {
         </Section>
         <UpdateChecksSection section="manga" testPrefix="mangaset" categories={(mangaLibrary.value?.categories ?? []).map((c) => ({ id: c.id, name: c.name }))} />
         <MangaDownloadSettings />
+        <BrowseTabsSection />
         <MangaSourcesSection />
         <Section header="Demo" footer="Demo Sources: three made-up sources with generated pages, for trying the reader. No site is contacted.">
           <SwitchRow title="Demo Sources" checked={demoChosen.value} onChange={setDemoSources} testId="mangaset-demo" />

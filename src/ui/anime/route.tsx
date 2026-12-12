@@ -2,7 +2,8 @@
 import type { VNode } from 'preact';
 import type { AnimeTo } from '../shell/route-types.ts';
 import { AnimeSourceScreen } from './browse.tsx';
-import { AnimeGenreScreen, AnimeSearchScreen } from './discover.tsx';
+import { AnimeFeedScreen, AnimeGenreScreen, AnimeSearchScreen } from './discover.tsx';
+import { AnimeGenresScreen } from './genres.tsx';
 import { AnimeUpdatesScreen } from './lists.tsx';
 import { AnimeListsScreen, AnimeMigrateScreen } from './more.tsx';
 import { AnimeSeriesScreen } from './series.tsx';
@@ -18,6 +19,10 @@ export function AnimeRoute({ to }: { to: AnimeTo }): VNode {
       return <AnimeSearchScreen {...(to.query !== undefined ? { query: to.query } : {})} />;
     case 'genre':
       return <AnimeGenreScreen genre={to.genre} />;
+    case 'genres':
+      return <AnimeGenresScreen />;
+    case 'feed':
+      return <AnimeFeedScreen kind={to.kind} title={to.title} />;
     case 'updates':
       return <AnimeUpdatesScreen />;
     case 'lists':

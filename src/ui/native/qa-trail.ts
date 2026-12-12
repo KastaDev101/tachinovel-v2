@@ -21,7 +21,10 @@ function describeAnime(to: AnimeTo): string {
     case 'search':
     case 'updates':
     case 'lists':
+    case 'genres':
       return `anime: ${to.screen}`;
+    case 'feed':
+      return `anime: feed ${to.kind}`;
     case 'genre':
       return `anime: genre ${to.genre}`;
     case 'series':
@@ -46,6 +49,8 @@ export function describeRoute(r: Route | V2Route): string {
       return `mangaReader: ${r.title ?? r.key} › ${r.chapterKey} (${r.sourceId})`;
     case 'mangaMigrate':
       return `mangaMigrate: ${r.key} (${r.sourceId})`;
+    case 'mangaBrowseTab':
+      return `mangaBrowseTab: ${r.tab}`;
     case 'mangaSearch': // no query text
     case 'mangaGenre':
     case 'mangaDownloads':
@@ -53,6 +58,8 @@ export function describeRoute(r: Route | V2Route): string {
     case 'mangaCategories':
     case 'mangaUpdates':
     case 'mangaMigrateAll':
+    case 'mangaSources':
+    case 'novelSources':
     case 'settingsNovels':
     case 'settingsManga':
     case 'settingsAnime':

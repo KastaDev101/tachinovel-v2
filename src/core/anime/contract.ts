@@ -71,6 +71,70 @@ export interface AnimeEntry {
   nextAiring?: { episode: number; at: number };
   /** Its genres when the list gives them (genre grids keep an entry only if they name the genre). */
   genres?: string[];
+  /** The site's own grouping of a show's seasons (anime site 1: show_cluster_id/position), when its list says. */
+  cluster?: { id: string; position?: number };
+  /** In a related list: how it relates (AniList's words: SEQUEL, PREQUEL, PARENT, SIDE_STORY, ...). */
+  relation?: string;
+  /** Added by the engine: the show this title is one season/movie of, when it is one of several (franchise.ts). */
+  group?: AnimeGroupTag;
+}
+
+/**
+ * How seasons were put together into one show (anime/franchise.ts; strongest first): the site's own grouping, its
+ * season list, the library's earlier merge, a shared TVDB / TMDB id, a sequel/prequel movie or OVA, or (fallback)
+ * the same title once season words are stripped.
+ */
+export type AnimeGroupBasis = 'site' | 'seasons' | 'library' | 'tvdb' | 'tmdb' | 'relation' | 'title';
+
+/** The show a title belongs to: one tile in Browse, search, genres, recommendations and the library. */
+export interface AnimeGroupTag {
+  /** Stable while the same seasons are in it; the screens de-duplicate on `keys` (works across pages too). */
+  id: string;
+  /** The show's name (its first season's title without season words). */
+  name: string;
+  /** The weakest evidence the grouping needed (see AnimeGroupBasis). */
+  by: AnimeGroupBasis;
+  /** Seasons, movies and specials known so far. */
+  count: number;
+  /** Of those, TV seasons (the rest are movies, OVAs and specials): the tile line says "3 Seasons · Movie". */
+  seasons: number;
+  /** Movies, OVAs and specials. */
+  extras: number;
+  /** Their keys (same source; at most 60). */
+  keys: string[];
+}
+
+export type AnimeSeasonKind = 'season' | 'movie' | 'ova' | 'special';
+
+/** One item of a series page's season picker. */
+export interface AnimeFranchiseItem {
+  key: string;
+  title: AnimeTitle;
+  cover?: string;
+  year?: number;
+  format?: AnimeFormat;
+  kind: AnimeSeasonKind;
+  /** "Season 2", "Movie", "OVA", "Special". */
+  label: string;
+  /** What sets it apart from the show's name ("The Final Season Part 2", "Mugen Train"); may be empty. */
+  detail: string;
+  episodes?: number;
+  /** How it was tied to the show. */
+  by: AnimeGroupBasis;
+  /** Episodes watched in it (this phone's progress). */
+  watched: number;
+  /** Last watched (epoch ms). */
+  lastAt?: number;
+}
+
+/** anime.franchise: a show's seasons, movies and specials, in picker order, and the one being watched. */
+export interface AnimeFranchise {
+  id: string;
+  name: string;
+  by: AnimeGroupBasis;
+  /** The season to open on: the one watched last, else the library's, else the one asked for. */
+  current: string;
+  items: AnimeFranchiseItem[];
 }
 
 export interface AnimeSeasonLink {
@@ -377,6 +441,14 @@ export interface AnimeLibraryEntry {
   nextEpisode?: number;
   nextProgress?: number;
   nextAiring?: { episode: number; at: number };
+  /** Other seasons of the same show folded into this entry (their progress stays under their own keys). */
+  members?: string[];
+  /** How the folded seasons were tied to it. */
+  mergedBy?: AnimeGroupBasis;
+  /** The site's own show grouping (kept so a restore on another phone groups the same way). */
+  cluster?: { id: string; position?: number };
+  /** Added when read (never saved): the show it is part of. */
+  group?: AnimeGroupTag;
 }
 
 export interface AnimeLibrary {
@@ -439,6 +511,9 @@ export interface AnimeHistoryEntry {
   position: number;
   duration: number;
   at: number;
+  /** Added when read (never saved): the show it is part of and which part ("Season 2", "Movie"). */
+  group?: AnimeGroupTag;
+  part?: string;
 }
 
 export interface AnimeUpdateEntry extends AnimeAiring {
@@ -590,8 +665,11 @@ export interface AnimeEpisodeWithState extends AnimeEpisode {
 }
 
 export interface AnimeDetailsResult extends AnimeDetails {
+  /** This show is in the library (this season, or another season of it the library folded in). */
   inLibrary: boolean;
   list?: AnimeList;
+  /** The library entry's key when another season of the show holds it (Change List / Remove use it). */
+  libraryKey?: string;
 }
 
 /** The core's anime.* methods (core.ts V2Methods extends this). Personal flavor only. */
@@ -608,6 +686,10 @@ export interface AnimeMethods {
   'anime.list': { args: { sourceId: string; query?: string; next?: string; filters?: AnimeFilters }; result: AnimePage<AnimeEntry> };
   'anime.schedule': { args: { sourceId: string; week?: number }; result: AnimeAiring[] };
   'anime.details': { args: { sourceId: string; key: string }; result: AnimeDetailsResult };
+  /** The show's seasons, movies and specials (season picker) and the one being watched (franchise.ts). */
+  'anime.franchise': { args: { sourceId: string; key: string }; result: AnimeFranchise };
+  /** The show each title belongs to ("<sourceId>\u0001<key>" refs; History, Continue Watching, Downloads), with its part. */
+  'anime.groupsOf': { args: { refs: string[] }; result: Record<string, { group?: AnimeGroupTag; part?: string }> };
   /** Idle prefetch of details + episode list of the tiles on screen (at most 4; core net/prefetch.ts, lowest priority). */
   'anime.prefetch': { args: { sourceId: string; scope?: string; kind: 'series'; keys: string[] }; result: { queued: number } };
   'anime.episodes': { args: { sourceId: string; key: string }; result: AnimeEpisodeWithState[] };

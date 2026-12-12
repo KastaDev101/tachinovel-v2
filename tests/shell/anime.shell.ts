@@ -115,16 +115,16 @@ describe('Anime (PC shell, demo sources)', () => {
     await b.getByTestId('anime-row-latest').waitFor({ timeout: 5000 });
     await b.getByTestId('anime-row-top').waitFor({ timeout: 5000 });
     await b.getByTestId('anime-genres').waitFor({ timeout: 5000 });
-    // Liked genres lead the chips.
-    expect((await b.locator('[data-testid="discover-genre-chip"]').allTextContents()).slice(0, 2)).toEqual(['Action', 'Fantasy']);
+    // Genres are picture cards (genre-browse.tsx); liked genres lead.
+    expect((await b.locator('[data-testid="anime-genres"] [data-testid="genre-card"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-genre')))).slice(0, 2)).toEqual(['Action', 'Fantasy']);
     expect(await b.locator('[data-testid^="anime-source-"], [data-testid="anime-add-source"]').count()).toBe(0);
     await shell.page.waitForTimeout(500);
     await snap('browse');
   });
 
-  it('a genre chip opens a grid merged from both sites', async () => {
+  it('a genre card opens a grid merged from both sites', async () => {
     const b = pane('browse');
-    await b.locator('[data-testid="discover-genre-chip"][data-genre="Horror"]').click();
+    await b.locator('[data-testid="anime-genres"] [data-testid="genre-card"][data-genre="Horror"]').click();
     const g = top().getByTestId('screen-anime-genre');
     await g.waitFor({ timeout: 5000 });
     const grid = g.getByTestId('anime-genre-grid');

@@ -34,6 +34,8 @@ import { createFanout } from '../discover/fanout.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { COLS, everythingNote, gridRowHeight, headerStep, pillSwipe, type HeaderState } from './browse-header.ts';
 import { mangaBrowseGroup, setMangaBrowseGroup } from './browse-group.ts';
+import { mangaTabOverrides } from './browse-tabs.ts';
+import { MangaSourcesRow } from './sources-list.tsx';
 import { DemoNote, useMangaReselect } from './common.tsx';
 import { loadMangaLibrary, loadMangaSources, mangaCall, mangaEnabledSources, mangaLibrary, mangaSources, mangaVersion } from './data.ts';
 import { DONE_EMPTY, GridTile, type Grid, type Home, idOf, listingFor, list, loadHome, LOADING, MangaTile, openTile, resume, resumeReading, ResumeTile, type Tile, useMergedGrid } from './discover.tsx';
@@ -315,6 +317,8 @@ function GroupFeed(props: FeedProps): VNode {
             <GenreChips genres={home.genres} onPick={(g) => pushV2({ name: 'mangaGenre', genre: g })} testId="manga-genres" />
           </div>
         )}
+        {/* Like ERO › Home: this tab's sources as cards (tap = that source on its own), See All = every source. */}
+        <MangaSourcesRow title={general ? 'Sources' : `Sources in ${label}`} sources={sources} />
         <section class="mg-everything" data-everything data-testid="manga-everything" aria-label={`Everything in ${label}`}>
           <div class="dc-row-head">
             <h2 class="dc-row-title">Everything in {label}</h2>
@@ -359,8 +363,10 @@ function SortButton(props: { sort: Sort; onClick: () => void; testId: string }):
 export function MangaBrowseScreen(): VNode {
   const visible = mangaEnabledSources.value;
   const installed = mangaSources.value;
-  const groups = browseGroups(visible ?? []);
-  const group = effectiveGroup(mangaBrowseGroup.value, visible ?? []);
+  // Settings › Manhwa › Browse Tabs: the owner's changes to which sources feed which tab.
+  const tabs = mangaTabOverrides.value;
+  const groups = browseGroups(visible ?? [], tabs);
+  const group = effectiveGroup(mangaBrowseGroup.value, visible ?? [], tabs);
   const adult = mangaPrefs.value.adult;
   const scroller = useRef<HTMLDivElement>(null);
   useMangaReselect('browse', scroller);
@@ -551,11 +557,12 @@ export function MangaBrowseScreen(): VNode {
     body = (
       <>
         {feeds.map((g) => {
-          const srcs = sourcesForBrowse(visible, g);
+          const srcs = sourcesForBrowse(visible, g, false, tabs);
           return srcs.length === 0 ? (
             <div key={g} class={`mg-feed${g === group ? ' is-active' : ''}`} data-testid="manga-feed" data-group={g}>
               <div class="dc-state">
-                <EmptyState icon="book" title={`No ${GROUP_LABEL[g]} Sources`} message="Turn one on in Settings › Manhwa, or pick another group above." action={{ label: 'Open Manhwa Settings', onClick: () => pushV2({ name: 'settingsManga' }) }} testId="manga-browse-group-empty" />
+                {/* Every source of this tab is out (Settings › Manhwa › Browse Tabs) or off: its settings say which feed it. */}
+                <EmptyState icon="book" title={`No Sources in ${GROUP_LABEL[g]}`} message={`Every source is out of the ${GROUP_LABEL[g]} tab or turned off. Choose which sources feed it, or pick another tab above.`} action={{ label: `Choose ${GROUP_LABEL[g]} Sources`, onClick: () => pushV2({ name: 'mangaBrowseTab', tab: g }) }} testId="manga-browse-group-empty" />
               </div>
             </div>
           ) : (

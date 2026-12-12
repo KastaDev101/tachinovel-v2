@@ -160,6 +160,9 @@ describe('backup → wipe → restore, every section (built core)', () => {
       await a.call('manga.progress.mark', { sourceId: 'qa.manga', key: 'a', chapters: [{ key: 'c1', number: 1 }], read: true });
       await a.call('manga.bookmarks.set', { sourceId: 'qa.manga', key: 'a', chapterKeys: ['c1'], on: true });
       await a.call('manga.sources.setEnabled', { sourceId: 'qa.other', on: false });
+      // Settings › Manhwa › Browse Tabs: one source added to a tab, one taken out
+      await a.call('manga.browseTabs.set', { tab: 'romance', sourceId: 'qa.manga', on: true });
+      await a.call('manga.browseTabs.set', { tab: 'general', sourceId: 'qa.manga', on: false });
       await a.call('updates.sections.set', { section: 'manga', settings: { enabled: true, wifiOnly: false } });
       await a.call('manga.downloads.settings', { wifiOnly: false, deleteAfterRead: 'read' });
       // Anime: library on a list, progress, bookmarks, history, prefs, settings, update settings, source switch
@@ -192,7 +195,7 @@ describe('backup → wipe → restore, every section (built core)', () => {
       await b.call('media.flush');
       const after = snapshot(b.dir);
       // the snapshot really holds every section (a guard against a test that compares nothing)
-      for (const k of ['synced/manga/library.json', 'synced/manga/progress.json', 'synced/manga/history.json', 'synced/manga/sources-off.json', 'synced/manga/update-settings.json', 'synced/manga/download-settings.json', 'synced/anime/library.json', 'synced/anime/progress.json', 'synced/anime/prefs.json', 'synced/anime/settings.json', 'synced/anime/sources-off.json', 'synced/novels/update-settings.json', 'local/media/state.json', 'local/media/saved.json', 'local/media/prefs.json'])
+      for (const k of ['synced/manga/library.json', 'synced/manga/progress.json', 'synced/manga/history.json', 'synced/manga/sources-off.json', 'synced/manga/browse-tabs.json', 'synced/manga/update-settings.json', 'synced/manga/download-settings.json', 'synced/anime/library.json', 'synced/anime/progress.json', 'synced/anime/prefs.json', 'synced/anime/settings.json', 'synced/anime/sources-off.json', 'synced/novels/update-settings.json', 'local/media/state.json', 'local/media/saved.json', 'local/media/prefs.json'])
         expect([...before.keys()], k).toContain(k);
       const missing: string[] = [];
       for (const [k, v] of before) {
@@ -203,6 +206,7 @@ describe('backup → wipe → restore, every section (built core)', () => {
       // and the screens read it back
       expect((await b.call<{ entries: { key: string }[]; categories: string[] }>('manga.library.get')).categories).toEqual(['Fav', 'Reading', 'Later']);
       expect(await b.call('manga.sources.disabled')).toContain('qa.other');
+      expect(await b.call('manga.browseTabs.get')).toEqual({ romance: { 'qa.manga': true }, general: { 'qa.manga': false } });
     } finally {
       b.dispose();
       rmSync(dataDir, { recursive: true, force: true });

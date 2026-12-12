@@ -70,8 +70,16 @@ export function AnimeSourceScreen(props: { sourceId: string; query?: string }): 
       if (n !== seq.current) return;
       setItems((old) => {
         const base = reset || !old ? [] : old;
-        const seen = new Set(base.map((e) => e.key));
-        return [...base, ...page.items.filter((e) => !seen.has(e.key))];
+        // One tile per show: a season of a show already on screen (any page) is skipped (anime/franchise.ts tags).
+        const seen = new Set(base.flatMap((e) => [e.key, ...(e.group?.keys ?? [])]));
+        const out = [...base];
+        for (const e of page.items) {
+          if (seen.has(e.key) || e.group?.keys.some((k) => seen.has(k))) continue;
+          out.push(e);
+          seen.add(e.key);
+          for (const k of e.group?.keys ?? []) seen.add(k);
+        }
+        return out;
       });
       setNext(page.hasNext && page.next ? page.next : null);
       setError(null);

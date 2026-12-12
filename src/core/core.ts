@@ -47,6 +47,7 @@ import { readExtras, restoredList, withExtras, type BackupExtras } from './backu
 import { ALL_BACKUP_UI_KEYS } from './backup/ui-keys.ts';
 import { SourceSwitches } from './source-switches.ts';
 import { TrialVerdicts, type TrialVerdict } from './trial-verdicts.ts';
+import { BrowseTabs, type BrowseTab, type TabOverrides } from './browse-tabs.ts';
 import { type FollowEntry, type GenresResult, type HistoryEntry, type MediaHostLib, type MediaListPage, type ListPage, type MixPage, type MixPart, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, type EnhanceCleanup, MediaService, type MediaSourceInfo, type HomeFeedPage, type HomeFollow, type HomeWatch } from './media/service.ts';
 import { createRenderQueue } from './render-queue.ts';
 import { HttpCache } from './net/http-cache.ts';
@@ -266,6 +267,10 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'manga.trial.verdicts': { args: void; result: Record<string, TrialVerdict> };
   /** Keep (turns the source on) / Drop (turns it off: Browse and search skip it) / null (undecided, switch unchanged). */
   'manga.trial.set': { args: { sourceId: string; verdict: TrialVerdict | null }; result: { verdicts: Record<string, TrialVerdict>; disabled: string[] } };
+  /** Settings › Manhwa › Browse Tabs: the owner's changes to which sources feed which Browse tab (tab → source id → in/out). Synced, in backups. */
+  'manga.browseTabs.get': { args: void; result: TabOverrides };
+  /** One source in one tab (on: true / false = in / out, null = its default), or `reset` a whole tab to its defaults. */
+  'manga.browseTabs.set': { args: { tab: BrowseTab; sourceId?: string; on?: boolean | null; reset?: boolean }; result: TabOverrides };
 }
 
 /** iCloud (entitled builds), the app's Documents folder (free sideload, shown in Files), or device-only. */
@@ -671,6 +676,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     return { refreshHours: refreshHours(plans, platform.now()) };
   };
   const mangaTrial = new TrialVerdicts(platform.synced, (line) => platform.log('info', line));
+  const mangaTabs = new BrowseTabs(platform.synced);
   // One log line per launch with the verdicts so far (the coordinator reads them from app.log).
   if (__FLAVOR__ === 'personal') void mangaTrial.get().catch(() => undefined);
   // The file a backup.preview / backup.restore picked (v1 reads it itself; v2 reads the same file for its own block).
@@ -723,7 +729,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     if (extras.data) {
       await media.flush().then(() => media.savedKeys()).catch(() => undefined);
       const r = await (await mangaLib()).restoreBackup(stores, extras.data, mode);
-      await Promise.all([manga.reloadState(), media.reloadState(), animeService ? (await animeService).reloadState() : null, mangaTrial.reset()]);
+      await Promise.all([manga.reloadState(), media.reloadState(), animeService ? (await animeService).reloadState() : null, mangaTrial.reset(), mangaTabs.reset()]);
       // Always: the page writes the screen settings back (when there are any) and reloads what its open screens show.
       host.emit('v2.backupRestored', JSON.stringify({ mode, ui: r.ui }));
     }
@@ -1124,6 +1130,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'anime.list': (args) => aw((a) => (sid(args), a.list(args))),
     'anime.schedule': (args) => aw((a) => a.schedule(sid(args), args.week)),
     'anime.details': (args) => aw((a) => a.details(sid(args), args.key)),
+    'anime.franchise': (args) => aw((a) => a.franchise(sid(args), args.key)),
+    'anime.groupsOf': (args) => aw((a) => a.groupsOf(args?.refs)),
     'anime.prefetch': (args) => aw((a) => a.prefetch(args)),
     'anime.episodes': (args) => aw((a) => a.episodes(sid(args), args.key)),
     'anime.streams': (args) => aw((a) => (sid(args), a.streams(args))),
@@ -1168,6 +1176,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       const disabled = args.verdict === null ? await mangaOff.disabled() : await mangaOff.setEnabled(id, args.verdict === 'keep');
       return { verdicts, disabled };
     },
+    'manga.browseTabs.get': () => (personal(), mangaTabs.get()),
+    'manga.browseTabs.set': (args) => (personal(), mangaTabs.set(args)),
     'anime.downloads.list': () => aw((a) => a.downloads.list()),
     'anime.downloads.add': (args) => aw((a) => a.downloads.add(args)),
     'anime.downloads.start': (args) => aw((a) => a.downloads.start(args?.id)),

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState, type Inputs } from 'preact/ho
 import { toUiError, type UiError } from '@v1/ui/bridge/client.ts';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { attachLongPress } from '@v1/ui/lib/gestures.ts';
-import type { AnimeEntry, AnimeFormat, AnimeStatus, AnimeTitle } from '../../core/anime/contract.ts';
+import type { AnimeEntry, AnimeFormat, AnimeGroupTag, AnimeStatus, AnimeTitle } from '../../core/anime/contract.ts';
 import { displayTitle } from '../../core/anime/playback.ts';
 import { animeReselect, type AnimeTab } from '../shell/sections.ts';
 import { animeDemo, animeLibraryKeys, animeSources } from './data.ts';
@@ -149,7 +149,7 @@ export interface TileItem {
   id: string;
   /** Its source (its images may need that source's headers). */
   sourceId?: string;
-  entry: Pick<AnimeEntry, 'key' | 'title' | 'cover' | 'format' | 'year' | 'episodes' | 'counts' | 'status'>;
+  entry: Pick<AnimeEntry, 'key' | 'title' | 'cover' | 'format' | 'year' | 'episodes' | 'counts' | 'status'> & { group?: AnimeGroupTag | undefined };
   sub?: string;
   badge?: string;
   progress?: number;
@@ -158,7 +158,8 @@ export interface TileItem {
 /** A cover tile: poster (badge top-left, "in library" mark, progress bar), title, one line below. */
 export function AnimeTile(props: { item: TileItem; onOpen: () => void; libraryKey?: string; testId?: string; /** Select mode: the check circle (on / off). */ selected?: boolean }): VNode {
   const { item } = props;
-  const name = nameOf(item.entry.title, item.entry.key);
+  // A season of a longer show is shown as the show (one tile, its name; anime/franchise.ts).
+  const name = item.entry.group?.name || nameOf(item.entry.title, item.entry.key);
   const inLib = props.libraryKey ? animeLibraryKeys.value.has(props.libraryKey) : false;
   const selecting = props.selected !== undefined;
   return (
@@ -183,8 +184,17 @@ export function AnimeTile(props: { item: TileItem; onOpen: () => void; libraryKe
   );
 }
 
-/** "TV · 2026 · 12 eps" under a tile. */
-export function entryLine(e: Pick<AnimeEntry, 'format' | 'year' | 'episodes' | 'counts'>): string {
+/** "3 Seasons · 2 Extras" for a show of several parts (franchise.ts tag; extras = movies, OVAs, specials). */
+export function groupLine(g: Pick<AnimeGroupTag, 'seasons' | 'extras'>): string {
+  const seasons = g.seasons > 0 ? `${g.seasons} Season${g.seasons === 1 ? '' : 's'}` : '';
+  // Movies, OVAs and specials: "Extras" (Apple TV's word), short enough for a tile's one line.
+  const extras = g.extras > 0 ? `${g.extras} Extra${g.extras === 1 ? '' : 's'}` : '';
+  return [seasons, extras].filter(Boolean).join(' · ');
+}
+
+/** "TV · 2026 · 12 eps" under a tile; "3 Seasons · 1 Extra" for a show of several parts. */
+export function entryLine(e: Pick<AnimeEntry, 'format' | 'year' | 'episodes' | 'counts'> & { group?: AnimeGroupTag | undefined }): string {
+  if (e.group && (e.group.seasons > 1 || e.group.extras > 0)) return groupLine(e.group);
   const eps = e.counts?.sub ?? e.episodes;
   return [e.format ? FORMAT_LABEL[e.format] : '', e.year ? String(e.year) : '', eps ? `${eps} ep${eps === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
 }

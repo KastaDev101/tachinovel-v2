@@ -274,7 +274,9 @@ final class MP4Muxer {
     private func movie(hasVideo: Bool, hasAudio: Bool) -> Data {
         let vDurations = hasVideo ? videoDurations() : []
         let vMedia = vDurations.reduce(Int64(0)) { $0 + Int64($1) }
-        let minPts = pts.min() ?? 0
+        // The first presentation time, from the opening samples only (B-frame reordering reaches a few frames): a
+        // stream whose clock restarts later (#EXT-X-DISCONTINUITY) must not pull the start back and shift the sound.
+        let minPts = pts.prefix(64).min() ?? 0
         let firstDts = dts.first ?? 0
         let aMedia = audioDurations.reduce(Int64(0)) { $0 + Int64($1) }
         let aRate = Int64(max(1, audio?.rate ?? 1))

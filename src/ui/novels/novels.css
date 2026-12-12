@@ -1,0 +1,64 @@
+/* Web Novels › Browse (browse.tsx, sources.tsx): the shared discovery pieces (src/ui/discover) do the layout; these
+   are the few extras, matching Anime's search accessory and ERO's Add Source card. */
+
+/* the search field under the large title, lined up with the content (the accessory already has the gutter; Manhwa's
+   .mg-c-search) */
+.tn-nv-acc {
+  padding: 0 0 8px;
+}
+
+.tn-nv-acc .search {
+  margin: 0;
+}
+
+/* Get Sources: ERO's Add Source card (outlined, tinted plus) */
+.dc-src.is-add {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--separator);
+}
+
+.tn-nv-add-ic {
+  display: grid;
+  place-items: center;
+  background: var(--fill-3);
+  color: var(--tint);
+}
+
+/* a source's avatar (Manhwa's .mg-srcicon): its icon on a white plate, else its initial on its own colour */
+.tn-nv-srcicon {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 22%;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 700;
+}
+
+.tn-nv-srcicon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.tn-nv-srcicon.has-img {
+  background: #fff;
+}
+
+.tn-nv-srcicon.has-img::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 0.5px var(--separator, rgba(128, 128, 128, 0.35));
+}
+
+/* For You leads the genre chips, in the tint */
+.tn-nv-foryou {
+  gap: 5px;
+  background: var(--tint-container);
+  color: var(--on-tint-container);
+}

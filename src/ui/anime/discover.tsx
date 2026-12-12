@@ -14,12 +14,14 @@ import { SearchField, Spinner } from '@v1/ui/components/controls.tsx';
 import { EmptyState, ErrorState, SkeletonGrid } from '@v1/ui/components/feedback.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
-import type { AnimeEntry, AnimeFilterDef, AnimeFilters, AnimeHistoryEntry, AnimePage, AnimeSettings, AnimeShelf, AnimeSourceInfo } from '../../core/anime/contract.ts';
-import { DiscoverHero, DiscoverRow, GenreChips, type HeroSlide } from '../discover/home.tsx';
+import type { AnimeDetailsResult, AnimeEntry, AnimeFilterDef, AnimeFilters, AnimeHistoryEntry, AnimePage, AnimeSettings, AnimeShelf, AnimeSourceInfo } from '../../core/anime/contract.ts';
+import { DiscoverHero, DiscoverRow, type HeroSlide } from '../discover/home.tsx';
+import { GenreCardRow } from '../discover/genre-browse.tsx';
+import { genreCards, homeGenreNames, setGenrePool } from './genres.tsx';
 import { createFanout, type Fanout, homeSources, TASTE_SOURCES } from '../discover/fanout.ts';
 import { Deduper, dedupeKey, mergeInterleaved, settledLists } from '../discover/merge.ts';
 import { genreKey, listedWithGenres } from '../discover/genre-match.ts';
-import { orderGenres, tasteQueries, tasteRank, type TasteHit } from '../discover/taste.ts';
+import { OWNER_TASTE, orderGenres, tasteQueries, tasteRank, type TasteHit } from '../discover/taste.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { AnimeGrid, animeImage, AnimeTile, DemoNote, entryLine, MoreSentinel, nameOf, Poster, ProgressBar, useAnimeReselect, type TileItem } from './common.tsx';
 import { animeCall, animeEnabledSources, animeLibrary, animeRemovedTitles, animeSources, animeVersion, loadAnimeLibrary, loadAnimeSources } from './data.ts';
@@ -38,8 +40,9 @@ export interface Hit {
   entry: AnimeEntry;
 }
 
-const titlesOf = (e: Pick<AnimeEntry, 'title' | 'key'>): (string | undefined)[] => [e.title.english, e.title.romaji, e.title.native];
-const namesOf = (h: Hit): { titles: (string | undefined)[]; anilist?: number | undefined } => ({ titles: titlesOf(h.entry), anilist: h.entry.ids?.anilist });
+/** A title's names, and the show's name when it is one season of a longer show: seasons of one show dedupe to one tile. */
+export const titlesOf = (e: Pick<AnimeEntry, 'title' | 'key' | 'group'>): (string | undefined)[] => [e.title.english, e.title.romaji, e.title.native, e.group?.name];
+export const namesOf = (h: Hit): { titles: (string | undefined)[]; anilist?: number | undefined } => ({ titles: titlesOf(h.entry), anilist: h.entry.ids?.anilist });
 const keyOf = (h: Hit): string => dedupeKey(nameOf(h.entry.title, h.entry.key), h.entry.ids?.anilist);
 const ref = (sourceId: string, key: string): string => `${sourceId}\u0001${key}`;
 const tileOf = (h: Hit): TileItem => ({ id: ref(h.sourceId, h.entry.key), sourceId: h.sourceId, entry: h.entry, sub: entryLine(h.entry) });
@@ -55,6 +58,7 @@ function withoutRemoved(patch: Partial<Home>): Partial<Home> {
     if (l) out[k] = keep(l);
   }
   if (patch.extra) out.extra = patch.extra.map((e) => ({ name: e.name, items: keep(e.items) })).filter((e) => e.items.length > 0);
+  if (patch.more) out.more = patch.more.map((e) => ({ ...e, items: keep(e.items) })).filter((e) => e.items.length > 0);
   return out;
 }
 const offline = (reason: unknown): boolean => toUiError(reason).offline || (reason as { code?: string } | null)?.code === 'NETWORK';
@@ -93,7 +97,7 @@ export function shelfKind(sh: Pick<AnimeShelf, 'id' | 'name'>): RowKind | null {
   return null;
 }
 
-function sortFor(src: AnimeSourceInfo, kind: RowKind): AnimeFilters | null {
+export function sortFor(src: AnimeSourceInfo, kind: RowKind): AnimeFilters | null {
   const def = src.filters.find((f) => f.kind === 'sort');
   const opt = def?.options?.find((o) => SORT_RE[kind].test(`${o.id} ${o.name}`));
   return def && opt ? { [def.id]: opt.id } : null;
@@ -104,11 +108,11 @@ export function genreFilter(src: Pick<AnimeSourceInfo, 'filters'>): AnimeFilterD
   return src.filters.find((f) => (f.kind === 'multi' || f.kind === 'tri') && /genre/i.test(`${f.id} ${f.name}`) && (f.options?.length ?? 0) > 0) ?? null;
 }
 
-function genreValue(def: AnimeFilterDef, ids: string[]): AnimeFilters[string] {
+export function genreValue(def: AnimeFilterDef, ids: string[]): AnimeFilters[string] {
   return def.kind === 'tri' ? { include: ids, exclude: [] } : ids;
 }
 
-const listOf = (sourceId: string, filters: AnimeFilters, query?: string, next = ''): Promise<AnimePage<AnimeEntry>> => animeCall<AnimePage<AnimeEntry>>('anime.list', { sourceId, filters, next, ...(query ? { query } : {}) });
+export const listOf = (sourceId: string, filters: AnimeFilters, query?: string, next = ''): Promise<AnimePage<AnimeEntry>> => animeCall<AnimePage<AnimeEntry>>('anime.list', { sourceId, filters, next, ...(query ? { query } : {}) });
 
 // ---- Continue Watching ----
 
@@ -122,23 +126,30 @@ interface Resume {
   progress?: number | undefined;
   mal?: number | undefined;
   at: number;
+  /** Which part of a longer show ("Season 2", "Movie"): the tile reads "Season 2 · Episode 5" under the show's name. */
+  part?: string | undefined;
 }
 
 /** Started episodes first (from History), then the next episode of shows being watched (Library); newest first. */
 export function resumeList(history: readonly AnimeHistoryEntry[], library: readonly NonNullable<typeof animeLibrary.value>[number][], limit = 12): Resume[] {
   const out = new Map<string, Resume>();
-  const lib = new Map(library.map((e) => [ref(e.sourceId, e.key), e] as const));
+  // One card per show: seasons of one show (history rows tagged by the engine, library entries with folded-in
+  // seasons) share the show's key, newest first wins.
+  const showKey = (sourceId: string, key: string, groupId?: string): string => (groupId ? ref(sourceId, `\u0002${groupId}`) : ref(sourceId, key));
+  const lib = new Map<string, (typeof library)[number]>();
+  for (const e of library) for (const k of [e.key, ...(e.members ?? []), ...(e.group?.keys ?? [])]) lib.set(ref(e.sourceId, k), e);
   for (const h of history) {
-    const k = ref(h.sourceId, h.key);
+    const k = showKey(h.sourceId, h.key, h.group?.id);
     if (out.has(k)) continue;
     const done = h.duration > 0 && h.position / h.duration >= 0.9;
-    const le = lib.get(k);
+    const le = lib.get(ref(h.sourceId, h.key));
     if (le && (le.list === 'completed' || le.list === 'dropped')) continue;
-    if (!done) out.set(k, { sourceId: h.sourceId, key: h.key, name: h.name, art: h.image ?? le?.banner ?? h.cover, cover: h.cover, episode: h.episode, progress: h.duration ? h.position / h.duration : undefined, mal: le?.ids.mal, at: h.at });
-    else if (le?.nextEpisode !== undefined) out.set(k, { sourceId: h.sourceId, key: h.key, name: le.name, art: le.banner ?? le.cover, cover: le.cover, episode: le.nextEpisode, progress: le.nextProgress, mal: le.ids.mal, at: h.at });
+    const name = h.group?.name || h.name;
+    if (!done) out.set(k, { sourceId: h.sourceId, key: h.key, name, art: h.image ?? le?.banner ?? h.cover, cover: h.cover, episode: h.episode, progress: h.duration ? h.position / h.duration : undefined, mal: le?.ids.mal, at: h.at, part: h.part });
+    else if (le?.nextEpisode !== undefined && le.key === h.key) out.set(k, { sourceId: h.sourceId, key: h.key, name, art: le.banner ?? le.cover, cover: le.cover, episode: le.nextEpisode, progress: le.nextProgress, mal: le.ids.mal, at: h.at, part: h.part });
   }
   for (const e of library) {
-    const k = ref(e.sourceId, e.key);
+    const k = showKey(e.sourceId, e.key, e.group?.id);
     if (out.has(k) || e.list !== 'watching' || e.nextEpisode === undefined || !e.lastWatchedAt) continue;
     out.set(k, { sourceId: e.sourceId, key: e.key, name: e.name, art: e.banner ?? e.cover, cover: e.cover, episode: e.nextEpisode, progress: e.nextProgress, mal: e.ids.mal, at: e.lastWatchedAt });
   }
@@ -157,12 +168,80 @@ function ResumeTile({ r }: { r: Resume }): VNode {
         <ProgressBar value={r.progress} class="is-cover" />
       </Poster>
       <span class="an-tile-title ellipsis">{r.name}</span>
-      <span class="an-tile-sub">Episode {r.episode}</span>
+      <span class="an-tile-sub">{r.part ? `${r.part} · ` : ''}Episode {r.episode}</span>
     </button>
   );
 }
 
+// ---- endless rows (owner, 2026-12-12: "feeds run out fast") ----
+
+/**
+ * A row's next pages. Before, every row was page 1 of each source cut to 20 titles; the sources have more (cursor
+ * paging on every list). A row now keeps each source's cursor and appends the next pages, merged and de-duplicated by
+ * show, as its end scrolls in.
+ */
+export interface RowFeed {
+  more(): Promise<Hit[]>;
+  hasMore(): boolean;
+  busy: boolean;
+}
+
+/** Titles a home row holds at most (the See All grid has no limit). */
+const ROW_MAX = 240;
+
+interface FeedPart {
+  s: AnimeSourceInfo;
+  req: (next: string) => Promise<AnimePage<AnimeEntry>>;
+  next: string | null;
+}
+
+/** Next pages of every source in step; pages that only repeat titles already shown are skipped (up to 4). */
+function catalogueFeed(parts: FeedPart[], seen: Deduper, fan: Fanout): RowFeed {
+  const feed: RowFeed = {
+    busy: false,
+    hasMore: () => parts.some((p) => p.next !== null),
+    async more() {
+      for (let round = 0; round < 4 && feed.hasMore(); round++) {
+        const live = parts.filter((p) => p.next !== null);
+        const res = await Promise.allSettled(live.map((p) => fan.run(p.s.id, () => p.req(p.next as string))));
+        const lists: Hit[][] = [];
+        res.forEach((r, i) => {
+          const p = live[i] as FeedPart;
+          if (r.status === 'fulfilled') {
+            lists.push(r.value.items.map((entry) => ({ sourceId: p.s.id, entry })));
+            p.next = r.value.hasNext && r.value.next ? r.value.next : null;
+          } else p.next = null;
+        });
+        const add = mergeInterleaved(lists, namesOf, Infinity, seen);
+        if (add.length) return add;
+      }
+      return [];
+    },
+  };
+  return feed;
+}
+
+/** A source's genre page asker for `genre` (only a filter that passed the live genre audit; titles checked one by one). */
+function genreRequest(s: AnimeSourceInfo, genre: string): FeedPart['req'] | null {
+  const def = genreFilter(s);
+  const want = genreKey(genre);
+  const opt = def?.verified ? def.options?.find((o) => genreKey(o.name) === want) : undefined;
+  if (!def || !opt) return null;
+  return async (next) => {
+    const p = await listOf(s.id, { [def.id]: genreValue(def, [opt.id]) }, undefined, next);
+    return { ...p, items: p.items.filter((e) => listedWithGenres(e.genres, [genre], true)) };
+  };
+}
+
 // ---- the home ----
+
+/** Rows past the fixed ones: Because You Watched X, More <liked genre>. */
+interface MoreRow {
+  id: string;
+  title: string;
+  items: Hit[];
+  genre?: string;
+}
 
 interface Home {
   hero: Hit[] | null;
@@ -171,19 +250,20 @@ interface Home {
   latest: Hit[] | null;
   top: Hit[] | null;
   extra: { name: string; items: Hit[] }[] | null;
+  more: MoreRow[] | null;
   genres: string[] | null;
   /** Every source call finished and every one failed offline. */
   offline: boolean;
 }
 
-const LOADING: Home = { hero: null, recommended: null, trending: null, latest: null, top: null, extra: null, genres: null, offline: false };
-const DONE_EMPTY: Home = { hero: [], recommended: [], trending: [], latest: [], top: [], extra: [], genres: [], offline: false };
+const LOADING: Home = { hero: null, recommended: null, trending: null, latest: null, top: null, extra: null, more: null, genres: null, offline: false };
+const DONE_EMPTY: Home = { hero: [], recommended: [], trending: [], latest: [], top: [], extra: [], more: [], genres: [], offline: false };
 
 /**
  * The merged home. Asks the most used sources only (homeSources), through `fan` (a few requests at once, per source
  * and in all); the taste rows start once the shelves' rows have painted, from the most used few sources.
  */
-async function loadHome(all: readonly AnimeSourceInfo[], skip: ReadonlySet<string>, set: (patch: Partial<Home>) => void, fan: Fanout, used: readonly string[]): Promise<void> {
+async function loadHome(all: readonly AnimeSourceInfo[], skip: ReadonlySet<string>, set: (patch: Partial<Home>) => void, fan: Fanout, used: readonly string[], feeds: Record<string, RowFeed>): Promise<void> {
   const sources = homeSources(all, used);
   const settings = await animeCall<AnimeSettings>('anime.settings.get').catch(() => null);
   const adult = settings?.adult ?? true;
@@ -207,17 +287,29 @@ async function loadHome(all: readonly AnimeSourceInfo[], skip: ReadonlySet<strin
     return { s, shelves: r?.status === 'fulfilled' ? r.value : [] };
   });
 
+  // Each row: the site's shelf (or page 1 of the matching catalogue sort), every title of it, then endless: the next
+  // pages of that sort (after a shelf, the sort from page 1; repeats are dropped by show).
   const rowFor = async (kind: RowKind): Promise<Hit[]> => {
+    const parts: FeedPart[] = [];
     const lists = await Promise.allSettled(
       perSource.map(async ({ s, shelves: list }) => {
-        const sh = list.find((x) => shelfKind(x) === kind);
-        if (sh) return sh.items.map((entry) => ({ sourceId: s.id, entry }));
         const f = sortFor(s, kind);
-        if (!f) return [];
-        return (await track(fan.run(s.id, () => listOf(s.id, f)))).items.map((entry) => ({ sourceId: s.id, entry }));
+        const req = f ? (next: string): Promise<AnimePage<AnimeEntry>> => listOf(s.id, f, undefined, next) : null;
+        const sh = list.find((x) => shelfKind(x) === kind);
+        if (sh) {
+          if (req) parts.push({ s, req, next: '' });
+          return sh.items.map((entry) => ({ sourceId: s.id, entry }));
+        }
+        if (!req) return [];
+        const p = await track(fan.run(s.id, () => req('')));
+        parts.push({ s, req, next: p.hasNext && p.next ? p.next : null });
+        return p.items.map((entry) => ({ sourceId: s.id, entry }));
       }),
     );
-    return mergeInterleaved(settledLists(lists).lists, namesOf, 20);
+    const seen = new Deduper();
+    const hits = mergeInterleaved(settledLists(lists).lists, namesOf, Infinity, seen);
+    feeds[kind] = catalogueFeed(parts, seen, fan);
+    return hits;
   };
 
   const trending = rowFor('trending').then((r) => (set({ trending: r }), r));
@@ -240,31 +332,91 @@ async function loadHome(all: readonly AnimeSourceInfo[], skip: ReadonlySet<strin
   const recommended = (async () => {
     // After the rows have painted: they are what the screen shows first.
     await Promise.allSettled([trending, latest, top]);
-    const hits: TasteHit<Hit>[] = [];
-    await Promise.allSettled(
-      sources.slice(0, TASTE_SOURCES).map(async (s) => {
-        const def = genreFilter(s);
-        // Only filters that passed the live genre audit (an unchecked one may answer titles without the genre).
-        if (!def?.verified) return;
-        const queries = tasteQueries(def.options ?? [], { adult, max: 4 });
-        const pages = await Promise.allSettled(queries.map((q) => track(fan.run(s.id, () => listOf(s.id, { [def.id]: genreValue(def, q.ids) }))).then((p) => ({ q, p }))));
-        for (const r of pages) {
-          if (r.status !== 'fulfilled') continue;
-          for (const entry of r.value.p.items) {
-            // A title whose list entry names its genres stays only if they include the queried ones.
-            if (!listedWithGenres(entry.genres, r.value.q.names, true)) continue;
-            const h = { sourceId: s.id, entry };
-            hits.push({ item: h, key: keyOf(h), title: titlesOf(entry).filter(Boolean).join(' / '), weight: r.value.q.weight, genres: r.value.q.names, ...(entry.score !== undefined ? { score: entry.score } : {}), ...(entry.adult ? { adult: true } : {}) });
-          }
+    // Each (source, liked genre) query keeps its cursor: the row goes on with the next pages, ranked the same way.
+    const queries: { s: AnimeSourceInfo; def: AnimeFilterDef; q: ReturnType<typeof tasteQueries>[number]; next: string | null }[] = [];
+    for (const s of sources.slice(0, TASTE_SOURCES)) {
+      const def = genreFilter(s);
+      // Only filters that passed the live genre audit (an unchecked one may answer titles without the genre).
+      if (!def?.verified) continue;
+      for (const q of tasteQueries(def.options ?? [], { adult, max: 4 })) queries.push({ s, def, q, next: '' });
+    }
+    const seen = new Deduper();
+    const page = async (): Promise<Hit[]> => {
+      const hits: TasteHit<Hit>[] = [];
+      const live = queries.filter((x) => x.next !== null);
+      const pages = await Promise.allSettled(live.map((x) => track(fan.run(x.s.id, () => listOf(x.s.id, { [x.def.id]: genreValue(x.def, x.q.ids) }, undefined, x.next as string)))));
+      pages.forEach((r, i) => {
+        const x = live[i];
+        if (!x) return;
+        if (r.status !== 'fulfilled') return void (x.next = null);
+        x.next = r.value.hasNext && r.value.next ? r.value.next : null;
+        for (const entry of r.value.items) {
+          // A title whose list entry names its genres stays only if they include the queried ones.
+          if (!listedWithGenres(entry.genres, x.q.names, true)) continue;
+          const h = { sourceId: x.s.id, entry };
+          hits.push({ item: h, key: keyOf(h), title: titlesOf(entry).filter(Boolean).join(' / '), weight: x.q.weight, genres: x.q.names, ...(entry.score !== undefined ? { score: entry.score } : {}), ...(entry.adult ? { adult: true } : {}) });
         }
-      }),
-    );
-    const list = tasteRank(hits, { skip, limit: 20, adult });
+      });
+      // Ranked by taste, then one tile per show (the seasons of one show share its name, Deduper).
+      return tasteRank(hits, { skip, adult }).filter((h) => seen.add(titlesOf(h.entry), h.entry.ids?.anilist));
+    };
+    const list = await page();
+    const feed: RowFeed = {
+      busy: false,
+      hasMore: () => queries.some((x) => x.next !== null),
+      async more() {
+        for (let round = 0; round < 4 && feed.hasMore(); round++) {
+          const add = await page();
+          if (add.length) return add;
+        }
+        return [];
+      },
+    };
+    feeds['recommended'] = feed;
     set({ recommended: list });
     return list;
   })();
 
-  const [t, , tp, rec] = await Promise.all([trending, latest, top, recommended]);
+  // More rows once the main ones are in: Because You Watched <the show watched last>, and More <liked genre> (two).
+  const moreRows = (async () => {
+    await Promise.allSettled([trending, latest, top]);
+    const rows: MoreRow[] = [];
+    const history = await animeCall<AnimeHistoryEntry[]>('anime.history.list', { limit: 20 }).catch(() => [] as AnimeHistoryEntry[]);
+    const last = history.find((h) => sources.some((s) => s.id === h.sourceId));
+    if (last) {
+      const d = await track(fan.run(last.sourceId, () => animeCall<AnimeDetailsResult>('anime.details', { sourceId: last.sourceId, key: last.key }))).catch(() => null);
+      // Not the show itself (any season of it), nothing in the library, one tile per show.
+      const own = new Set([last.key, ...(d?.group?.keys ?? []), ...(last.group?.keys ?? [])]);
+      const seen = new Deduper();
+      const items = (d?.recommendations ?? [])
+        .filter((r) => !own.has(r.key) && !r.group?.keys.some((k) => own.has(k)))
+        .map((entry) => ({ sourceId: last.sourceId, entry }))
+        .filter((h) => !skip.has(keyOf(h)) && seen.add(titlesOf(h.entry), h.entry.ids?.anilist));
+      if (items.length) rows.push({ id: 'because', title: `Because You Watched ${last.group?.name || last.name}`, items });
+    }
+    // One liked genre from each of the first taste groups that some source can verify.
+    const picked: string[] = [];
+    for (const g of OWNER_TASTE) {
+      if (picked.length >= 2 || (g.adult && !adult)) continue;
+      const hit = g.genres.find((name) => sources.some((s) => genreRequest(s, name)));
+      if (hit) picked.push(hit);
+    }
+    for (const genre of picked) {
+      const parts: FeedPart[] = [];
+      for (const s of sources) {
+        const req = genreRequest(s, genre);
+        if (req) parts.push({ s, req, next: '' });
+      }
+      const feed = catalogueFeed(parts, new Deduper(), fan);
+      const items = await feed.more().catch(() => [] as Hit[]);
+      if (items.length === 0) continue;
+      feeds[`genre:${genre}`] = feed;
+      rows.push({ id: `genre:${genre}`, title: `More ${genre}`, items, genre });
+    }
+    set({ more: rows });
+  })();
+
+  const [t, , tp, rec] = await Promise.all([trending, latest, top, recommended, moreRows]);
   // The hero: trending titles with wide art first, then picks, then top rated.
   const seen = new Deduper();
   const pool = [...t, ...rec, ...tp];
@@ -280,6 +432,7 @@ export function AnimeBrowseScreen(): VNode {
   const [cw, setCw] = useState<Resume[] | null>(null);
   const [query, setQuery] = useState('');
   const [round, setRound] = useState(0);
+  const feeds = useRef<Record<string, RowFeed>>({});
   const scroller = useRef<HTMLDivElement>(null);
   useAnimeReselect('browse', scroller);
   const lib = animeLibrary.value;
@@ -310,11 +463,12 @@ export function AnimeBrowseScreen(): VNode {
     }
     let live = true;
     setHome(LOADING);
+    feeds.current = {};
     const entries = animeLibrary.peek() ?? [];
     const skip = new Set(entries.map((e) => dedupeKey(e.name, e.ids.anilist)));
     const fan = createFanout();
     const used = [...entries.map((e) => e.sourceId), ...(cw ?? []).map((r) => r.sourceId)];
-    void loadHome(sources, skip, (patch) => live && setHome((h) => ({ ...h, ...withoutRemoved(patch) })), fan, used).catch(
+    void loadHome(sources, skip, (patch) => live && setHome((h) => ({ ...h, ...withoutRemoved(patch) })), fan, used, feeds.current).catch(
       () => live && setHome((h) => ({ ...DONE_EMPTY, ...Object.fromEntries(Object.entries(h).filter(([, v]) => v !== null)) })),
     );
     return () => {
@@ -327,6 +481,34 @@ export function AnimeBrowseScreen(): VNode {
     await loadAnimeSources().catch((e: unknown) => setListError(toUiError(e)));
     setRound((n) => n + 1);
   };
+
+  // Endless rows: the next pages of a row when its end scrolls in (RowFeed).
+  const rowItems = (h: Home, id: string): Hit[] | null => (id === 'recommended' || id === 'trending' || id === 'latest' || id === 'top' ? h[id] : (h.more?.find((r) => r.id === id)?.items ?? null));
+  const rowHasMore = (id: string): boolean => !!feeds.current[id]?.hasMore() && (rowItems(home, id)?.length ?? 0) < ROW_MAX;
+  const growRow = (id: string): void => {
+    const f = feeds.current[id];
+    if (!f || f.busy || !f.hasMore()) return;
+    f.busy = true;
+    void f
+      .more()
+      .catch(() => [] as Hit[])
+      .then((add) => {
+        f.busy = false;
+        if (feeds.current[id] !== f) return;
+        const gone = animeRemovedTitles.peek();
+        const fresh = add.filter((x) => !gone.has(ref(x.sourceId, x.entry.key)));
+        setHome((h) => {
+          if (id === 'recommended' || id === 'trending' || id === 'latest' || id === 'top') return { ...h, [id]: [...(h[id] ?? []), ...fresh] };
+          return { ...h, more: (h.more ?? []).map((r) => (r.id === id ? { ...r, items: [...r.items, ...fresh] } : r)) };
+        });
+      });
+  };
+  const seeAll = (kind: RowKind, title: string) => (): void => pushV2({ name: 'anime', to: { screen: 'feed', kind, title } });
+
+  // Genre cards: each genre's cover is a title on screen whose own genres include it (genres.tsx).
+  const pool = useMemo(() => [...(home.trending ?? []), ...(home.top ?? []), ...(home.recommended ?? []), ...(home.latest ?? []), ...(home.more ?? []).flatMap((r) => r.items), ...(home.extra ?? []).flatMap((e) => e.items)], [home]);
+  useEffect(() => setGenrePool(pool), [pool]);
+  const cards = useMemo(() => (home.genres ? genreCards(homeGenreNames(home.genres), pool) : null), [home.genres, pool]);
 
   const cwIds = useMemo(() => new Map((cw ?? []).map((r) => [ref(r.sourceId, r.key), r] as const)), [cw]);
   const slides: HeroSlide[] | null = home.hero
@@ -378,11 +560,23 @@ export function AnimeBrowseScreen(): VNode {
       <div data-testid="anime-discover">
         <DiscoverHero slides={slides} testId="anime-hero" />
         {cw && cw.length > 0 && <DiscoverRow title="Continue Watching" items={cw} wide testId="anime-row-continue" render={(r) => <ResumeTile key={ref(r.sourceId, r.key)} r={r} />} />}
-        <DiscoverRow title="Recommended for You" items={home.recommended} testId="anime-row-recommended" note="Action fantasy, regression and leveling, academy and dark thrillers first; villainess and romance-only stories never show." render={(h) => <HitTile key={keyOf(h)} h={h} />} />
-        <DiscoverRow title="Trending Now" items={home.trending} testId="anime-row-trending" render={(h) => <HitTile key={keyOf(h)} h={h} />} />
-        <DiscoverRow title="New Episodes" items={home.latest} testId="anime-row-latest" render={(h) => <HitTile key={keyOf(h)} h={h} />} />
-        <GenreChips genres={home.genres} onPick={(g) => pushV2({ name: 'anime', to: { screen: 'genre', genre: g } })} testId="anime-genres" />
-        <DiscoverRow title="Top Rated" items={home.top} testId="anime-row-top" render={(h) => <HitTile key={keyOf(h)} h={h} />} />
+        <DiscoverRow title="Recommended for You" items={home.recommended} testId="anime-row-recommended" note="Action fantasy, regression and leveling, academy and dark thrillers first; villainess and romance-only stories never show." render={(h) => <HitTile key={keyOf(h)} h={h} />} onEnd={() => growRow('recommended')} hasMore={rowHasMore('recommended')} />
+        <DiscoverRow title="Trending Now" items={home.trending} testId="anime-row-trending" render={(h) => <HitTile key={keyOf(h)} h={h} />} onMore={seeAll('trending', 'Trending Now')} onEnd={() => growRow('trending')} hasMore={rowHasMore('trending')} />
+        <DiscoverRow title="New Episodes" items={home.latest} testId="anime-row-latest" render={(h) => <HitTile key={keyOf(h)} h={h} />} onMore={seeAll('latest', 'New Episodes')} onEnd={() => growRow('latest')} hasMore={rowHasMore('latest')} />
+        <GenreCardRow genres={cards} onPick={(g) => pushV2({ name: 'anime', to: { screen: 'genre', genre: g } })} onMore={() => pushV2({ name: 'anime', to: { screen: 'genres' } })} testId="anime-genres" />
+        <DiscoverRow title="Top Rated" items={home.top} testId="anime-row-top" render={(h) => <HitTile key={keyOf(h)} h={h} />} onMore={seeAll('top', 'Top Rated')} onEnd={() => growRow('top')} hasMore={rowHasMore('top')} />
+        {(home.more ?? []).map((r) => (
+          <DiscoverRow
+            key={r.id}
+            title={r.title}
+            items={r.items}
+            testId={r.id === 'because' ? 'anime-row-because' : 'anime-row-genre-more'}
+            render={(h) => <HitTile key={keyOf(h)} h={h} />}
+            {...(r.genre ? { onMore: () => pushV2({ name: 'anime', to: { screen: 'genre', genre: r.genre as string } }) } : {})}
+            onEnd={() => growRow(r.id)}
+            hasMore={rowHasMore(r.id)}
+          />
+        ))}
         {(home.extra ?? []).map((e) => (
           <DiscoverRow key={e.name} title={e.name} items={e.items} testId="anime-row-extra" render={(h) => <HitTile key={keyOf(h)} h={h} />} />
         ))}
@@ -598,6 +792,27 @@ export function AnimeSearchScreen(props: { query?: string }): VNode {
       ) : (
         <MergedGrid grid={grid} screen="anime.search" testId="anime-search-grid" empty={<EmptyState icon="magnifyingglass" title="No Results" message={`Nothing for “${submitted}”. Try fewer words, or another spelling.`} testId="anime-search-empty" />} />
       )}
+      <div class="list-bottom-pad" />
+    </Screen>
+  );
+}
+
+/** A Browse row's See All (Trending Now, New Episodes, Top Rated): that sort of every source, merged, endless. */
+export function AnimeFeedScreen(props: { kind: RowKind; title: string }): VNode {
+  useEffect(() => {
+    if (!animeSources.peek()) void loadAnimeSources().catch(() => undefined);
+  }, []);
+  const grid = useMergedGrid({
+    key: `feed:${props.kind}`,
+    request: (s) => {
+      const f = sortFor(s, props.kind);
+      return f ? (next) => listOf(s.id, f, undefined, next) : null;
+    },
+  });
+  return (
+    <Screen title={props.title} back testId="screen-anime-feed">
+      <DemoNote />
+      <MergedGrid grid={grid} screen="anime.feed" testId="anime-feed-grid" empty={<EmptyState icon="tv" title="Nothing Here Yet" message="Pull down to try again." testId="anime-feed-empty" />} />
       <div class="list-bottom-pad" />
     </Screen>
   );

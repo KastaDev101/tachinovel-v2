@@ -39,6 +39,8 @@ struct GalleryDownloadSkip: Sendable {
     let name: String
     let code: String
     let message: String
+    /// GalleryDownloadFailure.detail (the page's Download Problems list).
+    var detail: [String: String] = [:]
 }
 
 struct GalleryDownloadResult: Sendable {
@@ -50,15 +52,37 @@ struct GalleryDownloadResult: Sendable {
 struct GalleryDownloadFailure: Error, Sendable {
     let message: String
     let code: String
+    /// What exactly failed, for the page's Download Problems list (src/ui/media/download-problems.ts): "step" (playlist,
+    /// pieces, remux, check copy, Apple download, export, …), "kind" (hls-ts, hls-fmp4, hls-packed-audio, file), "http",
+    /// "errorDomain" / "errorCode" / "error" (the native error), "bytes", "pieces", … Sent as the rejection's data.detail.
+    var detail: [String: String] = [:]
 }
 
 extension GalleryDownloadFailure {
+    /// The same failure with `extra` added (keys already set stay).
+    func adding(_ extra: [String: String]) -> GalleryDownloadFailure {
+        var out = self
+        for (key, value) in extra where out.detail[key] == nil { out.detail[key] = value }
+        return out
+    }
+
+    /// A native error's domain, code and text (and its underlying error), for `detail`.
+    static func describe(_ error: any Error) -> [String: String] {
+        let ns = error as NSError
+        var out = ["errorDomain": ns.domain, "errorCode": String(ns.code), "error": ns.localizedDescription]
+        if let reason = ns.localizedFailureReason { out["errorReason"] = reason }
+        if let under = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+            out["underlying"] = "\(under.domain) \(under.code): \(under.localizedDescription)"
+        }
+        return out
+    }
+
     /// A file that couldn't be saved: NO_SPACE when the iPhone is full (the core and the page wait for free space
     /// without using up a try, src/core/download-codes.ts), else SAVE_FAILED.
     static func saveFailed(_ message: String, _ error: any Error) -> GalleryDownloadFailure {
         isOutOfSpace(error)
-            ? GalleryDownloadFailure(message: "Waiting for free space on the iPhone", code: "NO_SPACE")
-            : GalleryDownloadFailure(message: message, code: "SAVE_FAILED")
+            ? GalleryDownloadFailure(message: "Waiting for free space on the iPhone", code: "NO_SPACE", detail: describe(error))
+            : GalleryDownloadFailure(message: message, code: "SAVE_FAILED", detail: describe(error))
     }
 
     static func isOutOfSpace(_ error: any Error) -> Bool {
@@ -163,7 +187,8 @@ enum GalleryDownloadStore {
             throw GalleryDownloadFailure(message: "\(spec.name): no HTTP response", code: "NETWORK")
         }
         guard (200 ... 299).contains(http.statusCode) else {
-            throw GalleryDownloadFailure(message: "\(spec.name): the server answered HTTP \(http.statusCode)", code: "HTTP_\(http.statusCode)")
+            throw GalleryDownloadFailure(message: "\(spec.name): the server answered HTTP \(http.statusCode)", code: "HTTP_\(http.statusCode)",
+                                         detail: ["http": String(http.statusCode)])
         }
         if let landed = http.url, landed.scheme?.lowercased() != "https" {
             throw GalleryDownloadFailure(message: "\(spec.name): redirected to a non-https address", code: "INSECURE")

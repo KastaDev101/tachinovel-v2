@@ -63,6 +63,8 @@ export const MangaDownloadsTab = (): VNode => <MoreLazy name="MangaDownloadsScre
 export const MangaNewChaptersScreen = (): VNode => <MoreLazy name="MangaNewChaptersScreen" props={{}} />;
 /** Settings › Manhwa (settings.tsx). */
 export const MangaSettingsScreen = (): VNode => <MoreLazy name="MangaSettingsScreen" props={{}} />;
+/** Settings › Manhwa › Browse Tabs › one tab: which sources feed it (browse-tabs-settings.tsx). */
+export const MangaBrowseTabScreen = (props: { tab: BrowseGroup }): VNode => <MoreLazy name="MangaBrowseTabScreen" props={props} />;
 /** Settings › Manhwa › Categories (categories.tsx). */
 export const MangaCategoriesScreen = (): VNode => <MoreLazy name="MangaCategoriesScreen" props={{}} />;
 /** The series page's "Also on" sheet content (also-on-sheet.tsx). */
@@ -76,6 +78,8 @@ const BrowseLazy = lazyScreens(mangaBrowseScript, { testId: 'manga-loading', mes
 export const MangaBrowseScreen = (): VNode => <BrowseLazy name="MangaBrowseScreen" props={{}} />;
 /** Search across the Browse group's sources (search.tsx, in the Browse script). */
 export const MangaGlobalSearchScreen = (props: { query?: string }): VNode => <BrowseLazy name="MangaGlobalSearchScreen" props={props} />;
+/** Every source that's on, each opening its own browse (sources-list.tsx, in the Browse script; like ERO's Sources). */
+export const MangaSourcesScreen = (): VNode => <BrowseLazy name="MangaSourcesScreen" props={{}} />;
 /** A genre's merged grid (search.tsx, in the Browse script). */
 export const MangaGenreScreen = (props: { genre: string; adult?: boolean; group?: BrowseGroup }): VNode => <BrowseLazy name="MangaGenreScreen" props={props} />;
 /** ui-manga-migrate.js: Migrate (migrate-entry.ts), loaded when one of its screens opens. */

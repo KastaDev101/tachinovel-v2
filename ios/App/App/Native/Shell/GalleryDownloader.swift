@@ -318,13 +318,16 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     }
 
     /// A failed run: what was saved stays (the next run resumes); unfinished leftovers go.
-    private func fail(_ job: GalleryDownloadJob, _ failure: GalleryDownloadFailure) {
+    private func fail(_ job: GalleryDownloadJob, _ problem: GalleryDownloadFailure) {
         guard jobs[job.id] === job else { return }
+        let failure = problem.adding(Self.position(job))
         jobs.removeValue(forKey: job.id)
         if jobs.isEmpty { GalleryDownloadHold.set(false) }
         stopWork(job)
         GalleryDownloadFolder.removeLeftovers(job.dir)
-        Self.log.error("download \(job.id, privacy: .public) failed [\(failure.code, privacy: .public)]: \(failure.message, privacy: .public)")
+        let detail = failure.detail.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+        let what = "\(job.id) failed [\(failure.code)]"
+        Self.log.error("download \(what, privacy: .public): \(failure.message, privacy: .public) [\(detail, privacy: .public)]")
         job.completion(.failure(failure))
     }
 
@@ -370,17 +373,22 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
                 // Both routes' reasons, so the message names each step that failed (owner 2026-12-11: only "couldn't
                 // be copied to MP4" was shown, and why the first route refused was lost).
                 let both = failure.code == "UNAVAILABLE" ? first.message : "\(first.message) \(failure.message)"
-                self.skipOrFail(job, spec: spec, GalleryDownloadFailure(message: both, code: failure.code))
+                // Both routes' details: the AVFoundation route's as they are, the in-app route's as "inApp.<key>".
+                var detail = failure.detail
+                for (key, value) in first.detail { detail["inApp." + key] = value }
+                self.skipOrFail(job, spec: spec, GalleryDownloadFailure(message: both, code: failure.code, detail: detail))
             }
         })
     }
 
-    private func skipOrFail(_ job: GalleryDownloadJob, spec: GalleryDownloadSpec, _ failure: GalleryDownloadFailure) {
-        guard GalleryHLSTask.skippable.contains(failure.code) else { return fail(job, failure) }
+    private func skipOrFail(_ job: GalleryDownloadJob, spec: GalleryDownloadSpec, _ problem: GalleryDownloadFailure) {
+        guard GalleryHLSTask.skippable.contains(problem.code) else { return fail(job, problem) }
+        let failure = problem.adding(Self.position(job))
         job.fileBytes = 0
         let what = "\(job.id)/\(spec.name) [\(failure.code)]"
-        Self.log.error("download skipped \(what, privacy: .public): \(failure.message, privacy: .public)")
-        job.skipped.append(GalleryDownloadSkip(name: spec.name, code: failure.code, message: failure.message))
+        let detail = failure.detail.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+        Self.log.error("download skipped \(what, privacy: .public): \(failure.message, privacy: .public) [\(detail, privacy: .public)]")
+        job.skipped.append(GalleryDownloadSkip(name: spec.name, code: failure.code, message: failure.message, detail: failure.detail))
         job.index += 1
         emit(job, fileFraction: 0, force: true)
         next(job)
@@ -393,6 +401,22 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         job.index += 1
         emit(job, fileFraction: 0, force: true)
         next(job)
+    }
+
+    /// The file a failure belongs to and how far the post got (merged into GalleryDownloadFailure.detail).
+    private static func position(_ job: GalleryDownloadJob) -> [String: String] {
+        var out = ["filesDone": "\(min(job.index, job.specs.count)) of \(job.specs.count)"]
+        if let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String { out["build"] = build }
+        guard job.index < job.specs.count else { return out }
+        let spec = job.specs[job.index]
+        out["file"] = spec.name
+        if !spec.hls {
+            out["kind"] = "file"
+            out["route"] = "whole file"
+            out["step"] = "fetch file"
+            if job.fileBytes > 0 { out["bytes"] = String(job.fileBytes) }
+        }
+        return out
     }
 
     /// "galleryDownloadProgress": at most 4 times a second unless forced (start, each file done). `done` counts the
@@ -432,7 +456,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         let name = job.specs[job.index].name
         if let http = downloadTask.response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
             let status = http.statusCode
-            job.failure = GalleryDownloadFailure(message: "\(name): the server answered HTTP \(status)\(Self.retryAfter(http))", code: "HTTP_\(status)")
+            let message = "\(name): the server answered HTTP \(status)\(Self.retryAfter(http))"
+            job.failure = GalleryDownloadFailure(message: message, code: "HTTP_\(status)", detail: ["http": String(status)])
             downloadTask.cancel()
             return
         }
@@ -488,7 +513,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         let name = job.specs[job.index].name
         if let failure = job.failure { return fail(job, failure) }
         if let error {
-            return fail(job, GalleryDownloadFailure(message: "\(name): download failed (\(error.localizedDescription))", code: "NETWORK"))
+            let detail = GalleryDownloadFailure.describe(error)
+            return fail(job, GalleryDownloadFailure(message: "\(name): download failed (\(error.localizedDescription))", code: "NETWORK", detail: detail))
         }
         guard let saved = job.done.last, saved.name == name else {
             return fail(job, GalleryDownloadFailure(message: "\(name): the download produced no file", code: "NETWORK"))

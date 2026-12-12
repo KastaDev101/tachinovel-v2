@@ -23,28 +23,43 @@ import VideoToolbox
 enum GalleryExport {
     /// Copies `asset` into `out` without re-encoding (index first). False when the copy can't be made.
     static func passthrough(_ asset: AVAsset, to out: URL, type: AVFileType) async -> Bool {
+        await passthroughProblem(asset, to: out, type: type) == nil
+    }
+
+    /// passthrough, answering nil when written, else AVFoundation's reason (GalleryDownloadFailure.describe keys).
+    static func passthroughProblem(_ asset: AVAsset, to out: URL, type: AVFileType) async -> [String: String]? {
         try? FileManager.default.removeItem(at: out)
-        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else { return false }
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+            return ["error": "no passthrough export session for this video"]
+        }
         session.shouldOptimizeForNetworkUse = true
         return await run(session, to: out, type: type)
     }
 
     /// Re-encodes `asset` to HEVC (the system's highest-quality HEVC preset) when a passthrough copy isn't possible.
     static func hevc(_ asset: AVAsset, to out: URL, type: AVFileType = .mp4) async -> Bool {
+        await hevcProblem(asset, to: out, type: type) == nil
+    }
+
+    /// hevc, answering nil when written, else AVFoundation's reason.
+    static func hevcProblem(_ asset: AVAsset, to out: URL, type: AVFileType = .mp4) async -> [String: String]? {
         try? FileManager.default.removeItem(at: out)
-        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHEVCHighestQuality) else { return false }
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHEVCHighestQuality) else {
+            return ["error": "no HEVC export session for this video"]
+        }
         session.shouldOptimizeForNetworkUse = true
         return await run(session, to: out, type: type)
     }
 
-    private static func run(_ session: AVAssetExportSession, to out: URL, type: AVFileType) async -> Bool {
+    /// nil when the export finished; else its error.
+    private static func run(_ session: AVAssetExportSession, to out: URL, type: AVFileType) async -> [String: String]? {
         if #available(iOS 18.0, *) {
             do {
                 try await session.export(to: out, as: type)
-                return true
+                return nil
             } catch {
                 try? FileManager.default.removeItem(at: out)
-                return false
+                return GalleryDownloadFailure.describe(error)
             }
         } else {
             session.outputURL = out
@@ -53,9 +68,10 @@ enum GalleryExport {
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
                 box.session.exportAsynchronously { done.resume() }
             }
-            if box.session.status == .completed { return true }
+            if box.session.status == .completed { return nil }
             try? FileManager.default.removeItem(at: out)
-            return false
+            if let error = box.session.error { return GalleryDownloadFailure.describe(error) }
+            return ["error": "export ended with status \(box.session.status.rawValue)"]
         }
     }
 }
@@ -70,6 +86,25 @@ private final class ExportBox: @unchecked Sendable {
 }
 
 enum GalleryPlayable {
+    /// Opens a finished file the way the players will. `ok`: it loads as playable with at least one track; `detail`:
+    /// what AVFoundation said (playable, track counts, length, file size) or its error (domain, code, text). The file
+    /// needs a real extension (.mp4/.mov): AVFoundation picks the container by it, so a ".part" name never opens.
+    static func probe(_ url: URL) async -> (ok: Bool, detail: [String: String]) {
+        let asset = AVURLAsset(url: url)
+        let size = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
+        do {
+            let playable = try await asset.load(.isPlayable)
+            let pictures = try await asset.loadTracks(withMediaType: .video).count
+            let sounds = try await asset.loadTracks(withMediaType: .audio).count
+            let seconds = try await asset.load(.duration).seconds
+            let detail = ["playable": playable ? "yes" : "no", "videoTracks": String(pictures), "audioTracks": String(sounds),
+                          "seconds": seconds.isFinite ? String(Int(seconds.rounded())) : "unknown", "fileBytes": String(size)]
+            return (playable && pictures + sounds > 0, detail)
+        } catch {
+            return (false, GalleryDownloadFailure.describe(error).merging(["fileBytes": String(size)]) { a, _ in a })
+        }
+    }
+
     /// The file loads as playable, has a picture and (when the original's length is known) the same length.
     static func check(_ url: URL, duration: Double) async -> Bool {
         let asset = AVURLAsset(url: url)
@@ -84,47 +119,62 @@ enum GalleryPlayable {
 /// Joins a picture-only and a sound-only file (an HLS stream whose sound is a separate rendition, GalleryHLS.swift)
 /// into one MP4 without re-encoding.
 enum GalleryAudioMux {
-    /// nil when `out` was written, has sound and plays to the picture's length; else what went wrong (for
-    /// "Couldn't save: the stream's sound is a separate track and …").
-    static func merge(video: URL, audio: URL, to out: URL) async -> String? {
+    /// problem nil when `out` was written, has sound and plays to the picture's length; else what went wrong (for
+    /// "Couldn't save: the stream's sound is a separate track and …"), with AVFoundation's error in `detail`.
+    static func merge(video: URL, audio: URL, to out: URL) async -> (problem: String?, detail: [String: String]) {
         try? FileManager.default.removeItem(at: out)
         let pictureAsset = AVURLAsset(url: video)
         let soundAsset = AVURLAsset(url: audio)
-        guard let picture = try? await pictureAsset.loadTracks(withMediaType: .video).first else { return "its picture couldn't be read" }
-        guard let sound = try? await soundAsset.loadTracks(withMediaType: .audio).first else { return "its sound couldn't be read" }
+        let picture: AVAssetTrack
+        let sound: AVAssetTrack
+        do {
+            guard let found = try await pictureAsset.loadTracks(withMediaType: .video).first else { return ("its picture has no video track", [:]) }
+            picture = found
+        } catch {
+            return ("its picture couldn't be read", GalleryDownloadFailure.describe(error))
+        }
+        do {
+            guard let found = try await soundAsset.loadTracks(withMediaType: .audio).first else { return ("its sound has no audio track", [:]) }
+            sound = found
+        } catch {
+            return ("its sound couldn't be read", GalleryDownloadFailure.describe(error))
+        }
         guard let pictureRange = try? await picture.load(.timeRange), let soundRange = try? await sound.load(.timeRange) else {
-            return "the tracks' lengths couldn't be read"
+            return ("the tracks' lengths couldn't be read", [:])
         }
         let transform = (try? await picture.load(.preferredTransform)) ?? .identity
         let composition = AVMutableComposition()
         guard let pictureTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let soundTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-        else { return "the joined copy couldn't be set up" }
+        else { return ("the joined copy couldn't be set up", [:]) }
         do {
             try pictureTrack.insertTimeRange(pictureRange, of: picture, at: .zero)
             try soundTrack.insertTimeRange(soundRange, of: sound, at: .zero)
         } catch {
-            return "the tracks couldn't be joined (\(error.localizedDescription))"
+            return ("the tracks couldn't be joined (\(error.localizedDescription))", GalleryDownloadFailure.describe(error))
         }
         pictureTrack.preferredTransform = transform
-        let wroteMP4 = await GalleryExport.passthrough(composition, to: out, type: .mp4)
-        if !wroteMP4 {
+        if let mp4Problem = await GalleryExport.passthroughProblem(composition, to: out, type: .mp4) {
             // Some sound formats (E-AC-3, ALAC…) pass through only into QuickTime: same bytes, .mov container.
             let mov = out.deletingPathExtension().appendingPathExtension("mov")
-            guard await GalleryExport.passthrough(composition, to: mov, type: .mov) else { return "the joined copy couldn't be written (MP4 and MOV refused)" }
+            if let movProblem = await GalleryExport.passthroughProblem(composition, to: mov, type: .mov) {
+                var detail = mp4Problem
+                for (key, value) in movProblem { detail["mov." + key] = value }
+                return ("the joined copy couldn't be written (MP4 and MOV refused)", detail)
+            }
             do {
                 try FileManager.default.moveItem(at: mov, to: out)
             } catch {
                 try? FileManager.default.removeItem(at: mov)
-                return "the joined copy couldn't be put in place (\(error.localizedDescription))"
+                return ("the joined copy couldn't be put in place (\(error.localizedDescription))", GalleryDownloadFailure.describe(error))
             }
         }
         let heard = try? await AVURLAsset(url: out).loadTracks(withMediaType: .audio)
-        guard let heard, !heard.isEmpty else { return "the copy came out silent" }
+        guard let heard, !heard.isEmpty else { return ("the copy came out silent", [:]) }
         guard await GalleryPlayable.check(out, duration: pictureRange.duration.seconds) else {
-            return "the joined copy doesn't play to its full length"
+            return ("the joined copy doesn't play to its full length", (await GalleryPlayable.probe(out)).detail)
         }
-        return nil
+        return (nil, [:])
     }
 }
 

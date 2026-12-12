@@ -9,8 +9,9 @@ import { MangaCategoriesScreen, MangaCategoryPick } from './categories.tsx';
 import { MangaDownloadsScreen } from './downloads-screen.tsx';
 import { MangaNewChaptersScreen } from './new-chapters.tsx';
 import { MangaForYouScreen, MangaSettingsScreen } from './settings.tsx';
+import { MangaBrowseTabScreen } from './browse-tabs-settings.tsx';
 
-export const mangaMoreUi = { MangaForYouScreen, MangaDownloadsScreen, MangaSettingsScreen, MangaCategoriesScreen, MangaAlsoOnList, MangaCategoryPick, MangaNewChaptersScreen };
+export const mangaMoreUi = { MangaForYouScreen, MangaDownloadsScreen, MangaSettingsScreen, MangaCategoriesScreen, MangaAlsoOnList, MangaCategoryPick, MangaNewChaptersScreen, MangaBrowseTabScreen };
 export type MangaMoreUi = typeof mangaMoreUi;
 
 (globalThis as { __tnMangaMoreUi?: MangaMoreUi }).__tnMangaMoreUi = mangaMoreUi;

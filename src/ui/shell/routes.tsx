@@ -8,6 +8,7 @@ import { push, type Route } from '@v1/ui/state/nav.ts';
 import type { V2Route } from './route-types.ts';
 import { AnimeLazy } from '../anime/lazy.tsx';
 import { MangaLazy } from '../manga/lazy.tsx';
+import { NovelSourcesScreen } from '../novels/sources.tsx';
 import { EroSettingsScreen, NovelSettingsScreen, PcSyncScreen } from './settings-screens.tsx';
 
 export type { V2Route } from './route-types.ts';
@@ -48,6 +49,12 @@ export function renderV2Route(route: V2Route): VNode {
       return <MangaLazy name="MangaMigrateScreen" props={{ sourceId: route.sourceId, mangaKey: route.key, ...(route.title ? { title: route.title } : {}) }} />;
     case 'mangaMigrateAll':
       return <MangaLazy name="MangaMigrateAllScreen" props={{ sourceId: route.sourceId, ...(route.keys ? { keys: route.keys } : {}) }} />;
+    case 'mangaBrowseTab':
+      return <MangaLazy name="MangaBrowseTabScreen" props={{ tab: route.tab }} />;
+    case 'mangaSources':
+      return <MangaLazy name="MangaSourcesScreen" props={{}} />;
+    case 'novelSources':
+      return <NovelSourcesScreen />;
     case 'settingsAnime':
       return <AnimeLazy name="AnimeSettingsScreen" props={{}} testId="anime-loading-settings" />;
     case 'anime':

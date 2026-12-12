@@ -1,0 +1,46 @@
+{
+  "_about": "Recorded-shape fixture (not fetched): list items as the anime site 1 adapter (tachinovel-private/anime/asite1.js 1.1.0) maps them: AniList-style titles, external ids (tvdb = the show's TVDB series id), the site's show grouping (cluster) on some items only, as its lists give it. Real show titles, made-up keys. Order = the site's popularity order; the fake site pages it 6 at a time.",
+  "items": [
+    { "key": "k-aot-fs", "title": { "english": "Attack on Titan: The Final Season", "romaji": "Shingeki no Kyojin: The Final Season" }, "format": "TV", "year": 2020, "episodes": 16, "ids": { "anilist": 110277, "mal": 40028, "tvdb": 267440 }, "cluster": { "id": "c-snk", "position": 5 }, "genres": ["Action", "Drama"] },
+    { "key": "k-aot-s1", "title": { "english": "Attack on Titan", "romaji": "Shingeki no Kyojin" }, "format": "TV", "year": 2013, "episodes": 25, "ids": { "anilist": 16498, "mal": 16498, "tvdb": 267440 }, "cluster": { "id": "c-snk", "position": 1 }, "genres": ["Action", "Drama"] },
+    { "key": "k-naruto", "title": { "english": "Naruto", "romaji": "Naruto" }, "format": "TV", "year": 2002, "episodes": 220, "ids": { "anilist": 20, "mal": 20, "tvdb": 78857 }, "genres": ["Action", "Adventure"] },
+    { "key": "k-fb-2019", "title": { "english": "Fruits Basket (2019)", "romaji": "Fruits Basket (2019)" }, "format": "TV", "year": 2019, "episodes": 25, "ids": { "anilist": 105334, "mal": 38680, "tvdb": 364062 }, "genres": ["Drama", "Romance"] },
+    { "key": "k-overlord", "title": { "english": "Overlord", "romaji": "Overlord" }, "format": "TV", "year": 2015, "episodes": 13, "ids": { "anilist": 20832, "mal": 29803 }, "genres": ["Action", "Fantasy"] },
+    { "key": "k-aot-s3p2", "title": { "english": "Attack on Titan Season 3 Part 2", "romaji": "Shingeki no Kyojin Season 3 Part 2" }, "format": "TV", "year": 2019, "episodes": 10, "ids": { "anilist": 104578, "mal": 38524, "tvdb": 267440 }, "genres": ["Action", "Drama"] },
+
+    { "key": "k-aot-s2", "title": { "english": "Attack on Titan Season 2", "romaji": "Shingeki no Kyojin Season 2" }, "format": "TV", "year": 2017, "episodes": 12, "ids": { "anilist": 20958, "mal": 25777, "tvdb": 267440 }, "cluster": { "id": "c-snk", "position": 2 }, "genres": ["Action", "Drama"] },
+    { "key": "k-shippuden", "title": { "english": "Naruto Shippuden", "romaji": "Naruto: Shippuuden" }, "format": "TV", "year": 2007, "episodes": 500, "ids": { "anilist": 1735, "mal": 1735, "tvdb": 79824 }, "genres": ["Action", "Adventure"] },
+    { "key": "k-overlord-2", "title": { "english": "Overlord II", "romaji": "Overlord II" }, "format": "TV", "year": 2018, "episodes": 13, "ids": { "anilist": 98437, "mal": 35073 }, "genres": ["Action", "Fantasy"] },
+    { "key": "k-aot-jh", "title": { "english": "Attack on Titan: Junior High", "romaji": "Shingeki! Kyojin Chuugakkou" }, "format": "TV", "year": 2015, "episodes": 12, "ids": { "anilist": 20811, "mal": 31173, "tvdb": 300001 }, "genres": ["Comedy"] },
+    { "key": "k-fb-2001", "title": { "english": "Fruits Basket", "romaji": "Fruits Basket" }, "format": "TV", "year": 2001, "episodes": 26, "ids": { "anilist": 120, "mal": 120, "tvdb": 78773 }, "genres": ["Drama", "Romance"] },
+    { "key": "k-aot-s3", "title": { "english": "Attack on Titan Season 3", "romaji": "Shingeki no Kyojin Season 3" }, "format": "TV", "year": 2018, "episodes": 12, "ids": { "anilist": 99147, "mal": 35760, "tvdb": 267440 }, "cluster": { "id": "c-snk", "position": 3 }, "genres": ["Action", "Drama"] },
+
+    { "key": "k-dororo-2019", "title": { "english": "Dororo", "romaji": "Dororo" }, "format": "TV", "year": 2019, "episodes": 24, "ids": { "anilist": 101347, "mal": 37520 }, "genres": ["Action", "Adventure"] },
+    { "key": "k-fb-s2", "title": { "english": "Fruits Basket 2nd Season", "romaji": "Fruits Basket 2nd Season" }, "format": "TV", "year": 2020, "episodes": 25, "ids": { "anilist": 111762, "mal": 40417, "tvdb": 364062 }, "genres": ["Drama", "Romance"] },
+    { "key": "k-aot-fs2", "title": { "english": "Attack on Titan: The Final Season Part 2", "romaji": "Shingeki no Kyojin: The Final Season Part 2" }, "format": "TV", "year": 2022, "episodes": 12, "ids": { "anilist": 131681, "mal": 48583, "tvdb": 267440 }, "cluster": { "id": "c-snk", "position": 6 }, "genres": ["Action", "Drama"] },
+    { "key": "k-overlord-4", "title": { "english": "Overlord IV", "romaji": "Overlord IV" }, "format": "TV", "year": 2022, "episodes": 13, "ids": { "anilist": 133844, "mal": 48895 }, "genres": ["Action", "Fantasy"] },
+    { "key": "k-dororo-1969", "title": { "english": "Dororo", "romaji": "Dororo to Hyakkimaru" }, "format": "TV", "year": 1969, "episodes": 26, "ids": { "anilist": 2001, "mal": 2001 }, "genres": ["Action", "Adventure"] },
+    { "key": "k-aot-chapters", "title": { "english": "Attack on Titan: The Final Season - The Final Chapters", "romaji": "Shingeki no Kyojin: The Final Season - Kanketsu-hen" }, "format": "SPECIAL", "year": 2023, "episodes": 2, "ids": { "anilist": 146984, "mal": 51535, "tvdb": 267440 }, "genres": ["Action", "Drama"] }
+  ],
+  "details": {
+    "k-aot-s1": {
+      "seasons": [
+        { "key": "k-aot-s1", "title": { "english": "Attack on Titan" }, "year": 2013, "number": 1 },
+        { "key": "k-aot-s2", "title": { "english": "Attack on Titan Season 2" }, "year": 2017, "number": 2 },
+        { "key": "k-aot-s3", "title": { "english": "Attack on Titan Season 3" }, "year": 2018, "number": 3 },
+        { "key": "k-aot-s3p2", "title": { "english": "Attack on Titan Season 3 Part 2" }, "year": 2019, "number": 3 },
+        { "key": "k-aot-fs", "title": { "english": "Attack on Titan: The Final Season" }, "year": 2020, "number": 4 },
+        { "key": "k-aot-fs2", "title": { "english": "Attack on Titan: The Final Season Part 2" }, "year": 2022, "number": 4 }
+      ],
+      "related": [
+        { "key": "k-aot-movie", "title": { "english": "Attack on Titan the Movie: The Last Attack", "romaji": "Shingeki no Kyojin Movie: Kanketsu-hen - The Last Attack" }, "format": "MOVIE", "year": 2024, "episodes": 1, "ids": { "anilist": 178100, "mal": 59131 }, "relation": "SEQUEL" },
+        { "key": "k-aot-jh", "title": { "english": "Attack on Titan: Junior High" }, "format": "TV", "year": 2015, "ids": { "tvdb": 300001 }, "relation": "SPIN_OFF" }
+      ]
+    },
+    "k-naruto": {
+      "related": [
+        { "key": "k-shippuden", "title": { "english": "Naruto Shippuden" }, "format": "TV", "year": 2007, "ids": { "tvdb": 79824 }, "relation": "SEQUEL" }
+      ]
+    }
+  }
+}

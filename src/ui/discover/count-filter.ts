@@ -75,7 +75,7 @@ export const countLabel = (n: number, unit: CountUnit): string => `${n > 9999 ? 
 // ---- the filter each screen type keeps ----
 
 /** Screen types with their own filter (Browse's groups share one). */
-export type CountScreen = 'manga.browse' | 'manga.search' | 'manga.genre' | 'manga.library' | 'anime.search' | 'anime.genre' | 'anime.library';
+export type CountScreen = 'manga.browse' | 'manga.search' | 'manga.genre' | 'manga.library' | 'anime.search' | 'anime.genre' | 'anime.library' | 'anime.feed';
 
 const FILTERS_KEY = 'tachinovel.v2.countFilters';
 

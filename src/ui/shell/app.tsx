@@ -22,7 +22,6 @@ import { Navigator } from '@v1/ui/components/navigator.tsx';
 import { NoticeHost } from '@v1/ui/components/notice-banner.tsx';
 import { bridge } from '@v1/ui/bridge/client.ts';
 import { installPressManager } from '@v1/ui/lib/gestures.ts';
-import { BrowseScreen } from '@v1/ui/screens/browse.tsx';
 import { DiagnosticsScreen } from '@v1/ui/screens/diagnostics.tsx';
 import { ForYouScreen, GenreScreen, LatestScreen } from '@v1/ui/screens/genre.tsx';
 import { GlobalSearchScreen } from '@v1/ui/screens/global-search.tsx';
@@ -47,6 +46,7 @@ import { ensureShellSymbols } from './icons.ts';
 import { renderV2Route, type V2Route } from './routes.tsx';
 import { SectionBar, type BarTab } from './section-bar.tsx';
 import { activeSection, installSections, mangaTab, sectionHome, selectMangaTab, swipePeek, type SectionId } from './sections.ts';
+import { NovelBrowseScreen } from '../novels/browse.tsx';
 import { closeVoicePanels } from '../native/panel.ts';
 import { installTabSwipe } from './tab-swipe.ts';
 import { NovelMoreScreen, SettingsHome } from './settings-screens.tsx';
@@ -70,7 +70,7 @@ import './screen-props.ts';
  */
 const NOVEL_TABS: { name: TabName; id: string; label: string; icon: string; render: () => VNode }[] = [
   { name: 'library', id: 'library', label: 'Library', icon: 'books.vertical.fill', render: () => <LibraryScreen /> },
-  { name: 'browse', id: 'browse', label: 'Browse', icon: 'safari', render: () => <BrowseScreen /> },
+  { name: 'browse', id: 'browse', label: 'Browse', icon: 'safari', render: () => <NovelBrowseScreen /> },
   { name: NOVEL_DOWNLOADS_SLOT, id: 'downloads', label: 'Downloads', icon: 'arrow.down.circle', render: () => <NovelDownloadsTab /> },
   { name: 'history', id: 'history', label: 'History', icon: 'clock.fill', render: () => <HistoryScreen /> },
   { name: 'more', id: 'more', label: 'More', icon: 'ellipsis.circle.fill', render: () => <NovelMoreScreen /> },
@@ -242,6 +242,9 @@ function renderRoute(route: Route | V2Route): VNode {
     case 'mangaUpdates':
     case 'mangaMigrate':
     case 'mangaMigrateAll':
+    case 'mangaBrowseTab':
+    case 'mangaSources':
+    case 'novelSources':
     case 'settingsAnime':
     case 'anime':
       return renderV2Route(route);

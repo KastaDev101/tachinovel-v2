@@ -15,6 +15,7 @@
 import type { FileStore } from '@v1/shared/contracts/platform.ts';
 import { BACKUP_UI_KEYS } from './ui-keys.ts';
 import { homeChoices } from '../media/home.ts';
+import { mergeTabs } from '../browse-tabs.ts';
 
 /** `app`: app-wide screen settings (ui-keys.ts) and Web Novels' background-check settings, always included. */
 export type BackupSection = 'manga' | 'anime' | 'ero' | 'app';
@@ -147,6 +148,8 @@ const SPECS: Record<BackupSection, Spec[]> = {
     { store: 'synced', path: 'manga/progress.json', merge: rec('series', seriesMarks('chapters', 'read', 'lastChapterKey', 'bookmarks')) },
     { store: 'synced', path: 'manga/history.json', merge: list('entries', refKey, 300) },
     { store: 'synced', path: 'manga/trial-verdicts.json', merge: rec('verdicts') },
+    // Settings › Manhwa › Browse Tabs (browse-tabs.ts): per tab, this phone's change wins for a source, the backup's fill in.
+    { store: 'synced', path: 'manga/browse-tabs.json', merge: (cur, bak) => ({ ...bak, ...cur, tabs: mergeTabs(cur.tabs, bak.tabs) }) },
     { store: 'synced', path: 'manga/update-settings.json', merge: keepCurrent },
   ],
   anime: [

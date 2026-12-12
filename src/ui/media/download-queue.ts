@@ -25,6 +25,7 @@ import { NO_SPACE, NO_SPACE_MESSAGE, NO_SPACE_WAIT_MS } from '../../core/downloa
 import { callCore } from '../capacitor-client.ts';
 import { TachiNative } from '../native/prelude.ts';
 import { afterDownload } from './download-measure.ts';
+import { problemDetailOf, recordDownloadProblem } from './download-problems.ts';
 import { logQueue } from './queue-log.ts';
 
 /** The parts of a gallery source the queue needs. */
@@ -78,14 +79,19 @@ export interface DlState {
   blocked: string | null;
 }
 
-/** A failure; `fatal`: trying again can't help (nothing to save, the source is gone). */
+/**
+ * A failure; `fatal`: trying again can't help (nothing to save, the source is gone). `detail`: where it failed
+ * (the native GalleryDownloadFailure.detail plus the page's own step), for ERO › Download Problems.
+ */
 export class DlError extends Error {
   readonly code: string;
   readonly fatal: boolean;
-  constructor(message: string, code: string, fatal = false) {
+  readonly detail: Record<string, string>;
+  constructor(message: string, code: string, fatal = false, detail: Record<string, string> = {}) {
     super(message);
     this.code = code;
     this.fatal = fatal;
+    this.detail = detail;
   }
 }
 
@@ -114,6 +120,8 @@ export interface QueueDeps {
   /** True while posts download or wait for their turn. */
   busy?(on: boolean): void;
   finished?(item: DlItem, result: DlResult): void;
+  /** A try failed for a reason worth keeping (not a pause, stop, removal or full iPhone); `final`: the post is left out. */
+  failed?(item: DlItem, err: unknown, final: boolean): void;
   hidden?(): boolean;
   /** The source's own limit of posts at once (its adapter's rate hint); default 3. */
   hostCap?(sourceId: string): number | Promise<number>;
@@ -535,6 +543,7 @@ export function createDownloadQueue(deps: QueueDeps) {
         if (fatal || item.tries >= maxTries) {
           const reason = messageOf(err);
           deps.log('skip', item.id, `${fatal ? '' : `after ${item.tries} tries: `}${reason}`);
+          deps.failed?.(item, err, true);
           lastSkip = { title: item.post.title || 'A post', reason };
           drop(item.id);
           done++;
@@ -545,6 +554,7 @@ export function createDownloadQueue(deps: QueueDeps) {
           windowErrors++;
           if (isThrottle(err)) item.waitUntil = throttled(item.sourceId, err);
           deps.log('retry', item.id, `try ${item.tries} of ${maxTries} failed: ${messageOf(err)}`);
+          deps.failed?.(item, err, false);
           item.waitUntil = Math.max(item.waitUntil ?? 0, now() + (backoff[Math.min(item.tries - 1, backoff.length - 1)] ?? 3000));
           persist();
         }
@@ -785,12 +795,19 @@ interface NativeExtra {
     cellular?: boolean;
     /** HLS pieces fetched at once inside this post's lane (1-4). */
     parallel?: number;
-  }): Promise<{ dir: string; files: { name: string; path: string; bytes: number; problem?: string }[]; skipped?: { name: string; code: string; message: string }[] }>;
+  }): Promise<{ dir: string; files: { name: string; path: string; bytes: number; problem?: string }[]; skipped?: NativeSkip[] }>;
   cancelDownload(opts: { id: string; keep?: boolean }): Promise<void>;
   deleteDownload(opts: { id: string }): Promise<void>;
   downloadStatus(opts: { id: string }): Promise<NativeStatus>;
   activeDownloads(): Promise<{ ids: string[] }>;
   addListener(event: string, fn: (e: Record<string, unknown>) => void): Promise<PluginListenerHandle>;
+}
+/** A file the native side left out (GalleryDownloadSkip); `detail` from app builds after 432. */
+export interface NativeSkip {
+  name: string;
+  code: string;
+  message: string;
+  detail?: Record<string, string>;
 }
 export interface NativeStatus {
   active: boolean;
@@ -900,15 +917,45 @@ async function nativeDownload(id: string, files: FileSpec[], ctl: RunControl, pa
   }
 }
 
+/** The same failure with the page's own context added to its detail (message, code and `fatal` unchanged). */
+export function annotate(err: unknown, extra: Record<string, string>): DlError {
+  const detail = { ...problemDetailOf(err) };
+  for (const [k, v] of Object.entries(extra)) if (detail[k] === undefined) detail[k] = v;
+  return new DlError(messageOf(err), codeOf(err) || 'FAILED', err instanceof DlError && err.fatal, detail);
+}
+
+/** "hls ×1, mp4 ×2, photos 14" for a failure's detail. */
+export function streamsLabel(files: { kind: 'photo' | 'video'; hls?: boolean; name: string }[]): string {
+  const hls = files.filter((f) => f.hls).length;
+  const whole = files.filter((f) => f.kind === 'video' && !f.hls).length;
+  const photos = files.filter((f) => f.kind === 'photo' && !f.name.startsWith('cover.')).length;
+  const bits = [hls ? `hls ×${hls}` : '', whole ? `video file ×${whole}` : '', photos ? `photos ${photos}` : ''].filter(Boolean);
+  return bits.join(', ') || 'cover only';
+}
+
 async function runNative(item: DlItem, ctl: RunControl): Promise<DlResult> {
+  let step = 'source';
+  let streams = '';
+  try {
+    return await runNativeSteps(item, ctl, (s) => (step = s), (s) => (streams = s));
+  } catch (err) {
+    throw annotate(err, { 'page.step': step, ...(streams ? { streams } : {}) });
+  }
+}
+
+async function runNativeSteps(item: DlItem, ctl: RunControl, at: (step: string) => void, saw: (streams: string) => void): Promise<DlResult> {
   const source = await sourceFor(item.sourceId);
   if (!source) throw new DlError('Its gallery source was removed', 'NO_SOURCE', true);
   if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
+  at('post page');
   const d = details.get(item.id) ?? (await withTimeout(callCore<MediaPostDetail>('media.post', { sourceId: item.sourceId, postId: item.post.id, peek: true }), 60_000, 'The post took too long to load'));
   if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
+  at('video address');
   const files = await filesOf(source, item.post, d, ctl);
+  saw(streamsLabel(files));
   if (!files.length) throw new DlError('Nothing to download in this post.', 'EMPTY', true);
   ctl.progress(0);
+  at('native download');
   // HLS pieces at once inside this lane: 4, or 2 for a source that takes one download at a time.
   const res = await nativeDownload(item.id, files, ctl, (await hostCapOf(item.sourceId)) <= 1 ? 2 : 4);
   if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
@@ -916,8 +963,12 @@ async function runNative(item: DlItem, ctl: RunControl): Promise<DlResult> {
   // Every video and photo was left out (at most the cover saved): keep nothing and say why.
   if (skipped.length && !res.files.some((f) => !f.name.startsWith('cover.'))) {
     await nx.deleteDownload({ id: item.id }).catch(() => undefined);
-    throw new DlError(skipped[0]?.message ?? 'This video can’t be downloaded.', skipped[0]?.code ?? 'SKIPPED', true);
+    const first = skipped[0];
+    throw new DlError(first?.message ?? 'This video can’t be downloaded.', first?.code ?? 'SKIPPED', true, { ...(first?.detail ?? {}), ...(first ? { file: first.name } : {}) });
   }
+  // Saved, but some videos were left out: each one is kept in Download Problems too.
+  for (const sk of skipped) noteSkipped(item, sk, skipped.length);
+  at('record');
   for (const f of res.files) if (f.problem) logQueue('dl', 'format', `${item.id}/${f.name}`, f.problem);
   const note = res.files.find((f) => f.problem?.startsWith('Saved at '))?.problem;
   const kinds = new Map(files.map((f) => [f.name, f.kind]));
@@ -1035,6 +1086,44 @@ function testWatchdogMs(): number | undefined {
   }
 }
 
+/** A video the native side left out of a post that was otherwise saved: kept in Download Problems ('partial'). */
+function noteSkipped(item: DlItem, sk: NativeSkip, count: number): void {
+  recordDownloadProblem({
+    id: item.id,
+    sourceId: item.sourceId,
+    postId: item.post.id,
+    title: item.post.title,
+    code: sk.code,
+    message: sk.message,
+    detail: { ...(sk.detail ?? {}), file: sk.name, 'page.step': 'native download', ...(count > 1 ? { leftOut: `${count} files` } : {}) },
+    tries: item.tries,
+    outcome: 'partial',
+    post: item.post,
+  });
+}
+
+/** A failed try of a post, kept in Download Problems (the toast and the queue log are short-lived). */
+function noteFailure(item: DlItem, err: unknown, final: boolean): void {
+  recordDownloadProblem({
+    id: item.id,
+    sourceId: item.sourceId,
+    postId: item.post.id,
+    title: item.post.title,
+    code: codeOf(err) || 'FAILED',
+    message: messageOf(err),
+    detail: problemDetailOf(err),
+    tries: item.tries,
+    outcome: final ? 'gave-up' : 'retrying',
+    post: item.post,
+  });
+}
+
+/** Retry a post left out after its tries (ERO › Downloads' failed list, Download Problems). */
+export function retryFailedDownload(o: { id: string; sourceId: string; post: MediaPost }): { status: 'added' | 'queued'; done: Promise<DlResult> } {
+  const r = downloadQueue.add({ id: o.id, sourceId: o.sourceId, post: o.post, size: expectedBytes(o.post), front: true });
+  return { status: r.status, done: r.done };
+}
+
 export const downloadQueue = createDownloadQueue({
   run: runNative,
   abort: async (item, why) => {
@@ -1060,6 +1149,7 @@ export const downloadQueue = createDownloadQueue({
   load: loadSaved,
   save: saveQueue,
   log: (kind, id, why) => logQueue('dl', kind, id, why),
+  failed: noteFailure,
   finished: (item, r) => {
     for (const fn of finishedListeners) fn(item.id, r);
   },

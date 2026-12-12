@@ -11,13 +11,17 @@
 //      packed audio pieces (raw ADTS AAC, ID3-led): straight into an audio-only MP4 (PackedAudioRemux);
 //      fMP4 pieces (EXT-X-MAP): the init section + every piece appended into one fragmented MP4.
 //    A version whose sound is a separate rendition (#EXT-X-MEDIA TYPE=AUDIO with a URI, typical of 1440p/4K
-//    ladders): the picture is saved first (".video.part"), then the sound rendition the same way, then both are
+//    ladders): the picture is saved first (".<name>.remux.video.mp4"), then the sound rendition the same way, then both are
 //    joined into one MP4 without re-encoding (GalleryAudioMux, GalleryNormalize.swift) and kept only when the copy
 //    has sound and plays to its length (owner 2026-12-11: a 16-min 1440p stream failed with "couldn't be copied to
 //    MP4" because this route refused separate audio and AVFoundation's .movpkg route can't be exported).
 //    Pieces are fetched up to 4 at once (spec.parallel) and written strictly in order (at most 4 held in memory),
 //    each with its own 3 tries.
-//    The result must load as playable in AVFoundation before it is kept.
+//    The result must load as playable in AVFoundation before it is kept. Work files are hidden and keep a real
+//    ".mp4" ending (".<name>.remux.part.mp4"): AVFoundation identifies a local file's container by its extension, so
+//    the "v01.mp4.part" name builds up to 432 used was (most likely; proven only on a phone) never opened, every copy
+//    was refused as unplayable and every HLS save fell through to the AVFoundation route, whose .movpkg can't be
+//    exported (owner 2026-12-12: "didn't convert to MP4"). Failures carry where they stood (GalleryDownloadFailure.detail).
 //  Refused (the file is skipped, the rest of the post still downloads): encrypted streams (any EXT-X-KEY or
 //  EXT-X-SESSION-KEY method other than NONE: DRM is never bypassed), live streams, codecs the remuxer doesn't carry,
 //  more than 5000 pieces or an estimated 4 GB; every refusal says which step and why. Everything runs on the
@@ -75,11 +79,15 @@ final class GalleryHLSTask: @unchecked Sendable {
     private var beat: DispatchSourceTimer?
     /// "Saved at 1080p: …" when the top version was left out (GalleryDownloadedFile.problem).
     private var note: String?
+    /// Where the save stands, its stream kind and the version picked (GalleryDownloadFailure.detail on a failure).
+    private var step = "playlist"
+    private var kind = "hls"
+    private var version: String?
 
     init(spec: GalleryDownloadSpec, dir: URL, session: URLSession, queue: DispatchQueue) {
         self.spec = spec
         self.dir = dir
-        self.part = dir.appendingPathComponent(spec.name + ".part", isDirectory: false)
+        self.part = dir.appendingPathComponent(".\(spec.name).remux.part.mp4", isDirectory: false)
         self.session = session
         self.queue = queue
     }
@@ -88,6 +96,7 @@ final class GalleryHLSTask: @unchecked Sendable {
         self.progress = progress
         self.completion = completion
         stage = .top
+        step = "playlist"
         send(HLSResource(url: spec.url, range: nil))
     }
 
@@ -143,7 +152,8 @@ final class GalleryHLSTask: @unchecked Sendable {
         task = nil
         let name = spec.name
         if let error {
-            return retryOrFail(GalleryDownloadFailure(message: "\(name): download failed (\(error.localizedDescription))", code: "NETWORK"))
+            let detail = GalleryDownloadFailure.describe(error)
+            return retryOrFail(GalleryDownloadFailure(message: "\(name): download failed (\(error.localizedDescription))", code: "NETWORK", detail: detail))
         }
         guard let http = response as? HTTPURLResponse else {
             return retryOrFail(GalleryDownloadFailure(message: "\(name): no HTTP response", code: "NETWORK"))
@@ -195,6 +205,7 @@ final class GalleryHLSTask: @unchecked Sendable {
         case .map:
             try append(body)
             stage = .segment
+            step = "pieces"
             fillPieces()
         case .segment:
             break // pieces arrive through pieceReceived
@@ -224,7 +235,9 @@ final class GalleryHLSTask: @unchecked Sendable {
         bandwidth = choice.variant.bandwidth
         audioURL = choice.audio
         note = choice.note
+        version = "\(choice.variant.label), \(choice.variant.codecs.isEmpty ? "codecs not listed" : choice.variant.codecs)"
         stage = .variant
+        step = "version playlist"
         send(HLSResource(url: choice.variant.url, range: nil))
     }
 
@@ -249,11 +262,15 @@ final class GalleryHLSTask: @unchecked Sendable {
                 throw GalleryDownloadFailure(message: "\(spec.name): could not be saved (no file)", code: "SAVE_FAILED")
             }
             joined = try FileHandle(forWritingTo: part)
+            kind = "hls-fmp4"
             stage = .map
+            step = "init section"
             send(map)
         } else {
             remux = try TSRemux(output: part, limit: Self.maxBytes)
+            kind = "hls-ts"
             stage = .segment
+            step = "pieces"
             fillPieces()
         }
     }
@@ -322,7 +339,8 @@ final class GalleryHLSTask: @unchecked Sendable {
         pieceTasks.removeValue(forKey: i)
         let name = spec.name
         if let error {
-            return retryPiece(i, GalleryDownloadFailure(message: "\(name): download failed (\(error.localizedDescription))", code: "NETWORK"))
+            let detail = GalleryDownloadFailure.describe(error).merging(["piece": String(i + 1)]) { a, _ in a }
+            return retryPiece(i, GalleryDownloadFailure(message: "\(name): download failed (\(error.localizedDescription))", code: "NETWORK", detail: detail))
         }
         guard let http = response as? HTTPURLResponse else {
             return retryPiece(i, GalleryDownloadFailure(message: "\(name): no HTTP response", code: "NETWORK"))
@@ -334,13 +352,14 @@ final class GalleryHLSTask: @unchecked Sendable {
             return retryPiece(i, failure)
         }
         guard (200 ... 299).contains(status) else {
-            return finish(.failure(GalleryDownloadFailure(message: "\(name): the server answered HTTP \(status)", code: "HTTP_\(status)")))
+            let message = "\(name): the server answered HTTP \(status)"
+            return finish(.failure(GalleryDownloadFailure(message: message, code: "HTTP_\(status)", detail: ["piece": String(i + 1)])))
         }
         if let landed = http.url, landed.scheme?.lowercased() != "https" {
             return finish(.failure(GalleryDownloadFailure(message: "\(name): redirected to a non-https address", code: "INSECURE")))
         }
         guard var body = data, !body.isEmpty else {
-            return finish(.failure(GalleryDownloadFailure(message: "\(name): the server sent an empty file", code: "EMPTY")))
+            return finish(.failure(GalleryDownloadFailure(message: "\(name): the server sent an empty file", code: "EMPTY", detail: ["piece": String(i + 1)])))
         }
         if let range, status == 200 {
             guard let piece = range.slice(of: body) else {
@@ -368,6 +387,7 @@ final class GalleryHLSTask: @unchecked Sendable {
     }
 
     private func complete() throws {
+        step = "remux finish"
         if let remux {
             self.remux = nil
             do {
@@ -389,6 +409,8 @@ final class GalleryHLSTask: @unchecked Sendable {
         if let joined {
             self.joined = nil
             try joined.close()
+            // fMP4 HEVC tagged 'hev1': Apple's players open only 'hvc1' (the TS route writes 'hvc1' itself).
+            if ((try? RetagPatch.patchMP4File(at: part)) ?? 0) > 0 { kind = "hls-fmp4, hev1 renamed hvc1" }
         }
         verify()
     }
@@ -396,32 +418,35 @@ final class GalleryHLSTask: @unchecked Sendable {
     /// Keeps the file only when AVFoundation can play it (a remux it can't read is refused, not saved).
     private func verify() {
         stage = .verify
+        step = "check copy"
         generation += 1
         let gen = generation
         let url = part
         Task { [weak self] in
-            let playable = (try? await AVURLAsset(url: url).load(.isPlayable)) ?? false
+            let probe = await GalleryPlayable.probe(url)
             self?.queue.async { [weak self] in
                 guard let self, !self.finished, gen == self.generation else { return }
-                self.verified(playable)
+                self.verified(probe.ok, probe.detail)
             }
         }
     }
 
-    private func verified(_ playable: Bool) {
+    private func verified(_ playable: Bool, _ detail: [String: String]) {
         guard playable else {
             let what = videoTrack != nil ? "the separate sound track" : "the saved copy"
-            return finish(.failure(Self.unsupported("\(what) didn't open on this iPhone")))
+            return finish(.failure(Self.unsupported("\(what) didn't open on this iPhone").adding(detail)))
         }
         if audioURL != nil { return startAudioTrack() }
         if videoTrack != nil { return mergeTracks() }
         keep(part)
     }
 
-    private func finish(_ result: Result<GalleryDownloadedFile, GalleryDownloadFailure>) {
+    private func finish(_ outcome: Result<GalleryDownloadedFile, GalleryDownloadFailure>) {
         guard !finished else { return }
         finished = true
-        if case .failure = result {
+        var result = outcome
+        if case .failure(let failure) = outcome {
+            result = .failure(failure.adding(context(failure)))
             cleanUp(deletePart: true)
         } else {
             cleanUp(deletePart: false)
@@ -454,37 +479,17 @@ final class GalleryHLSTask: @unchecked Sendable {
     }
 }
 
-/// The version GalleryHLSTask saves, its separate sound rendition (if any), and the note when the top one was left out.
-struct HLSChoice {
-    let variant: HLSVariant
-    let audio: URL?
-    let note: String?
-}
-
-// Separate audio, packed audio and the version choice (an extension: SwiftLint's type_body_length skips extensions).
+// Separate audio, packed audio and the failure context (an extension: SwiftLint's type_body_length skips extensions).
+// The version choice (HLSChoice, choose) is in GalleryHLSPlaylist.swift.
 extension GalleryHLSTask {
-    /// The highest version the iPhone can save (`av1`: it has an AV1 decoder) and its sound rendition. Throws
-    /// UNSUPPORTED (saying why) when no version can be saved.
-    static func choose(_ playlist: HLSMultivariantPlaylist, av1: Bool) throws -> HLSChoice {
-        guard let top = HLSVariant.best(playlist.variants) else { throw unsupported("the stream lists no versions") }
-        let usable = playlist.variants.filter { HLSVariant.unsaveable($0.codecs, av1: av1) == nil }
-        guard let pick = HLSVariant.best(usable) else {
-            let codec = HLSVariant.unsaveable(top.codecs, av1: av1) ?? "an unknown format"
-            throw unsupported("every version uses \(codec), which this iPhone can't save")
-        }
-        var note: String?
-        if let codec = HLSVariant.unsaveable(top.codecs, av1: av1), top.pixels > pick.pixels {
-            note = "Saved at \(pick.label): the \(top.label) copy uses \(codec), which this iPhone can't save"
-        }
-        var audio: URL?
-        if let group = pick.audioGroup, playlist.separateAudioGroups.contains(group) {
-            let list = playlist.audioRenditions[group] ?? []
-            guard let rendition = list.first(where: \.isDefault) ?? list.first else {
-                throw unsupported("the sound is a separate track at an address that isn't https")
-            }
-            audio = rendition.url
-        }
-        return HLSChoice(variant: pick, audio: audio, note: note)
+    /// Where this file's save stood when it failed (merged into the failure's detail; keys already set win).
+    func context(_ failure: GalleryDownloadFailure) -> [String: String] {
+        var out = ["route": "in-app", "step": step, "kind": kind, "bytes": String(receivedBytes)]
+        out["part"] = videoTrack != nil ? "sound rendition" : (audioURL != nil ? "picture (its sound is separate)" : "picture and sound")
+        if !playlist.segments.isEmpty { out["pieces"] = "\(index) of \(playlist.segments.count) written" }
+        if let version { out["version"] = version }
+        if failure.code.hasPrefix("HTTP_") { out["http"] = String(failure.code.dropFirst(5)) }
+        return out
     }
 
     /// The progress of this step within the file: picture 0-85 %, sound 85-97 % when the sound is separate.
@@ -502,6 +507,7 @@ extension GalleryHLSTask {
         }
         remux.abort()
         self.remux = nil
+        kind = "hls-packed-audio"
         let made = try PackedAudioRemux(output: part, limit: Self.maxBytes)
         packed = made
         try made.feed(body)
@@ -511,7 +517,7 @@ extension GalleryHLSTask {
     func startAudioTrack() {
         guard let audio = audioURL else { return }
         let fm = FileManager.default
-        let held = dir.appendingPathComponent(spec.name + ".video.part", isDirectory: false)
+        let held = dir.appendingPathComponent(".\(spec.name).remux.video.mp4", isDirectory: false)
         do {
             if fm.fileExists(atPath: held.path) { try fm.removeItem(at: held) }
             try fm.moveItem(at: part, to: held)
@@ -522,6 +528,7 @@ extension GalleryHLSTask {
         audioURL = nil
         bandwidth = 0
         stage = .variant
+        step = "sound playlist"
         send(HLSResource(url: audio, range: nil))
     }
 
@@ -530,6 +537,7 @@ extension GalleryHLSTask {
     func mergeTracks() {
         guard let video = videoTrack else { return }
         stage = .verify
+        step = "join picture + sound"
         generation += 1
         let gen = generation
         let sound = part
@@ -547,18 +555,18 @@ extension GalleryHLSTask {
         timer.resume()
         beat = timer
         Task { [weak self] in
-            let problem = await GalleryAudioMux.merge(video: video, audio: sound, to: out)
+            let (problem, detail) = await GalleryAudioMux.merge(video: video, audio: sound, to: out)
             self?.queue.async { [weak self] in
                 guard let self, !self.finished, gen == self.generation else {
                     try? FileManager.default.removeItem(at: out)
                     return
                 }
-                self.merged(out, problem: problem)
+                self.merged(out, problem: problem, detail: detail)
             }
         }
     }
 
-    private func merged(_ out: URL, problem: String?) {
+    private func merged(_ out: URL, problem: String?, detail: [String: String]) {
         beat?.cancel()
         beat = nil
         let fm = FileManager.default
@@ -568,13 +576,14 @@ extension GalleryHLSTask {
         if let problem {
             try? fm.removeItem(at: out)
             let message = "Couldn't save: the stream's sound is a separate track and \(problem)."
-            return finish(.failure(GalleryDownloadFailure(message: message, code: "AUDIO_JOIN")))
+            return finish(.failure(GalleryDownloadFailure(message: message, code: "AUDIO_JOIN", detail: detail)))
         }
         keep(out)
     }
 
     /// Moves a finished file into place as `spec.name` and answers.
     func keep(_ file: URL) {
+        step = "move into place"
         let fm = FileManager.default
         let dest = dir.appendingPathComponent(spec.name, isDirectory: false)
         do {

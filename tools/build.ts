@@ -39,6 +39,7 @@ import { immersivePatches } from './v1-immersive.ts';
 import { wordingPatches } from './v1-wording.ts';
 import { designCorePatches, designPatches } from './v1-design.ts';
 import { tileCoverPatches } from './v1-tile-covers.ts';
+import { novelBrowseCorePatches, novelBrowsePatches } from './v1-novel-browse.ts';
 
 export type Flavor = 'personal' | 'store';
 
@@ -86,7 +87,9 @@ const BUDGETS_KB: Record<string, number> = {
   // 30 → 34 (2026-12-11): + the series page's Add to Library / Edit Categories picker (categories.tsx, ~2.3 KB); 30.9 KB.
   // 34 → 40 (2026-12-11, library gaps): + Manhwa › New Chapters by day (new-chapters.tsx, ~5 KB: swipe read/download,
   // long-press menu, Mark All Read) and the Other Sources sheet's Search All Sources row. Split cost more than it saved.
-  [MANGA_MORE_CHUNK.script]: 40,
+  // 40 → 46 (2026-12-12): + Settings › Manhwa › Browse Tabs (browse-tabs-settings.tsx: a row per tab, a switch per
+  // source); 42.7 KB.
+  [MANGA_MORE_CHUNK.script]: 46,
   // Manhwa › Migrate (2026-12-10): one series, a library selection or a whole source to other sources, with the
   // shared search-and-pick screens (src/ui/migrate); its own script so ui-manga-more.js keeps its budget.
   [MANGA_MIGRATE_CHUNK.script]: 30,
@@ -94,7 +97,9 @@ const BUDGETS_KB: Record<string, number> = {
   // soon as Manhwa opens.
   // 30 → 64 (2026-12-11): + search, a genre's grid and the merged-grid engine they share with Browse (discover.tsx,
   // rows, taste, genre checks), moved out of ui-manga.js (−~26 KB there), + the chapter-count filter's bar and sheet.
-  [MANGA_BROWSE_CHUNK.script]: 64,
+  // 64 → 70 (2026-12-12): + Browse's Sources row and Sources › See All like ERO › Home's (sources-list.tsx and the
+  // shared src/ui/discover/sources.tsx); 66.2 KB.
+  [MANGA_BROWSE_CHUNK.script]: 70,
   // Demo Sources: the made-up sources and the download engine the demo runs (src/core/manga/downloads.ts; 31.5 KB).
   [MANGA_DEMO_CHUNK.script]: 40,
   // The Manhwa reader (2026-12-11): the reader screen, page images, crop scan, auto-scroll and the image relay address,
@@ -119,7 +124,9 @@ const BUDGETS_KB: Record<string, number> = {
   [ANIME_DEMO_CHUNK.script]: 64,
   // The Anime demo's engine (2026-12-11 split: ui-anime-demo.js was 65.4 KB after the adaptive request pacer): the
   // service, its downloads, the pacer and the update rounds; ui-anime-demo.js keeps the made-up site.
-  [ANIME_DEMO_ENGINE_CHUNK.script]: 60,
+  // 60 → 70 (2026-12-12): + the season grouping (core/anime/franchise.ts, ~7 KB) and its wiring in the service. Demo only:
+  // the phone's real sources run the engine in the core, never this script.
+  [ANIME_DEMO_ENGINE_CHUNK.script]: 70,
   // ERO › Home, Direction A (2026-12-11, src/ui/ero-home): its own script so index.html keeps its budget (31.9 KB).
   [ERO_HOME_CHUNK.script]: 45,
   // More › Developer and its voice screens (2026-12-11, src/ui/voice-lab, both flavors): out of index.html.
@@ -262,7 +269,7 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
       phoneClientPlugin(),
       appShellPlugin(),
       shareInPlugin(sharedAll),
-      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...immersivePatches(), ...audioPatches(), ...tabPatches(), ...chapterViewPatches(), ...a11yPatches(), ...addToPatches(), ...novelDownloadsPatches(), ...designPatches(), ...tileCoverPatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
+      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...immersivePatches(), ...audioPatches(), ...tabPatches(), ...chapterViewPatches(), ...a11yPatches(), ...addToPatches(), ...novelDownloadsPatches(), ...designPatches(), ...tileCoverPatches(), ...novelBrowsePatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
     ],
     jsx: 'automatic',
     jsxImportSource: 'preact',
@@ -330,7 +337,7 @@ export async function buildCore(info: BuildInfo, opts: BuildOptions, packages?: 
     keepNames: true,
     legalComments: 'eof',
     define: defines(info, opts.dev),
-    plugins: [v1AliasPlugin(), v1PatchPlugin([...corePatches(opts.flavor), ...designCorePatches(), ...addToCorePatches()])],
+    plugins: [v1AliasPlugin(), v1PatchPlugin([...corePatches(opts.flavor), ...designCorePatches(), ...addToCorePatches(), ...novelBrowseCorePatches()])],
     logLevel: 'silent',
   });
   track(result, packages);

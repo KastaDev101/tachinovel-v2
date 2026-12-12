@@ -12,6 +12,7 @@ import { callCore } from '../capacitor-client.ts';
 import { createSourceSwitches } from '../shell/source-switches.ts';
 import { onBackupRestored } from '../shell/backup-restored.ts';
 import { coreAnswer } from './core-adapter.ts';
+import { loadBrowseTabs } from './browse-tabs.ts';
 import type { MangaDemoApi } from './demo-entry.ts';
 import { lazyScript } from '../shell/lazy-script.tsx';
 import { mangaPrefs, moveChapterView, setMangaPrefs } from './prefs.ts';
@@ -91,6 +92,7 @@ export async function loadMangaLibrary(): Promise<MangaLibrary> {
 
 export async function loadMangaSources(): Promise<MangaSource[]> {
   void loadMangaSourceSwitches();
+  void loadBrowseTabs();
   const list = await mangaCall<MangaSource[]>('manga.sources');
   mangaSources.value = list;
   return list;
@@ -198,9 +200,10 @@ export function mangaChanged(): void {
   void refreshMangaBadge();
 }
 
-// A restore replaced or merged the library, progress, history, Keep / Drop verdicts and source switches in the core.
+// A restore replaced or merged the library, progress, history, Keep / Drop verdicts, source switches and Browse Tabs in the core.
 onBackupRestored(() => {
   void loadMangaSourceSwitches();
+  void loadBrowseTabs();
   void loadTrialVerdicts();
   mangaChanged();
 });

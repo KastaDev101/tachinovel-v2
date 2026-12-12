@@ -1,0 +1,60 @@
+/* A section's Sources row and list (sources.tsx): ERO › Home's source cards (.tn-eh-src, ero-home.ts) in Preact. */
+.dc-hrow > .dc-src {
+  width: 132px;
+}
+
+.dc-src {
+  min-height: 112px;
+  padding: 14px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--bg-2, #1c1c1e);
+  color: var(--label);
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  font: inherit;
+}
+
+.dc-src-ic {
+  display: block;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.dc-src-name {
+  margin-top: auto;
+  padding-top: 12px;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dc-src-badge {
+  min-height: 18px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--label-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dc-srclist-ic {
+  flex: none;
+  display: block;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+/* The separator starts at the text, past the icon (16 inset + 32 icon + 12 gap), like iOS lists with icons. */
+.group-body > .row:has(.dc-srclist-ic)::before {
+  left: 60px;
+}

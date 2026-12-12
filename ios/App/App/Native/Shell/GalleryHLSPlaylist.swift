@@ -234,3 +234,37 @@ enum HLSPlaylist {
         return out
     }
 }
+
+/// The version GalleryHLSTask saves, its separate sound rendition (if any), and the note when the top one was left out.
+struct HLSChoice {
+    let variant: HLSVariant
+    let audio: URL?
+    let note: String?
+}
+
+/// The version choice of GalleryHLSTask (here to keep GalleryHLS.swift under SwiftLint's 600-line limit).
+extension GalleryHLSTask {
+    /// The highest version the iPhone can save (`av1`: it has an AV1 decoder) and its sound rendition. Throws
+    /// UNSUPPORTED (saying why) when no version can be saved.
+    static func choose(_ playlist: HLSMultivariantPlaylist, av1: Bool) throws -> HLSChoice {
+        guard let top = HLSVariant.best(playlist.variants) else { throw unsupported("the stream lists no versions") }
+        let usable = playlist.variants.filter { HLSVariant.unsaveable($0.codecs, av1: av1) == nil }
+        guard let pick = HLSVariant.best(usable) else {
+            let codec = HLSVariant.unsaveable(top.codecs, av1: av1) ?? "an unknown format"
+            throw unsupported("every version uses \(codec), which this iPhone can't save")
+        }
+        var note: String?
+        if let codec = HLSVariant.unsaveable(top.codecs, av1: av1), top.pixels > pick.pixels {
+            note = "Saved at \(pick.label): the \(top.label) copy uses \(codec), which this iPhone can't save"
+        }
+        var audio: URL?
+        if let group = pick.audioGroup, playlist.separateAudioGroups.contains(group) {
+            let list = playlist.audioRenditions[group] ?? []
+            guard let rendition = list.first(where: \.isDefault) ?? list.first else {
+                throw unsupported("the sound is a separate track at an address that isn't https")
+            }
+            audio = rendition.url
+        }
+        return HLSChoice(variant: pick, audio: audio, note: note)
+    }
+}

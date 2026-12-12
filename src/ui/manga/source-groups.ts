@@ -4,7 +4,8 @@
  * - the All · General · Romance · Manga · ERO · Candidates segments (ERO = 18+ sources; Romance / Manga = the source's
  *   `groups`; General = neither; 'mixed' sources only under All; Candidates = trial sources by `trialRank`);
  * - Browse's modes General · Romance · Manga · ERO (owner, 2026-12-10): which sources fill the discovery home and which
- *   ones search asks ('mixed' sources: General search only, never the General home or recommendations);
+ *   ones search asks ('mixed' sources: General search only, never the General home or recommendations), with the
+ *   owner's per-tab changes from Settings › Manhwa › Browse Tabs on top (2026-12-12);
  * - the candidate mark on a row;
  * - Migrate Series: one row per source the library has series from (removed and Tachimanga ones first).
  */
@@ -23,29 +24,65 @@ export function visibleSources<T extends Pick<MangaSource, 'id' | 'nsfw'>>(list:
 }
 
 /**
- * Whether a source is in a group: ERO = 18+; Romance / Manga = named in its `groups` (a source can be in several);
- * General = not 18+ and no group named. `search` (General search) also takes 'mixed' sources.
+ * Settings › Manhwa › Browse Tabs (owner, 2026-12-12): the owner's changes to the default membership, per tab and by
+ * source id (true = in the tab, false = out; a source not listed follows its default). Kept by the core
+ * (src/core/browse-tabs.ts: synced, in backups); browse-tabs.ts holds the page's copy.
  */
-export function inGroup(s: Pick<MangaSource, 'nsfw' | 'groups'>, group: BrowseGroup, search = false): boolean {
+export type TabOverrides = Partial<Record<BrowseGroup, Readonly<Record<string, boolean>>>>;
+type Member = Pick<MangaSource, 'nsfw' | 'groups'> & { id?: string };
+
+/**
+ * A source's default membership, from the adapter: ERO = 18+; Romance / Manga = named in its `groups` (a source can be
+ * in several); General = not 18+ and no group named. `search` (General search) also takes 'mixed' sources.
+ */
+export function inGroupByDefault(s: Pick<MangaSource, 'nsfw' | 'groups'>, group: BrowseGroup, search = false): boolean {
   const tags = s.groups ?? [];
   if (group === 'ero') return s.nsfw === true;
   if (group === 'general') return !s.nsfw && (tags.length === 0 || (search && tags.every((t) => t === 'mixed')));
   return tags.includes(group);
 }
 
-/** The Browse modes that have a source to show (General always: it is the default and the empty-state home). */
-export function browseGroups(shown: readonly Pick<MangaSource, 'nsfw' | 'groups'>[]): BrowseGroup[] {
-  return BROWSE_GROUPS.filter((g) => g === 'general' || shown.some((s) => inGroup(s, g)));
+/**
+ * Whether a source feeds a Browse tab: the owner's change for it in that tab (`overrides`, Settings › Manhwa › Browse
+ * Tabs) when there is one, its default otherwise. A change applies to the tab's home, genres and search alike.
+ */
+export function inGroup(s: Member, group: BrowseGroup, search = false, overrides?: TabOverrides): boolean {
+  const o = s.id === undefined ? undefined : overrides?.[group]?.[s.id];
+  return o ?? inGroupByDefault(s, group, search);
+}
+
+/**
+ * The Browse modes to offer (General always: it is the default and the empty-state home). ERO while an 18+ source is
+ * shown (so only with Show 18+ Titles on); Romance / Manga while a shown source is in them by default or was added.
+ * A tab whose sources were all turned off in Browse Tabs stays, so its empty state can say so and open its settings.
+ */
+export function browseGroups(shown: readonly Member[], overrides?: TabOverrides): BrowseGroup[] {
+  return BROWSE_GROUPS.filter((g) => g === 'general' || (g === 'ero' ? shown.some((s) => s.nsfw === true) : shown.some((s) => inGroupByDefault(s, g) || inGroup(s, g, false, overrides))));
 }
 
 /** The mode in effect: a saved one with nothing to show (e.g. ERO with Show 18+ Titles off) falls back to General. */
-export function effectiveGroup(saved: BrowseGroup, shown: readonly Pick<MangaSource, 'nsfw' | 'groups'>[]): BrowseGroup {
-  return browseGroups(shown).includes(saved) ? saved : 'general';
+export function effectiveGroup(saved: BrowseGroup, shown: readonly Member[], overrides?: TabOverrides): BrowseGroup {
+  return browseGroups(shown, overrides).includes(saved) ? saved : 'general';
 }
 
 /** The sources a Browse mode uses: its discovery home and genres, or (`search`) its search. */
-export function sourcesForBrowse<T extends Pick<MangaSource, 'nsfw' | 'groups'>>(shown: readonly T[], group: BrowseGroup, search = false): T[] {
-  return shown.filter((s) => inGroup(s, group, search));
+export function sourcesForBrowse<T extends Member>(shown: readonly T[], group: BrowseGroup, search = false, overrides?: TabOverrides): T[] {
+  return shown.filter((s) => inGroup(s, group, search, overrides));
+}
+
+/** The source's default place, as a short label: "Romance", "ERO 18+ · Romance", "General", "Mixed" (search only). */
+export function defaultBadge(s: Pick<MangaSource, 'nsfw' | 'groups'>): string {
+  const tags = s.groups ?? [];
+  const parts = [...(s.nsfw ? ['ERO 18+'] : []), ...(['romance', 'manga'] as const).filter((g) => tags.includes(g)).map((g) => GROUP_LABEL[g])];
+  if (parts.length) return parts.join(' · ');
+  return tags.length && tags.every((t) => t === 'mixed') ? 'Mixed' : 'General';
+}
+
+/** The Browse tabs a source feeds now (with the owner's changes), as a short label; '' when none. */
+export function tabsBadge(s: Member, overrides?: TabOverrides): string {
+  return BROWSE_GROUPS.filter((g) => inGroup(s, g, false, overrides))
+    .map((g) => (g === 'ero' ? 'ERO 18+' : GROUP_LABEL[g]))
+    .join(' · ');
 }
 
 /**
@@ -53,16 +90,16 @@ export function sourcesForBrowse<T extends Pick<MangaSource, 'nsfw' | 'groups'>>
  * only under All), Candidates = trial sources by trialRank. Outside Candidates, dropped candidates (`verdicts`) go to
  * the end: they are off.
  */
-export function sourcesInGroup(list: readonly MangaSource[], group: SourceGroup, verdicts: Readonly<Record<string, TrialVerdict>> = {}): MangaSource[] {
+export function sourcesInGroup(list: readonly MangaSource[], group: SourceGroup, verdicts: Readonly<Record<string, TrialVerdict>> = {}, overrides?: TabOverrides): MangaSource[] {
   if (group === 'candidates') return list.filter((s) => s.trial === true).sort((a, b) => (a.trialRank ?? Infinity) - (b.trialRank ?? Infinity) || a.name.localeCompare(b.name));
   const dropped = (s: MangaSource): number => (s.trial && verdicts[s.id] === 'drop' ? 1 : 0);
-  return list.filter((s) => group === 'all' || inGroup(s, group)).sort((a, b) => dropped(a) - dropped(b));
+  return list.filter((s) => group === 'all' || inGroup(s, group, false, overrides)).sort((a, b) => dropped(a) - dropped(b));
 }
 
 /** The segments Settings › Manhwa › Sources offers: All and General always, the rest while a source is in them. */
-export function settingsGroups(list: readonly MangaSource[]): SourceGroup[] {
+export function settingsGroups(list: readonly MangaSource[], overrides?: TabOverrides): SourceGroup[] {
   const out: SourceGroup[] = ['all', 'general'];
-  for (const g of ['romance', 'manga', 'ero'] as const) if (list.some((s) => inGroup(s, g))) out.push(g);
+  for (const g of ['romance', 'manga', 'ero'] as const) if (list.some((s) => inGroup(s, g, false, overrides))) out.push(g);
   if (list.some((s) => s.trial === true)) out.push('candidates');
   return out;
 }

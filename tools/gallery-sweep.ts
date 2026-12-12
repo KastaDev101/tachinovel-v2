@@ -29,7 +29,10 @@ await env.launch();
 await env.reset();
 const page = env.page;
 const consoleErrors: string[] = [];
-page.on('console', (m) => { if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 200)); });
+// The tile-cover probe (src/ui/tile-image.ts) asks the native relay for tnimg://i?probe=tile on purpose; the PC page
+// has no relay, so that one refusal is the expected 'older relay' answer, not an error.
+const EXPECTED_ERRORS = [/tnimg:\/\/i\?probe=tile/];
+page.on('console', (m) => { if (m.type() === 'error' && !EXPECTED_ERRORS.some((re) => re.test(m.location()?.url ?? ''))) consoleErrors.push((m.text() + (m.location()?.url ? ' @ ' + m.location().url.slice(0, 120) : '')).slice(0, 300)); });
 page.on('pageerror', (e) => consoleErrors.push('PAGEERROR ' + String(e).slice(0, 200)));
 
 const results: { name: string; ok: boolean; detail: string }[] = [];

@@ -27,6 +27,7 @@ import { exactTitleHit, mergeSeriesInterleaved, SeriesMerger, type MergedSeries,
 import { orderGenres, tasteQueries, tasteRank, type TasteHit } from '../discover/taste.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { mangaBrowseGroup } from './browse-group.ts';
+import { mangaTabOverrides } from './browse-tabs.ts';
 import { rememberSeries } from './also-on.ts';
 import { SourceBadge } from './common.tsx';
 import { CountBadge } from '../discover/count-ui.tsx';
@@ -181,9 +182,11 @@ export const list = (sourceId: string, args: { listing?: string; query?: string;
 /** The enabled sources, the Browse mode in effect and the sources it uses (`search`: 'mixed' ones join General). */
 export function useBrowseScope(search = false): { visible: MangaSource[] | null; group: BrowseGroup; groups: BrowseGroup[]; sources: MangaSource[] | null } {
   const visible = mangaEnabledSources.value;
-  const groups = browseGroups(visible ?? []);
-  const group = effectiveGroup(mangaBrowseGroup.value, visible ?? []);
-  return { visible, group, groups, sources: visible ? sourcesForBrowse(visible, group, search) : null };
+  // Settings › Manhwa › Browse Tabs: the owner's changes to which sources feed which tab (home, genres and search).
+  const tabs = mangaTabOverrides.value;
+  const groups = browseGroups(visible ?? [], tabs);
+  const group = effectiveGroup(mangaBrowseGroup.value, visible ?? [], tabs);
+  return { visible, group, groups, sources: visible ? sourcesForBrowse(visible, group, search, tabs) : null };
 }
 
 // ---- Continue Reading ----
@@ -372,7 +375,7 @@ interface GridState {
 export function useMergedGrid(key: string, request: (s: MangaSource, defs: MangaFilter[]) => Req | null, scope: 'genre' | 'search' | 'all' = 'genre', opts: { lead?: readonly MangaSummary[]; query?: string; group?: BrowseGroup } = {}): Grid {
   const scoped = useBrowseScope(scope === 'search');
   // `group`: a Browse group's own sources (its Everything grid, browse.tsx), whichever group is picked right now.
-  const sources = scope === 'all' ? scoped.visible : opts.group && scoped.visible ? sourcesForBrowse(scoped.visible, opts.group) : scoped.sources;
+  const sources = scope === 'all' ? scoped.visible : opts.group && scoped.visible ? sourcesForBrowse(scoped.visible, opts.group, false, mangaTabOverrides.value) : scoped.sources;
   const lead = opts.lead ?? NO_ITEMS;
   const query = opts.query ?? '';
   const leadKey = lead.map(idOf).join(',');

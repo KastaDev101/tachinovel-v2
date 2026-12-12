@@ -9,6 +9,10 @@ export type AnimeTo =
   | { screen: 'series'; sourceId: string; key: string; preview?: AnimeEntry }
   | { screen: 'search'; query?: string }
   | { screen: 'genre'; genre: string }
+  /** Every genre as picture cards (Browse › Genres' See All). */
+  | { screen: 'genres' }
+  /** A Browse row's See All: the same list, endless (Trending Now, New Episodes, Top Rated). */
+  | { screen: 'feed'; kind: 'trending' | 'latest' | 'top'; title: string }
   | { screen: 'updates' }
   | { screen: 'lists' }
   | { screen: 'migrate'; sourceId: string; key: string; title?: string; keys?: string[] }
@@ -32,5 +36,11 @@ export type V2Route =
   | { name: 'mangaUpdates' }
   | { name: 'mangaMigrate'; sourceId: string; key: string; title?: string }
   | { name: 'mangaMigrateAll'; sourceId: string; keys?: string[] }
+  /** Settings › Manhwa › Browse Tabs › one tab: a switch per source = "this source feeds this tab". */
+  | { name: 'mangaBrowseTab'; tab: BrowseGroup }
+  /** Manhwa › Browse › Sources › See All: every source that's on; tap = that source's own browse (like ERO's Sources). */
+  | { name: 'mangaSources' }
+  /** Web Novels › Browse › Sources › See All: every source in your languages; tap = that source's own browse. */
+  | { name: 'novelSources' }
   | { name: 'settingsAnime' }
   | { name: 'anime'; to: AnimeTo };

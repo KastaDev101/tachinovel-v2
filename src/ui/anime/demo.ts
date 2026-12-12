@@ -117,6 +117,14 @@ interface Show {
   mal: number;
   /** Listed by the second demo site only. */
   secondOnly?: boolean;
+  /** The site's own show grouping on its list items (like anime site 1's show_cluster_id) and the position in it. */
+  cluster?: string;
+  pos?: number;
+  tvdb?: number;
+  /** Listed on its own in the catalogue (each season of a long show is, on real sites). */
+  listed?: boolean;
+  /** How it relates to the show it belongs to (the series page's related list). */
+  relation?: string;
 }
 
 const NAMES: [string, string, string[]][] = [
@@ -201,6 +209,50 @@ SECOND_ONLY.forEach(([name, romaji, genres], j) => {
 SHOWS.push({ ...(SHOWS[0] as Show), key: 'starfall-academy-2', name: 'Starfall Academy Season 2', romaji: 'Hoshifuri Gakuen 2', year: 2026, status: 'RELEASING', episodes: 12, aired: 6, seasonOf: 'starfall-academy', seasonNo: 2, mal: 900100 });
 (SHOWS[0] as Show).seasonNo = 1;
 
+/**
+ * A long show the way real sites list it (owner, 2026-12-12: "Attack on Titan is one, not 7 different things"): every
+ * season, split cour, final season part, a movie and an OVA as its own catalogue title, each carrying the site's show
+ * grouping (cluster) and the show's TVDB id, so the app folds them into one show with a season picker. The second
+ * demo site lists some of them WITHOUT the grouping (TVDB id only), and "Skybreaker Academy" is a different show that
+ * shares a word (its own TVDB id): it must stay apart.
+ */
+const SKY: [string, string, AnimeFormat, number, number, number?][] = [
+  ['Skybreaker', 'Sorawari', 'TV', 2019, 25, 1],
+  ['Skybreaker Season 2', 'Sorawari 2nd Season', 'TV', 2020, 12, 2],
+  ['Skybreaker Season 3', 'Sorawari Season 3', 'TV', 2021, 12, 3],
+  ['Skybreaker Season 3 Part 2', 'Sorawari Season 3 Part 2', 'TV', 2022, 10, 3],
+  ['Skybreaker: The Final Season', 'Sorawari: The Final Season', 'TV', 2023, 16, 4],
+  ['Skybreaker: The Final Season Part 2', 'Sorawari: The Final Season Part 2', 'TV', 2024, 12, 4],
+  ['Skybreaker the Movie: Ember Gate', 'Sorawari Movie: Hinoko no Mon', 'MOVIE', 2022, 1],
+  ['Skybreaker OVA', 'Sorawari OVA', 'OVA', 2021, 3],
+];
+SKY.forEach(([name, romaji, format, year, episodes, seasonNo], j) => {
+  SHOWS.push({
+    key: name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/-$/, ''),
+    name,
+    romaji,
+    genres: ['Action', 'Drama', 'Fantasy'],
+    format,
+    status: j === 5 ? 'RELEASING' : 'FINISHED',
+    season: SEASONS[j % 4] as AnimeSeason,
+    year,
+    episodes,
+    aired: j === 5 ? 8 : episodes,
+    dub: true,
+    score: 88 - j,
+    mal: 900300 + j,
+    cluster: 'sky',
+    pos: j + 1,
+    tvdb: 70001,
+    listed: true,
+    ...(seasonNo ? { seasonNo } : {}),
+    ...(format === 'MOVIE' ? { relation: 'SEQUEL' } : format === 'OVA' ? { relation: 'SIDE_STORY' } : {}),
+  });
+});
+SHOWS.push({ key: 'skybreaker-academy', name: 'Skybreaker Academy', romaji: 'Sorawari Gakuen', genres: ['Comedy', 'School'], format: 'TV', status: 'FINISHED', season: 'SPRING', year: 2024, episodes: 12, aired: 12, dub: false, score: 71, mal: 900400, tvdb: 70099, listed: true });
+// A show with no grouping or ids at all: only the title fallback ("2nd Season") ties its seasons.
+SHOWS.push({ ...(SHOWS.find((x) => x.key === 'hollow-crown-knights') as Show), key: 'hollow-crown-knights-2nd-season', name: 'Hollow Crown Knights 2nd Season', romaji: 'Utsuro no Kanmuri 2nd Season', year: 2025, format: 'TV', episodes: 12, aired: 12, mal: 900500, listed: true });
+
 const showOf = (key: string): Show => {
   const s = SHOWS.find((x) => x.key === key);
   if (!s) throw new AnimeError('Not on the site anymore', 'NOT_FOUND');
@@ -223,7 +275,8 @@ function entryOf(s: Show): AnimeEntry {
     episodes: s.episodes,
     counts: { sub: s.aired, ...(s.dub ? { dub: Math.max(0, s.aired - 2) } : {}) },
     duration: s.format === 'MOVIE' ? 110 : 24,
-    ids: { mal: s.mal, anilist: s.mal - 800000 },
+    ids: { mal: s.mal, anilist: s.mal - 800000, ...(s.tvdb ? { tvdb: s.tvdb } : {}) },
+    ...(s.cluster ? { cluster: { id: s.cluster, ...(s.pos ? { position: s.pos } : {}) } } : {}),
     // Lists name each title's genres (like anime site 1's): genre grids check them (genre-match.ts).
     genres: [...s.genres],
     ...(s.status === 'RELEASING' ? { nextAiring: { episode: s.aired + 1, at: Math.floor(Date.now() / 1000) + 3 * 86400 } } : {}),
@@ -246,7 +299,7 @@ function filtered(shows: readonly Show[], query: string, f: AnimeFilters): Show[
   const q = query.toLowerCase();
   // A taken-down title drops off the lists and shelves; a search by its name still finds it (a stale index), so its
   // series page shows the Removed state.
-  let list = shows.filter((s) => (q ? true : !s.seasonOf && !s.removed));
+  let list = shows.filter((s) => (q ? true : (!s.seasonOf || s.listed) && !s.removed));
   if (q) list = list.filter((s) => s.name.toLowerCase().includes(q) || s.romaji.toLowerCase().includes(q) || s.genres.some((g) => g.toLowerCase() === q));
   const genres = f['genres'];
   if (Array.isArray(genres) && genres.length) list = list.filter((s) => (genres as string[]).every((g) => s.genres.includes(g)));
@@ -278,7 +331,8 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, (g
  */
 const SITES = {
   'demo-anime': { name: 'Demo Anime', shows: (): Show[] => SHOWS.filter((s) => !s.secondOnly) },
-  'demo-anime-2': { name: 'Demo Anime Two', shows: (): Show[] => SHOWS.filter((s, i) => s.secondOnly || (!s.seasonOf && i % 2 === 1)) },
+  // Its copies of the long show carry no site grouping (TVDB ids only): the ids tie them.
+  'demo-anime-2': { name: 'Demo Anime Two', shows: (): Show[] => SHOWS.filter((s, i) => s.secondOnly || (!s.seasonOf && i % 2 === 1)).map(({ cluster: _site, ...s }) => s) },
 } as const;
 type SiteId = keyof typeof SITES;
 export const DEMO_SOURCE_IDS = Object.keys(SITES) as SiteId[];
@@ -342,7 +396,10 @@ class DemoSource implements AnimeSource {
     await sleep(60);
     const s = showOf(key);
     if (s.removed) throw new AnimeSourceError('REMOVED', 'The site removed this title');
-    const family = SHOWS.filter((x) => x.key === s.key || x.key === s.seasonOf || x.seasonOf === (s.seasonOf ?? s.key));
+    const family = s.cluster
+      ? this.shows.filter((x) => x.cluster === s.cluster && x.format === 'TV' && !x.removed)
+      : SHOWS.filter((x) => x.key === s.key || x.key === s.seasonOf || x.seasonOf === (s.seasonOf ?? s.key));
+    const related = s.cluster ? this.shows.filter((x) => x.cluster === s.cluster && x.relation && x.key !== s.key).map((x) => ({ ...entryOf(x), relation: x.relation as string })) : [];
     return {
       ...entryOf(s),
       description: `${s.name} is a made-up show from the app's demo source. Nothing here comes from a real site.\n\nIt exists so the series page, the episode list and the player can be tried without a network.`,
@@ -350,6 +407,7 @@ class DemoSource implements AnimeSource {
       studios: ['Demo Studio'],
       startDate: `${s.year}-04-05`,
       ...(family.length > 1 ? { seasons: family.map((x) => ({ key: x.key, title: { english: x.name }, cover: coverArt(x.name), year: x.year, number: x.seasonNo ?? 1 })) } : {}),
+      ...(related.length ? { related } : {}),
       recommendations: SHOWS.filter((x) => x.key !== s.key && x.genres.some((g) => s.genres.includes(g)) && !x.removed)
         .slice(0, 6)
         .map(entryOf),
@@ -557,6 +615,8 @@ export async function demoCall<T>(method: string, raw: unknown): Promise<T> {
     'anime.list': () => s.list(a),
     'anime.schedule': () => s.schedule(a.sourceId, a['week'] as number),
     'anime.details': () => s.details(a.sourceId, a.key),
+    'anime.franchise': () => s.franchise(a.sourceId, a.key),
+    'anime.groupsOf': () => s.groupsOf(a['refs']),
     'anime.episodes': () => s.episodes(a.sourceId, a.key),
     'anime.streams': () => s.streams(a as never),
     'anime.subtitle': () => s.subtitle(a.sourceId, a['url'] as string, a['headers'] as Record<string, string>),

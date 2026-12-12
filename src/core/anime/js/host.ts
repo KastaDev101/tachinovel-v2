@@ -128,6 +128,16 @@ export function cleanEntry(raw: unknown): AnimeEntry | null {
     const g = raw.genres.map((x) => text(x, 60)).filter((x): x is string => !!x).slice(0, 40);
     if (g.length) e.genres = g;
   }
+  // The site's own show grouping (one show's seasons; anime/franchise.ts) and, in a related list, the relation.
+  if (isObj(raw.cluster)) {
+    const id = typeof raw.cluster.id === 'number' && Number.isFinite(raw.cluster.id) ? String(raw.cluster.id) : text(raw.cluster.id, 200);
+    if (id) {
+      const position = int(raw.cluster.position, 0, 10000);
+      e.cluster = position !== undefined ? { id, position } : { id };
+    }
+  }
+  const relation = text(raw.relation, 40);
+  if (relation && /^[A-Z_]+$/i.test(relation)) e.relation = relation.toUpperCase();
   if (isObj(raw.nextAiring)) {
     const ep = int(raw.nextAiring.episode, 0, 10000);
     const at = int(raw.nextAiring.at, 0, 1e11);

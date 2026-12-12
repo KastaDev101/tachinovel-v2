@@ -38,6 +38,7 @@ import { chapterViewOf, MODE_LABEL, mangaPrefs, modeFor, setChapterView, setMang
 import type { MangaChapter, MangaDetails, MangaLibrary, MangaLibraryEntry, MangaMigrateSummary, MangaStatus, MangaSummary } from './types.ts';
 import { verifyThen } from './verify.ts';
 import { BROWSE_GROUPS, inGroup } from './source-groups.ts';
+import { mangaTabOverrides } from './browse-tabs.ts';
 import { invertKeys } from '../shell/select-range.ts';
 import { ChapterDlButton, chapterDlActions, DownloadSheet, queueSeriesChapters, SelectBar, useChapterSelect, useSeriesDownloads } from './chapter-downloads.tsx';
 
@@ -76,7 +77,7 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
   const inLib = mangaLibraryKeys.value.has(id);
   /** A genre chip: the verified genre grid (search.tsx MangaGenreScreen, genre-grid.ts), over this source's Browse group. */
   const openGenre = (g: string): void => {
-    const group = source ? BROWSE_GROUPS.find((x) => inGroup(source, x)) : undefined;
+    const group = source ? BROWSE_GROUPS.find((x) => inGroup(source, x, false, mangaTabOverrides.peek())) : undefined;
     pushV2({ name: 'mangaGenre', genre: g, ...(group ? { group } : {}) });
   };
   const list = chapters.data ?? [];

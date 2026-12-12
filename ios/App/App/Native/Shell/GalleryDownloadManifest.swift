@@ -2,8 +2,9 @@
 //  GalleryDownloadManifest.swift — what a post's download folder holds, so a download can resume instead of starting
 //  over: a hidden ".manifest.json" (the files the post should have, the ones left out on purpose, done or not), and
 //  the check of the files already there (present, not empty, and for a video, playable in AVFoundation). Files are
-//  only ever moved into the folder whole (URLSession's finished temp file, HLS's ".part" renamed), so a file that is
-//  there was saved completely; ".part" leftovers of a cut-off run are deleted. GalleryDownloader uses it.
+//  only ever moved into the folder whole (URLSession's finished temp file, HLS's hidden ".<name>.remux.part.mp4"
+//  renamed), so a file that is there was saved completely; ".part" and hidden ".remux." / ".convert." leftovers of a
+//  cut-off run are deleted. GalleryDownloader uses it.
 //
 
 import AVFoundation
@@ -81,11 +82,12 @@ enum GalleryDownloadFolder {
         return GalleryFolderCheck(complete: complete, redo: redo)
     }
 
-    /// Deletes ".part" leftovers of a cut-off run (whole files and the manifest stay).
+    /// Deletes the leftovers of a cut-off run: ".part" files (older builds) and hidden half-written files
+    /// (isHalfWritten). Whole files and the manifest stay.
     static func removeLeftovers(_ dir: URL) {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
-        for name in names where name.hasSuffix(".part") {
+        for name in names where name.hasSuffix(".part") || isHalfWritten(name) {
             try? fm.removeItem(at: dir.appendingPathComponent(name, isDirectory: false))
         }
     }

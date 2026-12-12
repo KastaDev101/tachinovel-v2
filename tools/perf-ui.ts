@@ -375,7 +375,7 @@ const INNER: { sec: string; tabs: { id: string; testId: string; pred: Pred }[] }
   {
     sec: 'novels',
     tabs: [
-      { id: 'browse', testId: 'tab-browse', pred: { scope: PANE, sel: `${tid('source-list')} [data-testid^="source-"]`, min: 2 } },
+      { id: 'browse', testId: 'tab-browse', pred: { scope: PANE, sel: `${tid('novel-browse-sources')} [data-testid^="source-"]`, min: 2 } },
       { id: 'downloads', testId: 'tab-downloads', pred: { scope: PANE } },
       { id: 'history', testId: 'tab-history', pred: { scope: PANE } },
       { id: 'more', testId: 'tab-more', pred: { scope: PANE } },
@@ -512,7 +512,12 @@ await run({
     await page.locator(tid('tab-browse')).click();
     await settle();
   },
-  act: click(`.section-pane.is-active ${tid('global-search-button')}`),
+  // Browse's search field searches every source (Web Novels Browse redesign, 2026-12-12).
+  act: async () => {
+    const field = page.locator(`.section-pane.is-active ${tid('novel-browse-search')}`);
+    await field.fill('alpha');
+    await field.press('Enter');
+  },
   until: { scope: TOP, sel: tid('global-search-field') },
   undo: back,
 });
@@ -525,7 +530,7 @@ await run({
     await page.locator(tid('tab-browse')).click();
     await settle();
   },
-  act: click(`.section-pane.is-active ${tid('browse-genres')}`),
+  act: click(`.section-pane.is-active ${tid('novel-genres-more')}`),
   until: { scope: TOP },
   undo: back,
 });

@@ -10,7 +10,7 @@ import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { errorToast } from '@v1/ui/state/toast.ts';
-import type { AnimeDownload } from '../../core/anime/contract.ts';
+import type { AnimeDownload, AnimeGroupTag } from '../../core/anime/contract.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { animeImage, DemoNote, Poster, ProgressBar, useAnimeReselect } from './common.tsx';
 import {
@@ -25,7 +25,7 @@ import {
   resumeDownload,
   startAnimeDownloads,
 } from './downloads.ts';
-import { animeDemo } from './data.ts';
+import { animeCall, animeDemo } from './data.ts';
 import { playEpisode, readNetwork } from './player.ts';
 
 const epLine = (d: AnimeDownload): string => {
@@ -87,6 +87,8 @@ interface ShowGroup {
   name: string;
   items: AnimeDownload[];
   bytes: number;
+  /** Which part each title is ("Season 2") when the section holds several parts of one show. */
+  parts: Record<string, string>;
 }
 
 export function AnimeDownloadsScreen(): VNode {
@@ -109,19 +111,42 @@ export function AnimeDownloadsScreen(): VNode {
   }, [doneCount, state?.bytes]);
 
   const active = useMemo(() => (state?.items ?? []).filter((d) => d.status !== 'done').sort((a, b) => a.addedAt - b.addedAt), [state]);
+  // The show each saved title is part of (anime/franchise.ts): seasons of one show are one section, by part.
+  const refs = useMemo(() => [...new Set((state?.items ?? []).map((d) => `${d.sourceId}\u0001${d.key}`))].sort().join('\n'), [state]);
+  const [tags, setTags] = useState<Record<string, { group?: AnimeGroupTag; part?: string }>>({});
+  useEffect(() => {
+    if (!refs) return;
+    let live = true;
+    void animeCall<Record<string, { group?: AnimeGroupTag; part?: string }>>('anime.groupsOf', { refs: refs.split('\n') })
+      .then((t) => live && setTags(t))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [refs]);
   const shows = useMemo(() => {
     const out: ShowGroup[] = [];
     for (const d of state?.items ?? []) {
       if (d.status !== 'done') continue;
-      const id = `${d.sourceId}\u0001${d.key}`;
+      const t = tags[`${d.sourceId}\u0001${d.key}`];
+      const id = t?.group ? `${d.sourceId}\u0002${t.group.id}` : `${d.sourceId}\u0001${d.key}`;
       let g = out.find((x) => x.id === id);
-      if (!g) out.push((g = { id, name: d.name, items: [], bytes: 0 }));
+      if (!g) out.push((g = { id, name: t?.group?.name || d.name, items: [], bytes: 0, parts: {} }));
+      if (t?.part) g.parts[d.key] = t.part;
       g.items.push(d);
       g.bytes += d.bytes || 0;
     }
-    for (const g of out) g.items.sort((a, b) => a.episode - b.episode);
+    // In a show of several parts: by part (season order), then episode.
+    for (const g of out) {
+      const order = (d: AnimeDownload): number => {
+        const p = g.parts[d.key];
+        const m = p ? /^Season (\d+)/.exec(p) : null;
+        return m ? Number(m[1]) : p ? 1000 : 0;
+      };
+      g.items.sort((a, b) => order(a) - order(b) || a.key.localeCompare(b.key) || a.episode - b.episode);
+    }
     return out;
-  }, [state]);
+  }, [state, tags]);
 
   const waitingForWifi = !!state?.wifiOnly && cellular === true;
   const appCanSave = nativeDownloadsAvailable() || animeDemo.value;
@@ -175,7 +200,10 @@ export function AnimeDownloadsScreen(): VNode {
                     </span>
                   </Poster>
                   <span class="an-lrow-main">
-                    <span class="an-lrow-title ellipsis">{epLine(d)}</span>
+                    <span class="an-lrow-title ellipsis">
+                      {g.parts[d.key] && new Set(g.items.map((x) => x.key)).size > 1 ? `${g.parts[d.key]} · ` : ''}
+                      {epLine(d)}
+                    </span>
                     <span class="an-lrow-sub ellipsis">
                       {qualityLabel(d)}
                       {d.sub ? ` · ${d.sub.forced ? 'Signs' : 'Subtitles'}` : ''} · {formatBytes(d.bytes)}

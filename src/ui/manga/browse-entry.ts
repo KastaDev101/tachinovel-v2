@@ -8,10 +8,11 @@
  */
 import { MangaBrowseScreen } from './browse.tsx';
 import { MangaGenreScreen, MangaGlobalSearchScreen } from './search.tsx';
+import { MangaSourcesScreen } from './sources-list.tsx';
 import { CountBar } from '../discover/count-bar.tsx';
 import { CountFilterSheet } from '../discover/count-sheet.tsx';
 
-export const mangaBrowseUi = { MangaBrowseScreen, MangaGlobalSearchScreen, MangaGenreScreen, CountBar, CountFilterSheet };
+export const mangaBrowseUi = { MangaBrowseScreen, MangaGlobalSearchScreen, MangaGenreScreen, MangaSourcesScreen, CountBar, CountFilterSheet };
 export type MangaBrowseUi = typeof mangaBrowseUi;
 
 (globalThis as { __tnMangaBrowseUi?: MangaBrowseUi }).__tnMangaBrowseUi = mangaBrowseUi;

@@ -58,7 +58,7 @@ export function sortShows(list: readonly AnimeLibraryEntry[], sort: AnimeSort, r
   const num = (e: AnimeLibraryEntry): number | undefined => (sort === 'left' ? left(e) : sort === 'episodes' ? e.episodes : 0);
   const by: Record<AnimeSort, (a: AnimeLibraryEntry, b: AnimeLibraryEntry) => number> = {
     lastWatched: (a, b) => (b.lastWatchedAt ?? b.addedAt) - (a.lastWatchedAt ?? a.addedAt),
-    alpha: (a, b) => a.name.localeCompare(b.name),
+    alpha: (a, b) => (a.group?.name || a.name).localeCompare(b.group?.name || b.name),
     added: (a, b) => b.addedAt - a.addedAt,
     left: (a, b) => (num(b) ?? 0) - (num(a) ?? 0),
     episodes: (a, b) => (num(b) ?? 0) - (num(a) ?? 0),
@@ -92,5 +92,5 @@ export function showPasses(e: AnimeLibraryEntry, filters: readonly AnimeFilter[]
 /** Search the library by any of a show's names. */
 export function showMatches(e: AnimeLibraryEntry, q: string): boolean {
   if (!q) return true;
-  return [e.name, e.title.english, e.title.romaji, e.title.native].some((t) => typeof t === 'string' && t.toLowerCase().includes(q));
+  return [e.name, e.group?.name, e.title.english, e.title.romaji, e.title.native].some((t) => typeof t === 'string' && t.toLowerCase().includes(q));
 }

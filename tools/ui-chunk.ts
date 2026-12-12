@@ -133,7 +133,7 @@ const sub = (parent: UiChunk, name: string, entry: string, files: readonly strin
  * and a series' Also On sheet.
  * Settings › Update Checks (src/ui/shell/update-checks.tsx) is compiled into each too.
  */
-export const MANGA_MORE_CHUNK = sub(MANGA_CHUNK, 'manga-more', 'more-entry.ts', ['settings.tsx', 'downloads-screen.tsx', 'sources-settings.tsx', 'categories.tsx', 'also-on-sheet.tsx', 'new-chapters.tsx', '../shell/update-checks.tsx']);
+export const MANGA_MORE_CHUNK = sub(MANGA_CHUNK, 'manga-more', 'more-entry.ts', ['settings.tsx', 'downloads-screen.tsx', 'sources-settings.tsx', 'browse-tabs-settings.tsx', 'categories.tsx', 'also-on-sheet.tsx', 'new-chapters.tsx', '../shell/update-checks.tsx']);
 /**
  * Manhwa › Migrate (one series, a library selection, or every series of a source): its own script, loaded when a
  * Migrate screen opens. The search-and-pick screens (src/ui/migrate) are compiled into Anime's too.
@@ -150,6 +150,9 @@ export const MANGA_BROWSE_CHUNK = sub(MANGA_CHUNK, 'manga-browse', 'browse-entry
   'browse.css',
   'browse-header.ts',
   'search.tsx',
+  'sources-list.tsx',
+  '../discover/sources.tsx',
+  '../discover/sources.css',
   'recent-searches.ts',
   'discover.tsx',
   'genre-grid.ts',
@@ -194,6 +197,8 @@ export const ANIME_DEMO_ENGINE_CHUNK: UiChunk = {
   ...sub(ANIME_CHUNK, 'anime-demo-engine', 'demo-engine-entry.ts', [
     'demo-engine-registry.ts',
     '../../core/anime/service.ts',
+    // One show, not seven (2026-12-12): the season grouping the service runs; without it here it landed in ui-anime.js.
+    '../../core/anime/franchise.ts',
     '../../core/anime/downloads.ts',
     '../../core/anime/wire.ts',
     '../../core/anime/errors.ts',

@@ -30,7 +30,9 @@ import { bestMatches, bestMatchesNorm, didYouMean, norm, rankByMatch } from './s
 import { type Sharpener, sharpenVideo } from './sharpen.ts';
 import { bufferedAhead, guardStarvation, type StarveGuard } from './starve-guard.ts';
 import { startDownloadsCleanup } from './download-measure.ts';
-import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownloadFinished, watchDownload } from './download-queue.ts';
+import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownloadFinished, retryFailedDownload, watchDownload } from './download-queue.ts';
+import { clearDownloadProblems, dismissFailed, downloadProblems, failedDownloads, findProblem, PROBLEMS_CHANGED, problemDetailOf, problemsText, recordDownloadProblem } from './download-problems.ts';
+import { closeProblemToast, copyToClipboard, failedSectionHtml, problemListHtml, problemText, problemToast } from './download-problems-ui.ts';
 import { decorateTile, type DownloadFileInfo, drawCard, ensureDownloadsStyle, headHtml, wireHead, wireLongPress } from './downloads-ui.ts';
 import { smoothMotionOn } from '../native/smooth-motion.ts';
 import { watchEroImmersive } from './ero-immersive.ts';
@@ -191,6 +193,41 @@ onDownloadFinished(() => {
 function downloadedToast(r: { skipped: number; reason?: string; note?: string }): string {
   if (!r.skipped) return r.note ? `Downloaded · ${r.note}` : 'Downloaded';
   return `Downloaded · ${r.skipped} video${r.skipped === 1 ? '' : 's'} skipped${r.reason ? ` (${r.reason.replace(/\.$/, '')})` : ''}`;
+}
+
+/**
+ * A download that failed: the reason, kept in ERO › Download Problems (the queue records its own failures; one
+ * that happened before the queue, e.g. the post page not loading, is recorded here), in a toast that stays 10 s and
+ * opens the details when tapped. Cancels say nothing.
+ */
+function downloadFailed(err: unknown, id: string, source: MediaSourceInfo, post: MediaPost): void {
+  const text = errText(err);
+  if (/cancel/i.test(text) || errCode(err) === 'CANCELLED') return;
+  if (/not implemented|unimplemented/i.test(text)) return toast('Update the app to download.', true);
+  let rec = downloadProblems().find((x) => x.id === id);
+  if (!rec || Date.now() - rec.at > 15_000) {
+    rec = recordDownloadProblem({
+      id,
+      sourceId: source.id,
+      postId: post.id,
+      title: post.title,
+      code: errCode(err) || 'FAILED',
+      message: text,
+      detail: { 'page.step': 'post page', ...problemDetailOf(err) },
+      tries: 1,
+      outcome: 'gave-up',
+      post,
+    });
+  }
+  const key = rec.key;
+  problemToast(text, () => openDownloadProblems(key));
+}
+
+/** The toast after a download; when videos were left out it stays 10 s and a tap shows why. */
+function downloadedNotice(done: { skipped: number; reason?: string; note?: string }, id: string): void {
+  const rec = done.skipped ? downloadProblems().find((x) => x.id === id && x.outcome === 'partial') : undefined;
+  if (!rec) return toast(downloadedToast(done));
+  problemToast(downloadedToast(done), () => openDownloadProblems(rec.key));
 }
 
 /** A post with both videos and photos (the Both list): opens its page instead of playing. */
@@ -642,11 +679,11 @@ function tileDownload(key: string): void {
         drawTileDls(key);
       });
       downloadedTiles.add(id);
-      toast(downloadedToast(done));
+      downloadedNotice(done, id);
       tileRuns.delete(id);
       for (const w of downloadWatchers) w();
     } catch (err) {
-      if (!/cancel/i.test(errText(err))) toast(/not implemented|unimplemented/i.test(errText(err)) ? 'Update the app to download.' : errText(err), true);
+      downloadFailed(err, id, source, post);
     } finally {
       tileRuns.delete(id);
       drawTileDls(key);
@@ -3132,11 +3169,11 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       dlState = 'done';
       drawDl();
       for (const w of downloadWatchers) w();
-      toast(downloadedToast(done));
+      downloadedNotice(done, dlId);
     } catch (err) {
       dlState = 'none';
       drawDl();
-      if (!/cancel/i.test(errText(err))) toast(/not implemented|unimplemented/i.test(errText(err)) ? 'Update the app to download.' : errText(err), true);
+      downloadFailed(err, dlId, source, post);
     }
   };
   saveBtn.addEventListener('click', () => {
@@ -4593,6 +4630,82 @@ export function openVideoDiagnostics(): Panel {
   return p;
 }
 
+/** Retry a failed post from Download Problems or Downloads: back in line (first), with the toast for its outcome. */
+function retryProblem(key: string, after?: () => void): void {
+  const rec = findProblem(key);
+  if (!rec?.post) return;
+  const post = rec.post;
+  const r = retryFailedDownload({ id: rec.id, sourceId: rec.sourceId, post });
+  toast(r.status === 'queued' ? 'Already in line' : 'Trying again · in ERO › Downloads');
+  after?.();
+  const source = (sources ?? []).find((x) => x.id === rec.sourceId);
+  r.done.then(
+    (done) => {
+      for (const w of downloadWatchers) w();
+      downloadedNotice(done, rec.id);
+    },
+    (err: unknown) => {
+      if (source) downloadFailed(err, rec.id, source, post);
+    },
+  );
+}
+
+/**
+ * ERO › Download Problems: every gallery download or save that failed (download-problems.ts), newest first, each
+ * with its reason, where it failed and the native error; More shows the full detail, Copy Details puts it on the
+ * clipboard, Retry puts the post back in line. Copy All and Clear in the bar. `focus`: a record to open (the toast).
+ */
+export function openDownloadProblems(focus?: string): Panel {
+  ensureStyle();
+  closeProblemToast();
+  const p = mediaPanel('Download Problems', 'media-dlprob');
+  const open = new Set<string>(focus ? [focus] : []);
+  const draw = (): void => {
+    const list = downloadProblems();
+    p.right.innerHTML = list.length ? '<button type="button" data-pclear>Clear</button>' : '';
+    p.body.innerHTML = list.length
+      ? problemListHtml(list, open)
+      : emptyHtml('No Problems', 'Downloads that failed, and videos left out of a download, are listed here with what went wrong.');
+    const row = focus ? [...p.body.querySelectorAll<HTMLElement>('[data-prob]')].find((r) => r.dataset.prob === focus) : undefined;
+    row?.scrollIntoView({ block: 'center' });
+    focus = undefined;
+  };
+  const onChange = (): void => draw();
+  window.addEventListener(PROBLEMS_CHANGED, onChange);
+  p.onClose(() => window.removeEventListener(PROBLEMS_CHANGED, onChange));
+  p.root.addEventListener('click', (ev) => {
+    const t = ev.target as Element;
+    if (t.closest('[data-pcopyall]')) {
+      void copyToClipboard(problemsText()).then((ok) => toast(ok ? 'Copied' : 'Couldn’t copy', !ok));
+      return;
+    }
+    if (t.closest('[data-pclear]')) {
+      void confirmStep('Clear Download Problems?', 'The list of failed downloads is emptied. Downloads and their queue stay as they are.', 'Clear').then((yes) => {
+        if (!yes) return;
+        clearDownloadProblems();
+        draw();
+      });
+      return;
+    }
+    const toggle = t.closest<HTMLElement>('[data-prob-toggle]')?.dataset.probToggle;
+    if (toggle) {
+      if (open.has(toggle)) open.delete(toggle);
+      else open.add(toggle);
+      draw();
+      return;
+    }
+    const copy = findProblem(t.closest<HTMLElement>('[data-prob-copy]')?.dataset.probCopy ?? '');
+    if (copy) {
+      void copyToClipboard(problemText(copy)).then((ok) => toast(ok ? 'Copied' : 'Couldn’t copy', !ok));
+      return;
+    }
+    const retry = t.closest<HTMLElement>('[data-prob-retry]')?.dataset.probRetry;
+    if (retry) retryProblem(retry);
+  });
+  draw();
+  return p;
+}
+
 export function openHidden(): Panel {
   ensureStyle();
   const p = mediaPanel('Hidden', 'media-hidden');
@@ -4721,10 +4834,28 @@ export function openDownloads(): Panel {
   const p = mediaPanel('Downloads', 'media-downloads');
   let list: DownloadEntry[] = [];
   // "Download on", the download queue card, then the grid (downloads-ui.ts).
-  p.body.innerHTML = `<div data-dl-head>${headHtml()}</div><div data-dl-card hidden></div><div data-dl-list></div>`;
+  p.body.innerHTML = `<div data-dl-head>${headHtml()}</div><div data-dl-card hidden></div><div data-dl-failed></div><div data-dl-list></div>`;
   const head = p.body.querySelector('[data-dl-head]') as HTMLElement;
   const card = p.body.querySelector('[data-dl-card]') as HTMLElement;
+  const failedHost = p.body.querySelector('[data-dl-failed]') as HTMLElement;
   const host = p.body.querySelector('[data-dl-list]') as HTMLElement;
+  // Posts left out after their tries (download-problems.ts): reason, Retry, Details, Remove. Gone once saved or back
+  // in line.
+  const drawFailed = (): void => {
+    const have = new Set(list.map((x) => x.id));
+    failedHost.innerHTML = failedSectionHtml(failedDownloads().filter((x) => !have.has(x.id) && !downloadQueued(x.id)));
+  };
+  const onProblems = (): void => drawFailed();
+  window.addEventListener(PROBLEMS_CHANGED, onProblems);
+  p.onClose(() => window.removeEventListener(PROBLEMS_CHANGED, onProblems));
+  failedHost.addEventListener('click', (ev) => {
+    const btn = (ev.target as Element).closest<HTMLElement>('[data-dl-retry],[data-dl-why],[data-dl-dismiss]');
+    const rec = findProblem(btn?.dataset.dlRetry ?? btn?.dataset.dlWhy ?? btn?.dataset.dlDismiss ?? '');
+    if (!btn || !rec) return;
+    if (btn.dataset.dlRetry !== undefined) retryProblem(rec.key, drawFailed);
+    else if (btn.dataset.dlWhy !== undefined) openDownloadProblems(rec.key);
+    else dismissFailed(rec.id);
+  });
   let stopPg: (() => void) | null = null;
   p.onClose(() => stopPg?.());
   /** Tiles just added by the pager: their quality pills (read from the saved files). */
@@ -4751,6 +4882,7 @@ export function openDownloads(): Panel {
   const draw = async (): Promise<void> => {
     try {
       list = await callCore<DownloadEntry[]>('media.downloads');
+      drawFailed();
       const usage = await TachiNative.downloadsUsage().catch(() => ({ bytes: list.reduce((a, x) => a + x.files.reduce((b, f) => b + f.bytes, 0), 0) }));
       stopPg?.();
       stopPg = null;

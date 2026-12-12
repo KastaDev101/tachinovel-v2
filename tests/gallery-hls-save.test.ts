@@ -91,8 +91,8 @@ describe('the mirrors match the Swift text (drift guard)', () => {
     expect(playlist).toContain('if a["TYPE"]?.uppercased() == "AUDIO", let uri = a["URI"], let group = a["GROUP-ID"] {');
     expect(playlist).toContain('isDefault: a["DEFAULT"]?.uppercased() == "YES"');
     expect(playlist).toContain('if shortSide >= 2000 { return "4K" }');
-    expect(hls).toContain('guard let rendition = list.first(where: \\.isDefault) ?? list.first else {');
-    expect(hls).toContain('note = "Saved at \\(pick.label): the \\(top.label) copy uses \\(codec), which this iPhone can\'t save"');
+    expect(playlist).toContain('guard let rendition = list.first(where: \\.isDefault) ?? list.first else {');
+    expect(playlist).toContain('note = "Saved at \\(pick.label): the \\(top.label) copy uses \\(codec), which this iPhone can\'t save"');
     expect(demux).toContain('return b[0] == 0xFF && (b[1] & 0xF6) == 0xF0');
   });
 });
@@ -157,8 +157,53 @@ describe('the Swift route (ships in the next CI build)', () => {
     // GalleryDownloader keeps both reasons (the app's own downloader's and Apple's) in the error, and logs it.
     expect(downloader).toContain('let both = failure.code == "UNAVAILABLE" ? first.message : "\\(first.message) \\(failure.message)"');
     expect(downloader).toMatch(/Logger\(subsystem: "app\.tachinovel", category: "gallery-downloads"\)/);
-    expect(downloader).toMatch(/Self\.log\.error\("download \\\(job\.id/);
+    expect(downloader).toContain('let what = "\\(job.id) failed [\\(failure.code)]"');
+    expect(downloader).toMatch(/Self\.log\.error\("download \\\(what/);
     expect(downloader).toMatch(/Self\.log\.error\("download skipped/);
+  });
+
+  // "Didn't convert to MP4" (owner 2026-12-12, build 432). The in-app route wrote its copy as "v01.mp4.part" and asked
+  // AVFoundation whether that file plays; AVFoundation reads a local file's container from its extension, so the copy
+  // was refused every time and every stream fell through to the .movpkg route that can't be exported.
+  it('the work files keep a real .mp4 ending (AVFoundation goes by the extension), hidden so the sweep takes them', () => {
+    expect(hls).toContain('self.part = dir.appendingPathComponent(".\\(spec.name).remux.part.mp4", isDirectory: false)');
+    expect(hls).toContain('let held = dir.appendingPathComponent(".\\(spec.name).remux.video.mp4", isDirectory: false)');
+    expect(hls).not.toMatch(/spec\.name \+ "\.part"|spec\.name \+ "\.video\.part"/);
+    const manifest = read(`${SHELL}/GalleryDownloadManifest.swift`);
+    expect(manifest).toContain('for name in names where name.hasSuffix(".part") || isHalfWritten(name) {');
+    // every work file name the Swift writes is a hidden ".remux." or ".convert." one (isHalfWritten)
+    expect(manifest).toMatch(/static func isHalfWritten\(_ name: String\) -> Bool/);
+    for (const m of [...hls.matchAll(/appendingPathComponent\("([^"]+)"/g), ...fallback.matchAll(/appendingPathComponent\("([^"]+)"/g)]) {
+      const name = (m[1] as string).replace(/\\\(spec\.name\)/, 'v01.mp4');
+      expect(name, name).toMatch(/^\.v01\.mp4\.(remux|convert)\.[a-z.]*\.(mp4|mov)$/);
+    }
+  });
+
+  it('a failure says where it stood: step, stream kind, pieces, bytes, version, HTTP status and the native error', () => {
+    const downloads = read(`${SHELL}/GalleryDownloads.swift`);
+    expect(downloads).toMatch(/var detail: \[String: String\] = \[:\]/);
+    expect(downloads).toMatch(/static func describe\(_ error: any Error\) -> \[String: String\]/);
+    expect(downloads).toContain('"errorDomain": ns.domain, "errorCode": String(ns.code)');
+    // the in-app route stamps its step + kind, and adds them on every failure
+    for (const step of ['playlist', 'version playlist', 'init section', 'pieces', 'remux finish', 'check copy', 'sound playlist', 'join picture + sound', 'move into place']) {
+      expect(hls, step).toContain(`step = "${step}"`);
+    }
+    for (const kind of ['hls-fmp4', 'hls-ts', 'hls-packed-audio']) expect(hls, kind).toContain(`kind = "${kind}"`);
+    expect(hls).toContain('result = .failure(failure.adding(context(failure)))');
+    expect(hls).toContain('let probe = await GalleryPlayable.probe(url)');
+    expect(normalize).toMatch(/static func probe\(_ url: URL\) async -> \(ok: Bool, detail: \[String: String\]\)/);
+    expect(normalize).toMatch(/static func merge\(video: URL, audio: URL, to out: URL\) async -> \(problem: String\?, detail: \[String: String\]\)/);
+    // the fallback's export answers are kept per container
+    expect(fallback).toContain('detail["mp4." + key] = value');
+    expect(fallback).toContain('detail["mov." + key] = value');
+    expect(fallback).toContain('detail["hevc." + key] = value');
+    // both routes' details travel together; the plugin hands them to the page as data.detail / skipped[].detail
+    expect(downloader).toContain('for (key, value) in first.detail { detail["inApp." + key] = value }');
+    expect(downloader).toContain('GalleryDownloadSkip(name: spec.name, code: failure.code, message: failure.message, detail: failure.detail)');
+    const plugin = read(`${SHELL}/CorePlugin.swift`);
+    expect(plugin).toContain('let data: [String: Any]? = problem.detail.isEmpty ? nil : ["detail": problem.detail]');
+    expect(plugin).toContain('call.reject(problem.message, problem.code, nil, data)');
+    expect(plugin).toContain('"detail": skip.detail');
   });
 
   it('stays inside the CI SwiftLint limits (type body, file length, line length)', () => {

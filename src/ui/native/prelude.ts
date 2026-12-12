@@ -43,11 +43,13 @@ interface TachiNativePlugin {
    * stream it refuses (PROTECTED: encrypted/DRM, LIVE, UNSUPPORTED format, TOO_LARGE) is left out and listed in
    * `skipped`; the other files still download. Max 2 GB per plain file. Any other failure deletes the folder and
    * rejects (code BUSY for a running id, CANCELLED, HTTP_<n>, HTML, TOO_LARGE, EMPTY, NETWORK, SAVE_FAILED, INVALID_ARGS).
+   * Builds after 432: a failure's `data.detail` and each skipped file's `detail` say where it failed (route, step,
+   * stream kind, pieces, bytes, HTTP status, the native error; GalleryDownloadFailure.detail), for Download Problems.
    */
   downloadFiles(opts: {
     id: string;
     files: { url: string; headers: Record<string, string>; name: string; retag?: boolean; hls?: boolean }[];
-  }): Promise<{ dir: string; files: { name: string; path: string; bytes: number }[]; skipped?: { name: string; code: string; message: string }[] }>;
+  }): Promise<{ dir: string; files: { name: string; path: string; bytes: number }[]; skipped?: { name: string; code: string; message: string; detail?: Record<string, string> }[] }>;
   /** Stops a running download (its downloadFiles call rejects CANCELLED) and deletes its folder. */
   cancelDownload(opts: { id: string }): Promise<void>;
   /** Deletes a saved download's folder (a running download for that id is cancelled first). */

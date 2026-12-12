@@ -6,7 +6,10 @@
  *     a separate-sound join) much longer than the watchdog: the post is NOT cancelled (it used to be, and after 3 tries
  *     the folder was deleted), it lands in Downloads and its tile gets the gold downloaded mark;
  *   - a stream neither downloader could save: the toast shows the native reason naming the step (never silent), and
- *     nothing is listed or marked.
+ *     nothing is listed or marked;
+ *   - that failure is kept (owner 2026-12-12: the toast "already went away"): a tap on the toast opens ERO › Download
+ *     Problems with the native detail, ERO › Downloads lists the post under Couldn't Download (Retry, Details,
+ *     Remove), and Settings › ERO counts it.
  * The watchdog is shortened to 2 s for the test (localStorage tachinovel.v2.dlWatchdogMs; the app's is 60 s).
  */
 import path from 'node:path';
@@ -23,6 +26,9 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const BIG = 1_600_000_000;
 const REFUSED =
   "The app's own downloader couldn't save it: every version uses VP9, which this iPhone can't save. Apple's downloader fetched it, but it couldn't be copied to a file (MP4, MOV and re-encode refused).";
+
+/** GalleryDownloadSkip.detail as builds after 432 send it (both routes' steps and AVFoundation's error). */
+const DETAIL = { route: 'Apple downloader', step: 'export', 'mp4.errorDomain': 'AVFoundationErrorDomain', 'mp4.errorCode': '-11838', 'inApp.step': 'check copy', 'inApp.kind': 'hls-ts', file: 'v01.mp4' };
 
 /** What the fake native downloader is doing per download id. */
 const phase = new Map<string, 'arriving' | 'checking' | 'done'>();
@@ -73,7 +79,7 @@ describe('a long 1440p video in Saved downloads (PC shell, demo galleries)', () 
       const dir = `/qa/Library/Application Support/GalleryDownloads/${id}`;
       if (id.endsWith('p4')) {
         // GalleryDownloader.skipOrFail: the video is left out with both downloaders' reasons.
-        return Promise.resolve({ dir, files: [], skipped: [{ name: 'v01.mp4', message: REFUSED, code: 'UNSUPPORTED' }] });
+        return Promise.resolve({ dir, files: [], skipped: [{ name: 'v01.mp4', message: REFUSED, code: 'UNSUPPORTED', detail: DETAIL }] });
       }
       return (async () => {
         phase.set(id, 'arriving');
@@ -141,4 +147,41 @@ describe('a long 1440p video in Saved downloads (PC shell, demo galleries)', () 
     expect((await env.core.call<{ id: string }[]>('media.downloads')).some((x) => x.id === `${ONE}_p4`)).toBe(false);
     expect((await tdl('p4').getAttribute('class')) ?? '').not.toMatch(/\bon\b/);
   }, 30_000);
+
+  it('that failure is kept: the toast opens Download Problems with the detail, Downloads lists it with Retry, Settings counts it', async () => {
+    // The toast is still up (10 s, not 2.6 s) and a tap on it opens the details.
+    await toastWith("couldn't be copied to a file").first().click();
+    const probs = page().locator('[data-testid="media-dlprob"]').last();
+    await probs.waitFor({ timeout: 5000 });
+    const row = probs.locator('[data-prob]').first();
+    await expect.poll(async () => (await row.textContent()) ?? '', { timeout: 5000 }).toContain('mp4.errorDomain: AVFoundationErrorDomain');
+    const text = (await row.textContent()) ?? '';
+    for (const want of ['Left out', 'qa-gallery-one', 'UNSUPPORTED', "couldn't be copied to a file", 'inApp.step: check copy', 'Copy Details', 'Retry']) expect(text, want).toContain(want);
+    expect(await probs.locator('[data-pcopyall]').count()).toBe(1);
+    await page().screenshot({ path: path.join(root, '.cache', 'shell-download-problems-panel.png') });
+    await probs.locator('[data-act="close"]').click();
+    await probs.waitFor({ state: 'detached', timeout: 5000 }).catch(() => undefined);
+    // ERO › Downloads: Couldn't Download, with Retry / Details / Remove.
+    await page().getByTestId('ero-tab-downloads').click();
+    const failed = page().locator('.section-pane.is-active [data-testid="dl-failed"]');
+    await failed.waitFor({ timeout: 8000 });
+    expect((await failed.textContent()) ?? '').toContain('Saved p4');
+    for (const b of ['[data-dl-retry]', '[data-dl-why]', '[data-dl-dismiss]']) expect(await failed.locator(b).count(), b).toBe(1);
+    await page().screenshot({ path: path.join(root, '.cache', 'shell-download-problems-downloads.png') });
+    // Settings › ERO › Download Problems shows the count of kept records.
+    if (await page().locator('.sb-sections.is-off').count()) await page().getByTestId('section-switcher').click();
+    await page().getByTestId('section-settings').click();
+    await page().getByTestId('settings-ero').click();
+    const ero = page().getByTestId('screen-settings-ero').last();
+    await ero.getByTestId('ero-dlprob').first().waitFor({ timeout: 5000 });
+    expect(Number((await ero.locator('[data-dlprob-count]').first().textContent()) ?? '0')).toBeGreaterThan(0);
+    await page().screenshot({ path: path.join(root, '.cache', 'shell-download-problems.png') });
+    // Remove takes it off Downloads (it stays in Download Problems).
+    await page().locator('.nav-root > .layer').last().getByTestId('nav-back').click().catch(() => undefined);
+    if (await page().locator('.sb-sections.is-off').count()) await page().getByTestId('section-switcher').click();
+    await page().getByTestId('section-ero').click();
+    await page().getByTestId('ero-tab-downloads').click();
+    await failed.locator('[data-dl-dismiss]').click();
+    await expect.poll(() => failed.count(), { timeout: 5000 }).toBe(0);
+  }, 60_000);
 });

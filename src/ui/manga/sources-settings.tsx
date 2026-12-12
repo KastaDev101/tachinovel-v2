@@ -23,6 +23,7 @@ import { pushV2 } from '../shell/routes.tsx';
 import { languageLabel, NsfwMark, SourceBadge } from './common.tsx';
 import { loadMangaLibrary, loadMangaSources, loadTrialVerdicts, mangaCall, mangaDisabled, mangaLibrary, mangaSources, mangaTrialVerdicts, setMangaSourceEnabled, setTrialVerdict, type TrialVerdict } from './data.ts';
 import { GroupChips } from './group-chips.tsx';
+import { mangaTabOverrides } from './browse-tabs.ts';
 import { isPreferred, mangaPreferred, setPreferred } from './preferred.ts';
 import { migrateGroups, settingsGroups, sourcesInGroup, trialBadge, type SourceGroup } from './source-groups.ts';
 import type { MangaSource } from './types.ts';
@@ -166,9 +167,11 @@ export function MangaSourcesSection(): VNode {
   const [addOpen, setAddOpen] = useState(false);
   const [group, setGroup] = useState<SourceGroup>('all');
   const hasTrials = (all ?? []).some((s) => s.trial === true);
-  const groups = settingsGroups(all ?? []);
+  // The segments follow Settings › Manhwa › Browse Tabs: a source added to a tab shows under it too.
+  const tabs = mangaTabOverrides.value;
+  const groups = settingsGroups(all ?? [], tabs);
   const shown: SourceGroup = groups.includes(group) ? group : 'all';
-  const list = all ? sourcesInGroup(all, shown, mangaTrialVerdicts.value) : null;
+  const list = all ? sourcesInGroup(all, shown, mangaTrialVerdicts.value, tabs) : null;
   useEffect(() => {
     if (hasTrials) void loadTrialVerdicts();
   }, [hasTrials]);

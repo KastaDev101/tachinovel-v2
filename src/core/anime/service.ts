@@ -21,6 +21,7 @@ import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } fr
 import { AnimeDownloads } from './downloads.ts';
 import { isAnimeSourceError } from './errors.ts';
 import { cleanSkips, displayTitle, isWatched } from './playback.ts';
+import { FranchiseIndex, orderSeasons, type FranchiseFile, type ObservedShow } from './franchise.ts';
 import { AnimeListError, applyListEdits, defaultListId, hasList, listFlag, starterLists, upgradeAnimeLibrary, ANIME_LISTS_VERSION, type AnimeLibraryFile } from './lists.ts';
 import { parseSubtitle, parseThumbnails, toWebVtt, type SubtitleFormat } from './subtitles.ts';
 import { runRoundRobin, type RoundRobinResult, type UnitFindings, type UpdateUnit } from '../updates/round-robin.ts';
@@ -34,6 +35,9 @@ import {
   type AnimeEpisodeProgress,
   type AnimeEpisodeWithState,
   type AnimeFilters,
+  type AnimeFranchise,
+  type AnimeFranchiseItem,
+  type AnimeGroupTag,
   type AnimeHistoryEntry,
   type AnimeLibrary,
   type AnimeLibraryEntry,
@@ -117,6 +121,8 @@ const UPDATES_TTL = 10 * 60_000;
 /** Episodes seen per library show (+ when each source's feed was first read); found new episodes. Device only. */
 const KNOWN = 'anime/known.json';
 const FOUND = 'anime/updates.json';
+/** Which seasons, movies and specials are one show (anime/franchise.ts). Device only; the library keeps its own merge. */
+const FRANCHISES = 'anime/franchises.json';
 const MAX_FOUND = 500;
 const MAX_KNOWN_PER_SHOW = 2000;
 const UPDATE_CONCURRENCY = 2;
@@ -318,6 +324,8 @@ export class AnimeService {
   private readonly recentCache = new Map<string, { at: number; list: Promise<AnimeAiring[]> }>();
   private readonly known: JsonFile<{ schemaVersion: 1; series: Record<AnimeRef, string[]>; sources: Record<string, number> }>;
   private readonly found: JsonFile<{ schemaVersion: 1; entries: StoredAnimeUpdate[] }>;
+  private readonly franchiseFile: JsonFile<FranchiseFile>;
+  private franchises: Promise<FranchiseIndex> | null = null;
   /** When the feeds were last read for the New Episodes list (a pull-to-refresh or the background run counts too). */
   private feedsCheckedAt = 0;
   /** Saved episodes and the download queue (downloads.ts). */
@@ -352,7 +360,8 @@ export class AnimeService {
     this.settingsFile = new JsonFile(d.synced, SETTINGS, () => ({ ...DEFAULT_SETTINGS, style: { ...DEFAULT_SETTINGS.style } }));
     this.known = new JsonFile(d.local, KNOWN, () => ({ schemaVersion: 1, series: {}, sources: {} }));
     this.found = new JsonFile(d.local, FOUND, () => ({ schemaVersion: 1, entries: [] }));
-    for (const f of [this.library, this.progress, this.history, this.prefs, this.settingsFile, this.known, this.found]) f.onFail = (err) => d.writeFailed?.(err);
+    this.franchiseFile = new JsonFile<FranchiseFile>(d.local, FRANCHISES, () => ({ schemaVersion: 1, members: {} }));
+    for (const f of [this.library, this.progress, this.history, this.prefs, this.settingsFile, this.known, this.found, this.franchiseFile]) f.onFail = (err) => d.writeFailed?.(err);
   }
 
   private rate(id: string): RateGroup {
@@ -583,7 +592,11 @@ export class AnimeService {
     const src = await this.source(sourceId);
     const adult = (await this.settings()).adult;
     const shelves = await this.browse(sourceId, () => src.home());
-    return shelves.map((s) => ({ ...s, items: adult ? s.items : s.items.filter((e) => !e.adult) })).filter((s) => s.items.length > 0);
+    const kept = shelves.map((s) => ({ ...s, items: adult ? s.items : s.items.filter((e) => !e.adult) })).filter((s) => s.items.length > 0);
+    const idx = await this.groupIndex();
+    for (const s of kept) for (const e of s.items) this.observe(idx, sourceId, e);
+    this.saveGroups(idx);
+    return kept.map((s) => ({ ...s, items: s.items.map((e) => this.tagged(idx, sourceId, e)) }));
   }
 
   /** Browse (no query) or search, by cursor. Adult titles only with the adult setting on. */
@@ -596,7 +609,12 @@ export class AnimeService {
     if (!adult && src.info.filters.some((f) => f.id === 'adult')) filters['adult'] = 'false';
     const q = typeof args.query === 'string' ? args.query.trim() : '';
     const page = await this.browse(sourceId, () => (q ? src.search(q, next, filters) : src.catalogue(next, filters)));
-    return adult ? page : { ...page, items: page.items.filter((e) => !e.adult) };
+    const items = adult ? page.items : page.items.filter((e) => !e.adult);
+    // The whole page is seen before any title is tagged, so seasons on one page find each other.
+    const idx = await this.groupIndex();
+    for (const e of items) this.observe(idx, sourceId, e);
+    this.saveGroups(idx);
+    return { ...page, items: items.map((e) => this.tagged(idx, sourceId, e)) };
   }
 
   async schedule(sourceId: string, week = 0): Promise<AnimeAiring[]> {
@@ -608,7 +626,29 @@ export class AnimeService {
   async details(sourceId: string, key: string): Promise<AnimeDetailsResult> {
     const src = await this.source(sourceId);
     const d = await this.browse(sourceId, () => src.details(needString(key, 'key')));
-    const entry = (await this.library.get()).entries[animeRef(sourceId, key)];
+    const idx = await this.groupIndex();
+    const now = this.d.now();
+    this.observe(idx, sourceId, d);
+    if (d.seasons?.length) idx.observeSeasons(sourceId, key, d.seasons.map((x) => ({ key: x.key, title: x.title, ...(x.cover ? { cover: x.cover } : {}), ...(x.year ? { year: x.year } : {}), ...(x.number ? { number: x.number } : {}) })), now);
+    if (d.related?.length) {
+      for (const r of d.related) this.observe(idx, sourceId, r);
+      idx.observeRelated(sourceId, key, d.related.map((r) => ({ ...this.observed(r), ...(r.relation ? { relation: r.relation } : {}) })), now);
+    }
+    for (const r of d.recommendations ?? []) this.observe(idx, sourceId, r);
+    this.saveGroups(idx);
+    const libFile = await this.library.get();
+    const held = this.findEntry(libFile, idx, sourceId, key);
+    const entry = held?.key === key ? held : undefined;
+    const tag = idx.tag(sourceId, key);
+    const out: AnimeDetailsResult = {
+      ...d,
+      ...(tag ? { group: tag } : {}),
+      ...(d.recommendations ? { recommendations: d.recommendations.map((r) => this.tagged(idx, sourceId, r)) } : {}),
+      ...(d.related ? { related: d.related.map((r) => this.tagged(idx, sourceId, r)) } : {}),
+      inLibrary: !!held,
+      ...(held ? { list: held.list } : {}),
+      ...(held && held.key !== key ? { libraryKey: held.key } : {}),
+    };
     if (entry) {
       // Keep the library card fresh (cover, status, next airing) without a separate refresh.
       Object.assign(entry, { name: displayTitle(d.title) || entry.name, title: d.title, ...(d.cover ? { cover: d.cover } : {}), ...(d.status ? { status: d.status } : {}) });
@@ -616,7 +656,182 @@ export class AnimeService {
       else delete entry.nextAiring;
       void this.library.save();
     }
-    return { ...d, inLibrary: !!entry, ...(entry ? { list: entry.list } : {}) };
+    return out;
+  }
+
+  // ---- one show, not seven (franchise.ts) ----
+
+  private groupIndex(): Promise<FranchiseIndex> {
+    this.franchises ??= this.franchiseFile.get().then((f) => (this.franchisesNow = new FranchiseIndex(f)));
+    return this.franchises;
+  }
+
+  private observed(e: Pick<AnimeEntry, 'key' | 'title' | 'cover' | 'year' | 'format' | 'episodes' | 'ids' | 'cluster'>): ObservedShow {
+    return {
+      key: e.key,
+      ...(e.title ? { title: e.title } : {}),
+      ...(e.cover ? { cover: e.cover } : {}),
+      ...(e.year ? { year: e.year } : {}),
+      ...(e.format ? { format: e.format } : {}),
+      ...(e.episodes ? { episodes: e.episodes } : {}),
+      ...(e.ids ? { ids: e.ids } : {}),
+      ...(e.cluster?.id ? { cluster: e.cluster } : {}),
+    };
+  }
+
+  private observe(idx: FranchiseIndex, sourceId: string, e: AnimeEntry): void {
+    if (e && typeof e.key === 'string' && e.key) idx.observe(sourceId, this.observed(e), this.d.now());
+  }
+
+  /** A copy of the entry with the show it belongs to (none for a lone show). */
+  private tagged<E extends AnimeEntry>(idx: FranchiseIndex, sourceId: string, e: E): E {
+    const group = idx.tag(sourceId, e.key);
+    if (group) return { ...e, group };
+    if (!e.group) return e;
+    const { group: _old, ...rest } = e;
+    return rest as E;
+  }
+
+  /** Saves the index when it learnt something (new shows or new ties), at most FRANCHISE_MAX shows. */
+  private saveGroups(idx: FranchiseIndex): void {
+    if (!idx.changed) return;
+    idx.changed = false;
+    idx.trim();
+    void this.franchiseFile.save();
+  }
+
+  /**
+   * A show's library entry: this season's, else the entry that folded this season in, else one of another season of
+   * the same show (franchise.ts).
+   */
+  private findEntry(lib: AnimeLibraryFile, idx: FranchiseIndex | null, sourceId: string, key: string): AnimeLibraryEntry | undefined {
+    const direct = lib.entries[animeRef(sourceId, key)];
+    if (direct) return direct;
+    const all = Object.values(lib.entries).filter((e) => e.sourceId === sourceId);
+    const folded = all.find((e) => e.members?.includes(key));
+    if (folded || !idx) return folded;
+    const g = idx.group(sourceId, key);
+    if (!g || g.members.length < 2) return undefined;
+    const keys = new Set(g.members.map((m) => m.key));
+    return all.find((e) => keys.has(e.key));
+  }
+
+  /**
+   * Library entries of the same show folded into one (older versions, a backup from before, or two seasons added
+   * separately): the season watched last stays the entry (else the first season); the others' keys go into `members`,
+   * their progress stays under their own keys (nothing is lost), the earliest date added is kept. Returns how many
+   * entries were folded in.
+   */
+  private async foldLibrary(lib: AnimeLibraryFile, idx: FranchiseIndex): Promise<number> {
+    const now = this.d.now();
+    const entries = Object.values(lib.entries);
+    for (const e of entries) {
+      idx.observe(e.sourceId, { ...this.observed({ ...e, ...(e.cluster ? { cluster: e.cluster } : {}) }) }, now);
+      for (const m of e.members ?? []) {
+        idx.observe(e.sourceId, { key: m }, now);
+        idx.link(e.sourceId, e.key, m, 'library');
+      }
+    }
+    const byGroup = new Map<string, AnimeLibraryEntry[]>();
+    for (const e of entries) {
+      const g = idx.group(e.sourceId, e.key);
+      const id = g && g.members.length > 1 ? `${e.sourceId}\u0001${g.id}` : animeRef(e.sourceId, e.key);
+      const list = byGroup.get(id) ?? [];
+      list.push(e);
+      byGroup.set(id, list);
+    }
+    let folded = 0;
+    const prog = (await this.progress.get()).series;
+    for (const list of byGroup.values()) {
+      if (list.length < 2) continue;
+      const g = idx.group(list[0]?.sourceId as string, list[0]?.key as string);
+      const order = g ? orderSeasons(g.members) : [];
+      const pos = (k: string): number => {
+        const i = order.findIndex((m) => m.key === k);
+        return i < 0 ? 999 : i;
+      };
+      const lastAt = (e: AnimeLibraryEntry): number => Math.max(e.lastWatchedAt ?? 0, ...Object.values(prog[animeRef(e.sourceId, e.key)]?.episodes ?? {}).map((p) => p.at));
+      const primary = [...list].sort((a, b) => lastAt(b) - lastAt(a) || pos(a.key) - pos(b.key))[0] as AnimeLibraryEntry;
+      const members = new Set(primary.members ?? []);
+      for (const e of list) {
+        if (e === primary) continue;
+        members.add(e.key);
+        for (const m of e.members ?? []) members.add(m);
+        primary.addedAt = Math.min(primary.addedAt, e.addedAt);
+        if (e.lastWatchedAt && (!primary.lastWatchedAt || e.lastWatchedAt > primary.lastWatchedAt)) primary.lastWatchedAt = e.lastWatchedAt;
+        delete lib.entries[animeRef(e.sourceId, e.key)];
+        folded++;
+      }
+      members.delete(primary.key);
+      primary.members = [...members];
+      if (g) primary.mergedBy = g.by;
+      for (const m of primary.members) idx.link(primary.sourceId, primary.key, m, 'library');
+      this.d.log('info', `anime: folded ${list.length} library entries of one show into one (${g?.by ?? 'library'})`);
+    }
+    if (folded) await this.library.save();
+    this.saveGroups(idx);
+    return folded;
+  }
+
+  /** anime.franchise: the season picker (seasons in order, then movies, OVAs, specials) and the season being watched. */
+  async franchise(sourceId: string, key: string): Promise<AnimeFranchise> {
+    needString(sourceId, 'sourceId');
+    needString(key, 'key');
+    // The series page's details (cached) teach the index the site's season and related lists.
+    await this.details(sourceId, key).catch(() => null);
+    const idx = await this.groupIndex();
+    const g = idx.group(sourceId, key);
+    const prog = (await this.progress.get()).series;
+    const members = g?.members ?? [{ sid: sourceId, key, title: {}, at: 0, by: 'site' as const }];
+    const items: AnimeFranchiseItem[] = orderSeasons(members).map((m) => {
+      const p = prog[animeRef(sourceId, m.key)];
+      const eps = Object.values(p?.episodes ?? {});
+      const lastAt = eps.reduce((t, x) => Math.max(t, x.at), 0);
+      return {
+        key: m.key,
+        title: m.title,
+        kind: m.kind,
+        label: m.label,
+        detail: m.detail,
+        by: m.by,
+        watched: eps.filter((x) => x.watched).length,
+        ...(m.cover ? { cover: m.cover } : {}),
+        ...(m.year ? { year: m.year } : {}),
+        ...(m.format ? { format: m.format } : {}),
+        ...(m.episodes ? { episodes: m.episodes } : {}),
+        ...(lastAt ? { lastAt } : {}),
+      };
+    });
+    const watchedLast = items.filter((i) => i.lastAt).sort((a, b) => (b.lastAt ?? 0) - (a.lastAt ?? 0))[0];
+    const held = this.findEntry(await this.library.get(), idx, sourceId, key);
+    // Nothing watched and not in the library: a season tile (it reads as the show) opens on the first season; a movie or
+    // special opens on itself.
+    const opened = items.find((i) => i.key === key);
+    const start = opened?.kind === 'season' ? (items.find((i) => i.kind === 'season')?.key ?? key) : key;
+    const current = watchedLast?.key ?? (held && items.some((i) => i.key === held.key) ? held.key : start);
+    return { id: g?.id ?? animeRef(sourceId, key), name: g?.name || displayTitle(members[0]?.title) || '', by: g?.by ?? 'site', current, items };
+  }
+
+  /** anime.groupsOf: the show each title is part of, and which part ("Season 2", "Movie"), for History, Continue Watching and Downloads. */
+  async groupsOf(refs: unknown): Promise<Record<string, { group?: AnimeGroupTag; part?: string }>> {
+    const idx = await this.groupIndex();
+    const out: Record<string, { group?: AnimeGroupTag; part?: string }> = {};
+    for (const ref of (Array.isArray(refs) ? refs : []).slice(0, 500)) {
+      if (typeof ref !== 'string') continue;
+      const i = ref.indexOf('\u0001');
+      if (i <= 0) continue;
+      const sid = ref.slice(0, i);
+      const key = ref.slice(i + 1);
+      const group = idx.tag(sid, key);
+      if (!group) {
+        out[ref] = {};
+        continue;
+      }
+      const g = idx.group(sid, key);
+      const part = g ? orderSeasons(g.members).find((m) => m.key === key)?.label : undefined;
+      out[ref] = { group, ...(part ? { part } : {}) };
+    }
+    return out;
   }
 
   async episodes(sourceId: string, key: string): Promise<AnimeEpisodeWithState[]> {
@@ -725,7 +940,16 @@ export class AnimeService {
 
   async libraryGet(): Promise<AnimeLibrary> {
     const lib = await this.library.get();
-    return { entries: Object.values(lib.entries).sort((a, b) => (b.lastWatchedAt ?? b.addedAt) - (a.lastWatchedAt ?? a.addedAt)), lists: this.listsOf(lib).map((l) => ({ ...l })) };
+    const idx = await this.groupIndex();
+    // Seasons of one show (added separately, from an older version or a restored backup) become one entry.
+    await this.foldLibrary(lib, idx);
+    const entries = Object.values(lib.entries)
+      .sort((a, b) => (b.lastWatchedAt ?? b.addedAt) - (a.lastWatchedAt ?? a.addedAt))
+      .map((e) => {
+        const group = idx.tag(e.sourceId, e.key);
+        return group ? { ...e, group } : e;
+      });
+    return { entries, lists: this.listsOf(lib).map((l) => ({ ...l })) };
   }
 
   /** The library's lists (upgradeAnimeLibrary made them on load: never empty). */
@@ -758,6 +982,19 @@ export class AnimeService {
     const lib = await this.library.get();
     const lists = this.listsOf(lib);
     const ref = animeRef(sourceId, e.key);
+    // Another season of this show is in the library already: this one joins that entry (one show, one entry).
+    const idx = await this.groupIndex();
+    this.observe(idx, sourceId, e);
+    const same = this.findEntry(lib, idx, sourceId, e.key);
+    if (same && same.key !== e.key) {
+      same.members = [...new Set([...(same.members ?? []), e.key])];
+      same.mergedBy ??= idx.group(sourceId, e.key)?.by ?? 'library';
+      if (typeof list === 'string' && hasList(lists, list)) same.list = list;
+      idx.link(sourceId, same.key, e.key, 'library');
+      this.saveGroups(idx);
+      await this.library.save();
+      return same;
+    }
     const gone = this.removedShows.get(ref);
     this.removedShows.delete(ref);
     // Undo of a remove (re-added within a few minutes): date added, watched count and last watched come back.
@@ -780,6 +1017,9 @@ export class AnimeService {
       ...(e.nextAiring ? { nextAiring: e.nextAiring } : {}),
       ...(e.episodes !== undefined ? { episodes: e.episodes } : old?.episodes !== undefined ? { episodes: old.episodes } : {}),
       ...(old?.lastWatchedAt ? { lastWatchedAt: old.lastWatchedAt } : {}),
+      ...(old?.members?.length ? { members: old.members } : {}),
+      ...(old?.mergedBy ? { mergedBy: old.mergedBy } : {}),
+      ...(isObj(e.cluster) && typeof e.cluster.id === 'string' ? { cluster: e.cluster } : old?.cluster ? { cluster: old.cluster } : {}),
     };
     // Something already watched: Watching, not Plan to Watch.
     const prog = (await this.progress.get()).series[ref];
@@ -793,7 +1033,7 @@ export class AnimeService {
   async setList(sourceId: string, key: string, list: unknown): Promise<AnimeLibraryEntry> {
     const lib = await this.library.get();
     if (typeof list !== 'string' || !hasList(this.listsOf(lib), list)) throw new AnimeError('list must be the id of one of the library’s lists');
-    const e = lib.entries[animeRef(needString(sourceId, 'sourceId'), needString(key, 'key'))];
+    const e = this.findEntry(lib, await this.groupIndex(), needString(sourceId, 'sourceId'), needString(key, 'key'));
     if (!e) throw new AnimeError('That series is not in the library', 'NOT_FOUND');
     e.list = list;
     await this.library.save();
@@ -802,14 +1042,39 @@ export class AnimeService {
 
   async libraryRemove(sourceId: string, key: string): Promise<{ removed: boolean }> {
     const lib = await this.library.get();
-    const ref = animeRef(needString(sourceId, 'sourceId'), needString(key, 'key'));
-    const old = lib.entries[ref];
+    // Any season of the show removes the show's entry (the one that folded the seasons in).
+    const old = this.findEntry(lib, await this.groupIndex(), needString(sourceId, 'sourceId'), needString(key, 'key'));
     if (!old) return { removed: false };
+    const ref = animeRef(old.sourceId, old.key);
     this.removedShows.set(ref, { at: this.d.now(), entry: old });
     delete lib.entries[ref];
     await this.library.save();
     return { removed: true };
   }
+
+  /**
+   * The library entry of a show follows the season being watched: it takes that season's key (the season before goes
+   * into `members`, its progress stays under its own key), name and cover; counts come from that season's progress.
+   */
+  private moveToSeason(lib: AnimeLibraryFile, e: AnimeLibraryEntry, key: string, info: { name?: string; cover?: string }): AnimeLibraryEntry {
+    const from = animeRef(e.sourceId, e.key);
+    const members = new Set([...(e.members ?? []), e.key]);
+    members.delete(key);
+    const m = this.franchisesNow?.group(e.sourceId, key)?.members.find((x) => x.key === key);
+    const row: AnimeLibraryEntry = { ...e, key, members: [...members], name: info.name || displayTitle(m?.title) || e.name, title: m?.title && displayTitle(m.title) ? m.title : e.title, watched: 0 };
+    if (info.cover || m?.cover) row.cover = info.cover || m?.cover;
+    for (const k of ['episodes', 'status', 'nextAiring', 'nextEpisode', 'nextProgress', 'format', 'year', 'banner', 'color'] as const) delete row[k];
+    if (m?.episodes) row.episodes = m.episodes;
+    if (m?.format) row.format = m.format;
+    if (m?.year) row.year = m.year;
+    delete lib.entries[from];
+    lib.entries[animeRef(e.sourceId, key)] = row;
+    this.d.log('info', 'anime: a library show moved on to the season being watched');
+    return row;
+  }
+
+  /** The index once loaded (moveToSeason runs after findEntry has loaded it). */
+  private franchisesNow: FranchiseIndex | null = null;
 
   /** Watched count, next episode and how far into it, from the progress (and the episode list when known). */
   private recount(entry: AnimeLibraryEntry, episodes: AnimeEpisodeWithState[] | null, prog: AnimeSeriesProgress | undefined, lists: readonly AnimeListInfo[]): void {
@@ -875,7 +1140,12 @@ export class AnimeService {
     await this.progress.save();
 
     const lib = await this.library.get();
-    const entry = lib.entries[ref];
+    let entry = lib.entries[ref];
+    if (!entry) {
+      // Another season of a library show: the entry moves on to the season being watched (the one it opens on).
+      const other = this.findEntry(lib, await this.groupIndex(), sourceId, key);
+      if (other) entry = this.moveToSeason(lib, other, key, args);
+    }
     if (entry) {
       entry.lastWatchedAt = p.at;
       if ((entry.list === 'planning' || entry.list === 'paused') && hasList(lib.lists, 'watching')) entry.list = 'watching';
@@ -1039,7 +1309,13 @@ export class AnimeService {
   }
 
   async historyList(limit = 100): Promise<AnimeHistoryEntry[]> {
-    return (await this.history.get()).entries.slice(0, Math.max(1, Math.min(MAX_HISTORY, Math.floor(finite(limit, 100)))));
+    const rows = (await this.history.get()).entries.slice(0, Math.max(1, Math.min(MAX_HISTORY, Math.floor(finite(limit, 100)))));
+    // Each row says which show it is part of and which part (History shows "Season 2 · E5" under the show's name).
+    const tags = await this.groupsOf(rows.map((r) => animeRef(r.sourceId, r.key)));
+    return rows.map((r) => {
+      const t = tags[animeRef(r.sourceId, r.key)];
+      return t?.group ? { ...r, group: t.group, ...(t.part ? { part: t.part } : {}) } : r;
+    });
   }
 
   async historyRemove(args: { sourceId?: string; key?: string; episode?: number; all?: boolean }): Promise<{ removed: number }> {

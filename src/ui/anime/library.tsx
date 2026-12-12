@@ -63,7 +63,7 @@ function tileOf(e: AnimeLibraryEntry, gone = false): TileItem & { lib: AnimeLibr
   return {
     id: ref(e),
     sourceId: e.sourceId,
-    entry: { key: e.key, title: e.title, ...(e.cover ? { cover: e.cover } : {}), ...(e.format ? { format: e.format } : {}), ...(e.year ? { year: e.year } : {}), ...(e.episodes !== undefined ? { episodes: e.episodes } : {}) },
+    entry: { key: e.key, title: e.title, ...(e.group ? { group: e.group } : {}), ...(e.cover ? { cover: e.cover } : {}), ...(e.format ? { format: e.format } : {}), ...(e.year ? { year: e.year } : {}), ...(e.episodes !== undefined ? { episodes: e.episodes } : {}) },
     sub,
     ...(e.nextEpisode !== undefined && e.list !== 'completed' && !gone ? { badge: `EP ${e.nextEpisode}` } : {}),
     ...(e.nextProgress !== undefined ? { progress: e.nextProgress } : {}),
@@ -340,7 +340,7 @@ export function AnimeLibraryScreen(): VNode {
                     </span>
                     <ProgressBar value={e.nextProgress} class="is-cover" />
                   </Poster>
-                  <span class="an-tile-title ellipsis">{e.name}</span>
+                  <span class="an-tile-title ellipsis">{e.group?.name || e.name}</span>
                   <span class="an-tile-sub">Episode {e.nextEpisode}</span>
                 </button>
               ))}

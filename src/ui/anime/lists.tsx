@@ -160,9 +160,9 @@ export function AnimeHistoryScreen(): VNode {
                       <ProgressBar value={h.duration ? h.position / h.duration : undefined} class="is-cover" />
                     </Poster>
                     <span class="an-lrow-main">
-                      <span class="an-lrow-title ellipsis">{h.name}</span>
+                      <span class="an-lrow-title ellipsis">{h.group?.name || h.name}</span>
                       <span class="an-lrow-sub ellipsis">
-                        E{h.episode}
+                        {h.part ? `${h.part} · ` : ''}E{h.episode}
                         {h.episodeTitle && !/^Episode \d+$/.test(h.episodeTitle) ? ` · ${h.episodeTitle.replace(/^Episode \d+:\s*/, '')}` : ''}
                       </span>
                       <span class="an-lrow-sub tabular">{done ? 'Watched' : `${clock(Math.max(0, h.duration - h.position))} left`}</span>
