@@ -330,3 +330,16 @@ body:has(.sheet-wrap:not(.is-closing)) .toast-host {
   top: calc(var(--safe-top) + 8px);
   bottom: auto;
 }
+
+/*
+ * The screen stack never scrolls (CI 2026-12-12, anime-select): #app, .nav-root and .layer were `overflow: hidden`,
+ * which still makes each a scroll container. scrollIntoView/focus() on something outside the visible box (the select
+ * toolbar sliding in from below, the hidden tab bar) scrolled the whole layer up ~100 px; when the tab bar came back
+ * the layer slid down again over ~300 ms, moving every control under a finger mid-tap. `clip` paints the same but
+ * can't be scrolled by anything. The id keeps this above v1's plain class rules.
+ */
+#app,
+#app .nav-root,
+#app .layer {
+  overflow: clip;
+}

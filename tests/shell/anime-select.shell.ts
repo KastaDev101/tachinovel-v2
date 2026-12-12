@@ -59,6 +59,12 @@ async function explain(name: string): Promise<string> {
   return JSON.stringify(d);
 }
 
+/** Scroll offsets in the screen stack (#app, its nav roots and layers), which must never scroll; empty when none is. */
+const stackScroll = (): Promise<string[]> =>
+  shell.page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>('#app, #app .nav-root, #app .layer')].filter((e) => e.scrollTop !== 0 || e.scrollLeft !== 0).map((e) => `${e.id || e.className} ${e.scrollLeft},${e.scrollTop}`),
+  );
+
 /** `check`, and when it fails, the error says what the library showed (explain). */
 async function explained(name: string, check: () => Promise<unknown>): Promise<void> {
   try {
@@ -198,6 +204,9 @@ describe('Anime select mode, bookmarks and migration (PC shell, demo sites)', ()
     await lib.getByTestId('anime-select-all').click();
     pick = 'Rewatch';
     await lib.getByTestId('anime-sel-list').click();
+    // The screen stack never scrolls: a tap's scroll-into-view (the toolbar slides in from below) must not shift the
+    // whole screen, which then slid back under the next tap (CI 2026-12-12).
+    expect(await stackScroll()).toEqual([]);
     await explained('moved-off-planning', () => expect.poll(() => tiles().count(), { timeout: 5000 }).toBe(0));
     await rewatch.click();
     await explained('rewatch-tab', () => expect.poll(() => tiles().count(), { timeout: 5000 }).toBe(2));
