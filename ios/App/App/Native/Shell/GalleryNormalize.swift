@@ -97,8 +97,13 @@ enum GalleryPlayable {
             let pictures = try await asset.loadTracks(withMediaType: .video).count
             let sounds = try await asset.loadTracks(withMediaType: .audio).count
             let seconds = try await asset.load(.duration).seconds
-            let detail = ["playable": playable ? "yes" : "no", "videoTracks": String(pictures), "audioTracks": String(sounds),
-                          "seconds": seconds.isFinite ? String(Int(seconds.rounded())) : "unknown", "fileBytes": String(size)]
+            let detail = [
+                "playable": playable ? "yes" : "no",
+                "videoTracks": String(pictures),
+                "audioTracks": String(sounds),
+                "seconds": seconds.isFinite ? String(Int(seconds.rounded())) : "unknown",
+                "fileBytes": String(size),
+            ]
             return (playable && pictures + sounds > 0, detail)
         } catch {
             return (false, GalleryDownloadFailure.describe(error).merging(["fileBytes": String(size)]) { a, _ in a })
