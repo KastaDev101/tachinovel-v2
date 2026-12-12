@@ -47,8 +47,10 @@ describe('Diagnostics with crash reports (PC shell)', () => {
     // The crash-report row is still built and counted, but never shown: sharing is off app-wide (owner's rule,
     // 2026-12-09, src/ui/native/no-share.ts hides it and the transport refuses diagnostics.shareReports).
     const share = page.getByTestId('diagnostics-share-crash-reports');
-    await expect.poll(() => share.getAttribute('hidden'), { timeout: 5000 }).not.toBeNull();
-    expect(await share.textContent()).toBe('Share 5 Crash & Hang Reports');
+    // The count arrives asynchronously: once it is in the title the row must still be hidden (it used to show itself
+    // when the count arrived, until the next DOM hook pass hid it again).
+    await expect.poll(() => share.textContent(), { timeout: 5000 }).toBe('Share 5 Crash & Hang Reports');
+    expect(await share.getAttribute('hidden')).not.toBeNull();
     expect(await share.isVisible()).toBe(false);
     await page.screenshot({ path: path.join(shots, 'diagnostics.png') });
 

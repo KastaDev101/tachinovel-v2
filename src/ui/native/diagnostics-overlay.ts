@@ -8,6 +8,7 @@
  * floating bar over it, and the count is read once when the screen opens instead of a timer checking twice a second.
  */
 import { sharedClient } from '../capacitor-client.ts';
+import { shareBlocked } from './no-share.ts';
 
 /** v2 core methods are not in v1's typed BridgeMethods. */
 type Call = (method: string, args?: unknown) => Promise<unknown>;
@@ -21,7 +22,12 @@ function call(method: string, args?: unknown): Promise<unknown> {
   return client.call(method, args);
 }
 
-/** The row under `anchor` (Copy Full Diagnostics), hidden until the stored reports are counted (and while none are). */
+/**
+ * The row under `anchor` (Copy Full Diagnostics), hidden until the stored reports are counted (and while none are).
+ * With sharing off (no-share.ts) it stays hidden for good: the count arriving later never shows it again (CI 12-12:
+ * it used to set `hidden = false` once the 5 reports were counted, and the row stayed visible until the next DOM hook
+ * pass hid it).
+ */
 export function addCrashReportsRow(anchor: HTMLElement): HTMLElement {
   const row = anchor.cloneNode(true) as HTMLElement;
   row.dataset.testid = 'diagnostics-share-crash-reports';
@@ -39,7 +45,7 @@ export function addCrashReportsRow(anchor: HTMLElement): HTMLElement {
     .then((reports) => {
       const count = Array.isArray(reports) ? reports.length : 0;
       if (title) title.textContent = label(count);
-      row.hidden = count === 0;
+      row.hidden = count === 0 || shareBlocked('diagnostics.shareReports');
     })
     .catch(() => undefined);
   return row;

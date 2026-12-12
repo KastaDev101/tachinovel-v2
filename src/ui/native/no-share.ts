@@ -12,7 +12,12 @@ const SHARE_WORD = /^\s*share\b/i;
 
 /** A rejected call for a share method, else null. */
 export function blockedShare(method: string): Promise<never> | null {
-  return BLOCKED.has(method) ? Promise.reject(new Error('Sharing is turned off in this app')) : null;
+  return shareBlocked(method) ? Promise.reject(new Error('Sharing is turned off in this app')) : null;
+}
+
+/** True for a share method the transport refuses (a control that would call it must stay hidden). */
+export function shareBlocked(method: string): boolean {
+  return BLOCKED.has(method);
 }
 
 interface SheetArgs {
