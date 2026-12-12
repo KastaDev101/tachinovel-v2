@@ -34,7 +34,9 @@ const libIds = () => tiles().evaluateAll((els) => els.map((e) => e.getAttribute(
 /**
  * What the library shows and holds, for a failed check's message (CI 2026-12-11: the Rewatch tab showed 0 shows on
  * 2 of 4 runs and never locally; this says which part was off): the tabs (selected, counts), the stored lists and
- * each show's list, the remembered tab, toasts. Also saves a screenshot next to the others (CI uploads them).
+ * each show's list, the remembered tab, toasts, page loads since the start (a reload re-applies initStorage), the
+ * storage size, and the recorder's log (taps with their target, tab rows added/removed, writes of the remembered tab).
+ * Also saves a screenshot next to the others (CI uploads them).
  */
 async function explain(name: string): Promise<string> {
   await shell.page.screenshot({ path: path.join(shots, `anime-select-fail-${name}.png`) }).catch(() => undefined);
@@ -48,6 +50,9 @@ async function explain(name: string): Promise<string> {
         shows: Object.values(lib.entries ?? {}).map((e) => `${e.name ?? ''} → ${e.list ?? ''}`),
         rememberedTab: localStorage.getItem('tachinovel.v2.anime.libraryList'),
         toasts: [...document.querySelectorAll('[data-testid="toast"]')].map((t) => t.textContent),
+        pageLoads: sessionStorage.getItem('anime-select.loads'),
+        storageChars: Object.keys(localStorage).reduce((n, k) => n + k.length + (localStorage.getItem(k)?.length ?? 0), 0),
+        log: (window as unknown as { __selLog?: string[] }).__selLog?.slice(-60) ?? 'recorder gone (page reloaded?)',
       };
     })
     .catch((err: unknown) => ({ error: String(err) }));
@@ -106,6 +111,33 @@ describe('Anime select mode, bookmarks and migration (PC shell, demo sites)', ()
     if (await skip.isVisible().catch(() => false)) await skip.click();
     await shell.page.getByTestId('section-switcher').click();
     await shell.page.getByTestId('section-anime').click();
+    // Diagnostics for explain(): a later page load counts itself; the recorder logs taps, tab rows and the remembered tab.
+    await shell.page.addInitScript(() => sessionStorage.setItem('anime-select.loads', String(Number(sessionStorage.getItem('anime-select.loads') ?? '0') + 1)));
+    await shell.page.evaluate(() => {
+      const w = window as unknown as { __selLog: string[] };
+      w.__selLog = [];
+      const L = (s: string): void => void w.__selLog.push(`${Math.round(performance.now())} ${s}`);
+      for (const type of ['pointerdown', 'pointerup', 'click'])
+        document.addEventListener(type, (e) => {
+          const t = e.target instanceof Element ? e.target : null;
+          L(`${type} ${t?.closest('[data-testid]')?.getAttribute('data-testid') ?? t?.nodeName ?? '?'}${t?.isConnected === false ? ' (detached)' : ''}`);
+        }, true);
+      const tabRow = (n: Node): boolean => n instanceof Element && (n.matches('.navbar-accessory, [role="tab"]') || !!n.querySelector('[role="tab"]'));
+      let shown = -1;
+      new MutationObserver((ms) => {
+        for (const m of ms) {
+          if ([...m.removedNodes].some(tabRow)) L('tab row removed');
+          if ([...m.addedNodes].some(tabRow)) L('tab row added');
+        }
+        const n = document.querySelectorAll('[data-tab="anime-library"] [data-testid="anime-library-grid"] [data-testid="anime-tile"]').length;
+        if (n !== shown) L(`tiles ${(shown = n)}`);
+      }).observe(document.body, { subtree: true, childList: true });
+      const set = Object.getOwnPropertyDescriptor(Storage.prototype, 'setItem')?.value as (this: Storage, k: string, v: string) => void;
+      Storage.prototype.setItem = function (this: Storage, k: string, v: string): void {
+        if (k === 'tachinovel.v2.anime.libraryList') L(`remembered tab = ${v}`);
+        set.call(this, k, v);
+      };
+    });
   });
 
   afterAll(async () => {
