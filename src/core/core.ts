@@ -28,6 +28,7 @@ import { pcSyncState, type PcSyncState } from './pc-sync.ts';
 import { type BrowserRenderResult, createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { type CheckResult, Ota } from './ota/ota.ts';
+import type { LikeEntry } from './media/taste.ts';
 import type { GroupKind, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
 import type { HomeKinds } from './media/home.ts';
 import type { MangaDownloadSettings, MangaMethods } from './manga/contract.ts';
@@ -207,7 +208,7 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'media.signOut': { args: { sourceId: string }; result: void };
   'media.groupCover': { args: { sourceId: string; group: MediaGroupRef }; result: { cover: string | null } };
   /** A post's photos and videos (also records it in history); `position` = saved video resume point. */
-  'media.post': { args: { sourceId: string; postId: string; peek?: boolean }; result: MediaPostDetail & { position?: number; duration?: number; following: string[]; saved: boolean } };
+  'media.post': { args: { sourceId: string; postId: string; peek?: boolean }; result: MediaPostDetail & { position?: number; duration?: number; following: string[]; saved: boolean; liked: boolean } };
   /** My Saved list; with offset/limit one page of it (no args = all of it, as before). */
   'media.saved': { args: { offset?: number; limit?: number } | undefined; result: SavedEntry[] };
   /** Saved as "sourceId|postId" keys + count (no post data): ~8x smaller than media.saved. */
@@ -231,6 +232,23 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'media.sourceRate': { args: { sourceId: string }; result: { maxConcurrent?: number; minGapMs?: number } };
   /** count = Saved's size after it, key = the post's "sourceId|postId" (no need to re-read media.saved). */
   'media.save': { args: { sourceId: string; post: MediaPost; on: boolean }; result: { saved: boolean; count: number; key: string } };
+  /** ERO › Likes (media/taste.ts): ♥ a post or take it off; `count` = likes afterwards, `key` = its postKey(). */
+  'media.like': { args: { sourceId: string; post: MediaPost; on: boolean }; result: { liked: boolean; count: number; key: string } };
+  /** Which of these postKey()s are liked (hearts on screen). */
+  'media.likedHas': { args: { keys: string[] }; result: string[] };
+  /** The Liked grid, newest first, paged (`total` = every like of an installed source). */
+  'media.liked': { args: { offset?: number; limit?: number } | undefined; result: { items: LikeEntry[]; total: number } };
+  /** A taste signal the UI sees: only `skip` (left the post within ~3 s in the Watch feed). */
+  'media.tasteSignal': { args: { kind: 'skip'; sourceId: string; post: MediaPost }; result: { ok: true } };
+  /** Settings › ERO › Your Taste: learned features grouped, removed ones, counts. */
+  'media.taste': { args: void; result: Awaited<ReturnType<MediaService['tasteSummary']>> };
+  /** Remove a learned feature (on) or put it back (off: the Undo). */
+  'media.tasteMute': { args: { key: string; on: boolean }; result: { muted: boolean } };
+  'media.tasteReset': { args: void; result: { removed: number } };
+  /** ERO Home › For You: best matches among recently listed posts, with why (ready: 3+ likes). */
+  'media.forYou': { args: { type?: string; limit?: number } | undefined; result: Awaited<ReturnType<MediaService['forYou']>> };
+  /** The Watch feed's lean: an order over `items` (~75 % best matches, 25 % exploration; nothing dropped) + why per item. */
+  'media.tasteLean': { args: { items: { sourceId: string; post: MediaPost }[] }; result: { ready: boolean; order: number[]; why: string[] } };
   'media.accountBookmark': { args: { sourceId: string; postId: string; on: boolean }; result: { saved: boolean } };
   'media.syncAccountSaves': { args: { force?: boolean }; result: { added: number } };
   'media.video': { args: { sourceId: string; ref: string }; result: MediaStream };
@@ -1040,6 +1058,15 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.clearEnhanceState': () => (personal(), media.clearEnhanceState()),
     'media.sourceRate': (args) => (personal(), media.sourceRate(sid(args))),
     'media.save': (args) => (personal(), media.save(sid(args), args.post, args.on)),
+    'media.like': (args) => (personal(), media.like(sid(args), args.post, args.on)),
+    'media.likedHas': (args) => (personal(), media.likedHas(args?.keys)),
+    'media.liked': (args) => (personal(), media.liked(args?.offset, args?.limit)),
+    'media.tasteSignal': (args) => (personal(), media.tasteSignalFromUi(args?.kind, sid(args), args?.post)),
+    'media.taste': () => (personal(), media.tasteSummary()),
+    'media.tasteMute': (args) => (personal(), media.tasteMute(args?.key, args?.on)),
+    'media.tasteReset': () => (personal(), media.tasteReset()),
+    'media.forYou': (args) => (personal(), media.forYou(args?.type, args?.limit)),
+    'media.tasteLean': (args) => (personal(), media.tasteLean(args?.items)),
     'media.syncAccountSaves': (args) => (personal(), media.syncAccountSaves(args.force === true)),
     'media.accountBookmark': (args) => (personal(), media.accountBookmark(sid(args), text(args.postId, 'postId'), args.on)),
     'media.prefs': () => (personal(), media.prefs()),

@@ -636,6 +636,8 @@ button.mg-transition {
 
 .mg-page.is-unsized {
   min-height: 70vh;
+  /* A loaded page waiting to take its height (scroll-still.ts) is never drawn stretched. */
+  object-fit: contain;
 }
 
 .mg-zoom .mg-page.is-unsized {

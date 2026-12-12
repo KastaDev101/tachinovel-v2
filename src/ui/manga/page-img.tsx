@@ -65,6 +65,9 @@ export function PageImg(props: {
   onScan?: (page: number, scan: PageScan) => void;
   /** Webtoon strip: decode ahead, and stand in an empty box for a page far off screen. */
   virtual?: boolean;
+  /** Webtoon: when a page of unknown size that loaded above the screen may take its height (scroll-still.ts: not
+   * mid-fling, where keeping the place would stop the scroll). Absent: at once. */
+  settle?: (el: HTMLElement, apply: () => void) => void;
 }): VNode {
   const p = props.page;
   const key = scanKey(p.url);
@@ -261,13 +264,18 @@ export function PageImg(props: {
       onLoad={(e) => {
         const el = e.currentTarget;
         if (relayed && src === relayed) relayLoaded();
-        const before = el.offsetHeight;
-        el.classList.remove('is-unsized');
         imgEl.current = el;
-        if (el.naturalWidth && el.naturalHeight) natural.set(p.url, [el.naturalWidth, el.naturalHeight]);
-        if (el.naturalWidth > el.naturalHeight !== wide) setWide(!wide);
-        props.onSized?.(el, before);
-        runScan(el);
+        const size = (): void => {
+          if (!alive.current || !el.isConnected) return;
+          const before = el.offsetHeight;
+          el.classList.remove('is-unsized');
+          if (el.naturalWidth && el.naturalHeight) natural.set(p.url, [el.naturalWidth, el.naturalHeight]);
+          setWide(el.naturalWidth > el.naturalHeight);
+          props.onSized?.(el, before);
+          runScan(el);
+        };
+        if (!sized && props.settle) props.settle(el, size);
+        else size();
       }}
       onError={() => {
         if (relayed && src === relayed) relayFailed();

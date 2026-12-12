@@ -16,6 +16,7 @@ import type { FileStore } from '@v1/shared/contracts/platform.ts';
 import { BACKUP_UI_KEYS } from './ui-keys.ts';
 import { homeChoices } from '../media/home.ts';
 import { mergeTabs } from '../browse-tabs.ts';
+import { mergeTaste, TASTE_FILE } from '../media/taste.ts';
 
 /** `app`: app-wide screen settings (ui-keys.ts) and Web Novels' background-check settings, always included. */
 export type BackupSection = 'manga' | 'anime' | 'ero' | 'app';
@@ -170,6 +171,8 @@ const SPECS: Record<BackupSection, Spec[]> = {
     { store: 'local', path: 'media/seen.json', merge: rec('items', (c, b) => Math.max(n(c), n(b))) },
     { store: 'local', path: 'media/prefs.json', merge: mediaPrefs },
     { store: 'local', path: 'media/genre-aliases.json', merge: flat },
+    // Likes + taste signals (taste.ts): likes unioned by post, signals per kind and post (newest kept), removed features unioned.
+    { store: 'local', path: TASTE_FILE, merge: (cur, bak) => mergeTaste(cur, bak) as unknown as J },
   ],
   // Settings › Library › Updates: Web Novels' background check (section-updates.ts; v1's own backup doesn't know it).
   app: [{ store: 'synced', path: 'novels/update-settings.json', merge: keepCurrent }],

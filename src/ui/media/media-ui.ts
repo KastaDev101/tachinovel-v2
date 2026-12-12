@@ -13,7 +13,7 @@
  */
 import { Capacitor } from '@capacitor/core';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
-import type { GroupKind, MediaFilterSupport, MediaFilters, MediaGroupRef, MediaPage, MediaPhoto, MediaPost, MediaPostDetail, MediaStream, PostFilter } from '../../core/media/contract.ts';
+import type { GroupKind, MediaFilterSupport, MediaFilters, MediaGroupRef, MediaPage, MediaPhoto, MediaPost, MediaPostDetail, MediaSort, MediaStream, PostFilter } from '../../core/media/contract.ts';
 import { openFilterSheet } from './filter-sheet.tsx';
 import { activeCount, fitTo, type FilterSections, formatDuration, lengthLabel, loadFilters, QUALITIES, qualityLabel, saveFilters, sectionsFor, summary } from './media-filters.ts';
 import { actionSheet } from '@v1/ui/state/actions.ts';
@@ -27,7 +27,9 @@ import { wireBackToTop } from './back-to-top.ts';
 import { clearVideoDiagnostics, type Rescue, rescueVideo, videoDiagnostics, type VideoRoute } from './video-rescue.ts';
 import { peekStart, resumeAt, shortDate } from './media-time.ts';
 import { bestMatches, bestMatchesNorm, didYouMean, norm, rankByMatch } from './search-rank.ts';
-import { type Sharpener, sharpenVideo } from './sharpen.ts';
+import type { Sharpener } from './sharpen.ts';
+import { eroPlayerScript } from '../ero-player/lazy.ts';
+import type { EroPlayerUi } from '../ero-player/entry.ts';
 import { bufferedAhead, guardStarvation, type StarveGuard } from './starve-guard.ts';
 import { startDownloadsCleanup } from './download-measure.ts';
 import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownloadFinished, retryFailedDownload, watchDownload } from './download-queue.ts';
@@ -37,7 +39,10 @@ import { decorateTile, type DownloadFileInfo, drawCard, ensureDownloadsStyle, he
 import { smoothMotionOn } from '../native/smooth-motion.ts';
 import { watchEroImmersive } from './ero-immersive.ts';
 import { prefetchLevel } from '../net-policy.ts';
+import { trackStill, whenStill } from '../scroll-still.ts';
 import { tileBackground, tileBox, tileImageUrl, tileImagesOn } from '../tile-image.ts';
+import { eroTasteScript } from '../ero-taste/lazy.ts';
+import { checkLiked, drawHeart, isLiked, leanFeed, likeKey, loadLikeCount, noteLiked, onLikes, tasteReady, toggleLike } from './likes.ts';
 
 export { clock, peekStart, resumeAt, shortDate } from './media-time.ts';
 
@@ -106,7 +111,7 @@ interface FollowEntry {
 }
 
 /** following: "<kind>|<id>" of the post's groups that are followed. */
-type PostDetail = MediaPostDetail & { position?: number; duration?: number; following: string[]; saved?: boolean };
+type PostDetail = MediaPostDetail & { position?: number; duration?: number; following: string[]; saved?: boolean; liked?: boolean };
 
 interface SavedEntry {
   sourceId: string;
@@ -469,6 +474,7 @@ const CSS = `
 .tn-m-frail.tn-m-frail button[hidden]{display:none}
 .tn-m-frail.tn-m-frail button[aria-pressed="true"]{color:var(--tint)}
 .tn-m-frail.tn-m-frail button:active{transform:scale(.88)}
+
 .tn-m-feedv:has(.tn-m-slide.is-scrubbing) .tn-m-frail{opacity:0;pointer-events:none}
 .tn-m-feedv.is-bare .tn-m-frail,.tn-m-feedv.is-bare .tn-m-fbar,.tn-m-feedv.is-bare .tn-m-scap,.tn-m-feedv.is-bare .tn-m-sside,.tn-m-feedv.is-bare .tn-m-slide:not(.is-scrubbing) .tn-m-sprog{opacity:0;pointer-events:none}
 .tn-m-feedv.is-bare .tn-m-scap>*{pointer-events:none}
@@ -1339,8 +1345,8 @@ function noteMeta(sourceId: string, items: MediaPost[]): void {
   }
   seenMeta.set(sourceId, s);
 }
-function seenOf(sourceId: string): { length: boolean; height: boolean } {
-  return seenMeta.get(sourceId) ?? { length: false, height: false };
+function seenOf(sourceId: string): { length: boolean; height: boolean; taste: boolean } {
+  return { ...(seenMeta.get(sourceId) ?? { length: false, height: false }), taste: tasteReady() };
 }
 
 /** The Filters button: tint fill and a count when filters are on. */
@@ -3117,7 +3123,25 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     dlBtn.setAttribute('aria-label', dlState === 'done' ? 'Downloaded' : dlState === 'running' ? 'Downloading, tap to cancel' : 'Download');
   };
   drawDl();
-  p.right.append(dlBtn, saveBtn);
+  // ♥ Like (left of Save; also in the video controls): what the For You picks learn from.
+  const lk = likeKey(source.id, post.id);
+  const likeBtn = document.createElement('button');
+  likeBtn.type = 'button';
+  likeBtn.dataset.testid = 'post-like';
+  const drawLike = (): void => {
+    drawHeart(likeBtn, isLiked(lk), 22);
+    for (const b of p.body.querySelectorAll('[data-plike]')) drawHeart(b, isLiked(lk), 18);
+  };
+  drawLike();
+  p.onClose(onLikes((k) => (k === undefined || k === lk) && drawLike()));
+  const likePost = (): void => {
+    toggleLike(source.id, { ...post, ...(detail ? { groups: detail.groups, ...(detail.durationSec !== undefined ? { durationSec: detail.durationSec } : {}), ...(detail.height !== undefined ? { height: detail.height } : {}), ...(post.cover || !detail.cover ? {} : { cover: detail.cover }) } : {}) });
+    haptic();
+  };
+  likeBtn.addEventListener('click', likePost);
+  void checkLiked([lk]);
+  void loadLikeCount();
+  p.right.append(dlBtn, likeBtn, saveBtn);
   if (source.accountSave) {
     // The account bookmark sits left of Save (and in the video controls, for full screen).
     const xb = document.createElement('button');
@@ -3379,7 +3403,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     box.querySelector('.tn-m-pctl')?.remove();
     const bar = document.createElement('div');
     bar.className = 'tn-m-pctl';
-    bar.innerHTML = `<button type="button" data-pmute aria-label="Sound"></button><span class="tn-m-pseek" data-pseekw><input type="range" min="0" max="1000" value="0" step="1" aria-label="Position" data-pseek></span><span class="t" data-ptime>0:00</span>${source.accountSave ? `<button type="button" data-xsave="${esc(`${source.id}|${post.id}`)}" data-xsize="18"></button>` : ''}<button type="button" data-psave aria-label="Save"></button><button type="button" data-pfull aria-label="Full screen">${icon('arrow.up.left.and.arrow.down.right', 18)}</button>`;
+    bar.innerHTML = `<button type="button" data-pmute aria-label="Sound"></button><span class="tn-m-pseek" data-pseekw><input type="range" min="0" max="1000" value="0" step="1" aria-label="Position" data-pseek></span><span class="t" data-ptime>0:00</span>${source.accountSave ? `<button type="button" data-xsave="${esc(`${source.id}|${post.id}`)}" data-xsize="18"></button>` : ''}<button type="button" data-plike aria-label="Like"></button><button type="button" data-psave aria-label="Save"></button><button type="button" data-pfull aria-label="Full screen">${icon('arrow.up.left.and.arrow.down.right', 18)}</button>`;
     box.append(bar);
     const mute = bar.querySelector('[data-pmute]') as HTMLButtonElement;
     const full = bar.querySelector('[data-pfull]') as HTMLButtonElement;
@@ -3388,7 +3412,12 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       ev.stopPropagation();
       saveBtn.click();
     });
+    bar.querySelector('[data-plike]')?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      likePost();
+    });
     drawSave();
+    drawLike();
     const range = bar.querySelector('[data-pseek]') as HTMLInputElement;
     const time = bar.querySelector('[data-ptime]') as HTMLElement;
     const drawMute = (): void => {
@@ -3680,6 +3709,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       if (closed) return;
       detail = d;
       isSaved = d.saved === true;
+      if (typeof d.liked === 'boolean') noteLiked(lk, d.liked);
       if (source.accountSave) {
         noteAccount(source, d);
         drawAccounts(`${source.id}|${post.id}`);
@@ -3752,6 +3782,7 @@ export function openViewer(photos: MediaPhoto[], start: number, relay?: string):
     .join('')}</div></div><div class="tn-m-vbar"><button type="button" data-close aria-label="Close">${icon('xmark', 22)}</button><span class="n" aria-live="polite"></span><span style="width:44px"></span></div>`;
   document.body.append(root);
   const list = root.querySelector('.tn-m-vlist') as HTMLElement;
+  trackStill(list);
   const col = root.querySelector('.tn-m-vcol') as HTMLElement;
   const counter = root.querySelector('.n') as HTMLElement;
   const boxes = [...col.querySelectorAll<HTMLElement>('.tn-m-vph')];
@@ -3773,11 +3804,15 @@ export function openViewer(photos: MediaPhoto[], start: number, relay?: string):
       () => {
         im.classList.add('is-in');
         if (!im.naturalWidth || !im.naturalHeight || box.style.aspectRatio) return;
-        // Height known only now: keep the photo on screen where it is when one above it grows.
-        const before = box.offsetHeight;
-        box.style.minHeight = '';
-        box.style.aspectRatio = `${im.naturalWidth}/${im.naturalHeight}`;
-        if (box.offsetTop + before <= list.scrollTop) list.scrollTop += box.offsetHeight - before;
+        // Height known only now: keep the photo on screen where it is when one above it grows. Above the screen it
+        // waits until the list is still (scroll-still.ts: the scrollTop write would stop a fling).
+        whenStill(list, box, () => {
+          if (!root.isConnected || box.style.aspectRatio) return;
+          const before = box.offsetHeight;
+          box.style.minHeight = '';
+          box.style.aspectRatio = `${im.naturalWidth}/${im.naturalHeight}`;
+          if (box.offsetTop + before <= list.scrollTop) list.scrollTop += box.offsetHeight - before;
+        });
       },
       { once: true },
     );
@@ -5097,7 +5132,7 @@ export function openSaved(): Panel {
   let shown: { source: MediaSourceInfo; post: MediaPost }[] = [];
   p.body.innerHTML = `<div class="tn-m-chips" style="margin-top:10px">${(['all', 'video', 'photo', 'both'] as const)
     .map((k) => `<button type="button" class="tn-m-chip${k === kind ? ' on' : ''}" data-skind="${k}">${{ all: 'All', video: 'Videos', photo: 'Photos', both: 'Both' }[k]}</button>`)
-    .join('')}${
+    .join('')}<button type="button" class="tn-m-chip" data-sliked data-testid="saved-liked" aria-label="Liked posts">${icon('heart.fill', 13)} Liked</button>${
     acctSources.length
       ? `</div><div class="tn-m-chips tn-m-acct"><button type="button" class="tn-m-chip" data-sacct="only" aria-pressed="false">Only ${esc(acctName)}</button><button type="button" class="tn-m-chip" data-sacct="none" aria-pressed="false">No ${esc(acctName)}</button>`
       : ''
@@ -5269,6 +5304,10 @@ export function openSaved(): Panel {
       void draw();
       return;
     }
+    if (t.closest('[data-sliked]')) {
+      if (tapOk()) void eroTasteScript.load().then((ui) => ui.openLiked(), () => undefined);
+      return;
+    }
     const chip = t.closest<HTMLElement>('[data-skind]');
     if (chip) {
       kind = chip.dataset.skind as typeof kind;
@@ -5359,7 +5398,8 @@ function openMixedFeed(title: string, parts: { source: MediaSourceInfo; load: Fe
     const lists = batch.map(({ s, r }) => (r?.items ?? []).filter((x) => x.hasVideo).map((x): FeedPost => ({ ...x, src: s })));
     const items: FeedPost[] = [];
     for (let k = 0; lists.some((l) => k < l.length); k++) for (const l of lists) if (l[k]) items.push(l[k] as FeedPost);
-    return { items, hasNext: done.size < sources.length || inflight.size > 0 || arrived.length > 0 };
+    // 3+ likes: each batch leans toward my taste (~75 % best matches, the rest exploration; nothing dropped).
+    return { items: await leanFeed(items, (x) => (x.src ?? first).id), hasNext: done.size < sources.length || inflight.size > 0 || arrived.length > 0 };
   });
 }
 /** A mixed feed waits this long after its first source answers for the others. */
@@ -5370,7 +5410,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   const p = mediaPanel(title, 'media-feed');
   p.root.classList.add('tn-m-feedv');
   const srcOf = (x: FeedPost | undefined): MediaSourceInfo => x?.src ?? source;
-  p.body.innerHTML = `<div class="tn-m-feed" data-feed role="feed" aria-label="${esc(title)}"><div class="tn-m-fsize" aria-hidden="true"></div></div><div class="tn-m-fbar"><button type="button" data-fclose aria-label="Close">${icon('xmark', 20)}</button><span class="ellipsis">${esc(title)}</span><button type="button" data-fmute aria-label="Sound"></button></div><div class="tn-m-frail"><button type="button" data-fxsave data-xsize="24" hidden></button><button type="button" data-fsave aria-label="Save"></button></div>`;
+  p.body.innerHTML = `<div class="tn-m-feed" data-feed role="feed" aria-label="${esc(title)}"><div class="tn-m-fsize" aria-hidden="true"></div></div><div class="tn-m-fbar"><button type="button" data-fclose aria-label="Close">${icon('xmark', 20)}</button><span class="ellipsis">${esc(title)}</span><button type="button" data-fmute aria-label="Sound"></button></div><div class="tn-m-frail"><button type="button" data-fxsave data-xsize="24" hidden></button><button type="button" data-flike aria-label="Like"></button><button type="button" data-fsave aria-label="Save"></button></div>`;
   const feed = p.body.querySelector<HTMLElement>('[data-feed]') as HTMLElement;
   pinchFit(feed);
   const sizer = feed.querySelector<HTMLElement>('.tn-m-fsize') as HTMLElement;
@@ -5379,8 +5419,16 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   const saveBtnF = p.body.querySelector<HTMLButtonElement>('[data-fsave]') as HTMLButtonElement;
   const keyOf = (x: FeedPost | undefined): string => (x ? `${srcOf(x).id}|${x.id}` : '');
   const xBtnF = p.body.querySelector<HTMLButtonElement>('[data-fxsave]') as HTMLButtonElement;
+  const likeBtnF = p.body.querySelector<HTMLButtonElement>('[data-flike]') as HTMLButtonElement;
+  /** The post a slide stands for (the feed's own fields stripped; a per-video slide = its whole post). */
+  const postOfSlide = (x: FeedPost): MediaPost => {
+    const { src: _src, videoIndex: vi, local: _local, base, ...rest } = x;
+    return base ?? (vi === undefined ? rest : { ...rest, title: rest.title.replace(/ · Video \d+$/, '') });
+  };
   const drawFeedSave = (): void => {
     const cur = posts[active];
+    drawHeart(likeBtnF, isLiked(keyOf(cur)), 24);
+    if (cur) void checkLiked(posts.slice(active, active + 6).map(keyOf));
     const xs = cur ? srcOf(cur) : undefined;
     xBtnF.hidden = !(cur && xs?.accountSave);
     if (cur && xs?.accountSave) {
@@ -5407,6 +5455,9 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   const onSaved = (): void => drawFeedSave();
   savedWatchers.add(onSaved);
   p.onClose(() => savedWatchers.delete(onSaved));
+  p.onClose(onLikes(onSaved));
+  /** When the slide on screen became active: a video left within ~3 s for the next one is a skip (taste −0.5). */
+  let shownAt = 0;
 
   /** Every loaded video (data), and the few slides actually in the page (active ±FEED_WINDOW), by index. */
   const posts: FeedPost[] = [];
@@ -5451,6 +5502,8 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   void Promise.all([callCore<HistoryEntry[]>('media.history').catch(() => [] as HistoryEntry[]), callCore<{ feedEnd: 'loop' | 'next' | 'shuffle'; upscale: boolean }>('media.prefs').catch(() => ({ feedEnd: 'next' as const, upscale: false }))]).then(([hist, prefs]) => {
     endMode = prefs.feedEnd;
     sharpOn = prefs.upscale;
+    // Its script loads while the feed is idle, so the first low-res video is sharpened from its first frames.
+    if (sharpOn) eroPlayerScript.prefetch();
     for (const h of hist) {
       const at = resumeAt(h.position, h.duration);
       if (at > 0) resumeMap.set(`${h.sourceId}|${h.post.id}`, at);
@@ -5904,8 +5957,15 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
         // when the phone can't keep up or the frames can't be read).
         const vv = v;
         if (vv && sharpOn && (vv.crossOrigin === 'anonymous' || vv.currentSrc.startsWith(location.origin)) && !sharpeners.has(vv)) {
-          const sh = sharpenVideo(vv, el);
-          if (sh) sharpeners.set(vv, sh);
+          // The sharpener is its own script (ui-ero-player.js): started as soon as it is loaded, if this video still plays.
+          const start = (ui: EroPlayerUi): void => {
+            if (sharpeners.has(vv) || vv.paused || !vv.isConnected) return;
+            const sh = ui.sharpenVideo(vv, el);
+            if (sh) sharpeners.set(vv, sh);
+          };
+          const ui = eroPlayerScript.loaded();
+          if (ui) start(ui);
+          else eroPlayerScript.load().then(start, () => undefined);
         }
       });
       v.addEventListener('waiting', () => {
@@ -6037,6 +6097,9 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       pe?.querySelector('img')?.classList.remove('is-hidden');
     }
     played.add(i);
+    const pp = prev >= 0 ? posts[prev] : undefined;
+    if (pp?.hasVideo && i === prev + 1 && !pp.local && performance.now() - shownAt < 3000) void callCore('media.tasteSignal', { kind: 'skip', sourceId: srcOf(pp).id, post: postOfSlide(pp) }).catch(() => undefined);
+    shownAt = performance.now();
     drawFeedSave();
     startFor = i;
     startAt = performance.now();
@@ -6117,6 +6180,13 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   p.body.addEventListener('click', (ev) => {
     const t = ev.target as Element;
     if (t.closest('[data-fclose]')) return p.close();
+    if (t.closest('[data-flike]')) {
+      const x = posts[active];
+      if (!x) return;
+      toggleLike(srcOf(x).id, postOfSlide(x));
+      haptic();
+      return;
+    }
     if (t.closest('[data-fsave]')) {
       const x = posts[active];
       if (!x) return;
@@ -6127,8 +6197,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       drawFeedSave();
       haptic();
       // The post as a list shows it (the feed's own fields stripped; a per-video slide saves its whole post).
-      const { src: _src, videoIndex: vi, local: _local, base, ...rest } = x;
-      const post = base ?? (vi === undefined ? rest : { ...rest, title: rest.title.replace(/ · Video \d+$/, '') });
+      const post = postOfSlide(x);
       void callCore<SaveResult>('media.save', { sourceId: srcOf(x).id, post, on })
         .then((r) => {
           noteSaveCount(r);
@@ -6382,7 +6451,7 @@ function rememberSearch(q: string): void {
 function allSections(list: MediaSourceInfo[]): FilterSections {
   const per = list.map((s) => sectionsFor(s.filters, seenOf(s.id), true));
   // The core sorts any row it can't have the site sort (media.list), so every sort is offered there.
-  const sorts = MEDIA_SORT_ORDER.filter((k) => k !== 'views' && k !== 'rating' ? true : per.some((x) => x.sorts.includes(k)));
+  const sorts: MediaSort[] = [...MEDIA_SORT_ORDER.filter((k) => k !== 'views' && k !== 'rating' ? true : per.some((x) => x.sorts.includes(k))), ...(tasteReady() ? (['foryou'] as const) : [])];
   return { sorts, length: per.some((x) => x.length), quality: per.some((x) => x.quality), within: per.some((x) => x.within), type: true };
 }
 const MEDIA_SORT_ORDER = ['relevance', 'newest', 'views', 'rating', 'longest', 'shortest', 'quality'] as const;
@@ -6854,7 +6923,7 @@ export function watchSaved(fn: () => void): () => void {
   savedWatchers.add(w);
   return () => savedWatchers.delete(w);
 }
-export { addSource, emptyHtml, errBox, errText, fadeIn, genrePayload, haptic, img, openMixedFeed, openPeek, relayOf, tapOk };
+export { addSource, emptyHtml, errBox, errText, fadeIn, genrePayload, haptic, img, openMixedFeed, openPeek, pager, postTile, relayOf, tapOk };
 export { ensureStyle as ensureGalleryStyle };
 /** ERO screens built elsewhere (ERO Home's See All lists, src/ui/ero-home/see-all.ts) slide in like these. */
 export { mediaPanel as galleryPanel };

@@ -438,8 +438,9 @@ describe('gallery state files', () => {
     expect(local.writes.map((w) => w.path)).toEqual(['media/progress.json']);
     await svc.progress('old', 'p1', 12, 900);
     await svc.save('old', { id: 'x', title: 'x', hasVideo: false }, true);
-    // Both files are written; their order depends on timer timing under load.
-    expect(local.writes.map((w) => w.path).slice(-2).sort()).toEqual(['media/progress.json', 'media/saved.json']);
+    // Both files are written; their order depends on timer timing under load. (A save also records its taste signal
+    // in media/taste.json since Likes, 2026-12-12: not part of the state files measured here.)
+    expect(local.writes.map((w) => w.path).filter((x) => x !== 'media/taste.json').slice(-2).sort()).toEqual(['media/progress.json', 'media/saved.json']);
   });
 });
 

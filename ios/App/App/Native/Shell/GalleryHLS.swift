@@ -1,8 +1,7 @@
 //
 //  GalleryHLS.swift — saves a gallery video that streams as HLS (an .m3u8 playlist of pieces) as ONE ordinary MP4 in
 //  the post's private downloads folder, so it plays in the web view's <video> and the native player like any saved
-//  MP4. GalleryDownloader runs it for a files[] entry with `hls: true` (CorePlugin.downloadFiles).
-//    (the playlist parser is GalleryHLSPlaylist.swift)
+//  MP4. GalleryDownloader runs it for a files[] entry with `hls: true` (CorePlugin.downloadFiles). Parser: GalleryHLSPlaylist.swift.
 //    multivariant playlist → the top variant the iPhone can save (most pixels by RESOLUTION, then BANDWIDTH;
 //      HLSVariant.best over the versions whose CODECS aren't VP8/VP9, or AV1 without a hardware decoder; when the
 //      top one is left out for that, the saved file carries a note: "Saved at 1080p: the 1440p copy uses VP9…") →
@@ -17,15 +16,11 @@
 //    MP4" because this route refused separate audio and AVFoundation's .movpkg route can't be exported).
 //    Pieces are fetched up to 4 at once (spec.parallel) and written strictly in order (at most 4 held in memory),
 //    each with its own 3 tries.
-//    The result must load as playable in AVFoundation before it is kept. Work files are hidden and keep a real
-//    ".mp4" ending (".<name>.remux.part.mp4"): AVFoundation identifies a local file's container by its extension, so
-//    the "v01.mp4.part" name builds up to 432 used was (most likely; proven only on a phone) never opened, every copy
-//    was refused as unplayable and every HLS save fell through to the AVFoundation route, whose .movpkg can't be
-//    exported (owner 2026-12-12: "didn't convert to MP4"). Failures carry where they stood (GalleryDownloadFailure.detail).
-//  Refused (the file is skipped, the rest of the post still downloads): encrypted streams (any EXT-X-KEY or
-//  EXT-X-SESSION-KEY method other than NONE: DRM is never bypassed), live streams, codecs the remuxer doesn't carry,
-//  more than 5000 pieces or an estimated 4 GB; every refusal says which step and why. Everything runs on the
-//  downloader's queue.
+//    AES-128 encrypted pieces are decrypted first (keys fetched before the pieces: GalleryHLSKey.swift).
+//    The copy must open in AVFoundation before it is kept. Work files keep a real ".mp4" ending (AVFoundation goes by
+//    the extension: builds up to 432 named them ".mp4.part" and every copy was refused). Failures carry their step.
+//  Refused (skipped, the rest of the post still downloads): DRM (FairPlay/Widevine/PlayReady keys; never bypassed),
+//  live streams, codecs the remuxer doesn't carry, more than 5000 pieces or an estimated 4 GB; each says why.
 //
 
 import AVFoundation
@@ -44,7 +39,7 @@ final class GalleryHLSTask: @unchecked Sendable {
     static let maxSegments = 5000
     static let maxBytes: Int64 = 4 * 1024 * 1024 * 1024
 
-    private enum Stage { case top, variant, map, segment, verify }
+    private enum Stage { case top, variant, key, map, segment, verify }
 
     private let spec: GalleryDownloadSpec
     private let dir: URL
@@ -83,6 +78,7 @@ final class GalleryHLSTask: @unchecked Sendable {
     private var step = "playlist"
     private var kind = "hls"
     private var version: String?
+    private let keyRing = HLSKeyRing()
 
     init(spec: GalleryDownloadSpec, dir: URL, session: URLSession, queue: DispatchQueue) {
         self.spec = spec
@@ -107,8 +103,6 @@ final class GalleryHLSTask: @unchecked Sendable {
         completion = nil
         cleanUp(deletePart: true)
     }
-
-    // MARK: Requests
 
     private func send(_ resource: HLSResource) {
         request = makeRequest(resource)
@@ -202,8 +196,11 @@ final class GalleryHLSTask: @unchecked Sendable {
                 throw GalleryDownloadFailure(message: "\(spec.name): the stream's playlists are nested too deep", code: "NETWORK")
             }
             try begin(media)
+        case .key:
+            try keyRing.add(body, for: request?.url)
+            try openNext()
         case .map:
-            try append(body)
+            try append(keyRing.clear(body, playlist.map))
             stage = .segment
             step = "pieces"
             fillPieces()
@@ -214,23 +211,7 @@ final class GalleryHLSTask: @unchecked Sendable {
         }
     }
 
-    // MARK: Steps
-
-    private static func protected() -> GalleryDownloadFailure {
-        GalleryDownloadFailure(message: "This video is protected and can't be downloaded.", code: "PROTECTED")
-    }
-
-    /// UNSUPPORTED (GalleryDownloader then tries AVFoundation's downloader), saying why.
-    static func unsupported(_ why: String) -> GalleryDownloadFailure {
-        GalleryDownloadFailure(message: "The app's own downloader couldn't save it: \(why).", code: "UNSUPPORTED")
-    }
-
-    private static func tooLarge() -> GalleryDownloadFailure {
-        GalleryDownloadFailure(message: "This video is larger than 4 GB and can't be downloaded.", code: "TOO_LARGE")
-    }
-
     private func pickVariant(_ multivariant: HLSMultivariantPlaylist) throws {
-        if multivariant.keyMethods.contains(where: { $0 != "NONE" }) { throw Self.protected() }
         let choice = try Self.choose(multivariant, av1: VTIsHardwareDecodeSupported(FourCharCode(0x6176_3031))) // 'av01'
         bandwidth = choice.variant.bandwidth
         audioURL = choice.audio
@@ -242,7 +223,7 @@ final class GalleryHLSTask: @unchecked Sendable {
     }
 
     private func begin(_ media: HLSMediaPlaylist) throws {
-        if media.keyMethods.contains(where: { $0 != "NONE" }) { throw Self.protected() }
+        try keyRing.check(media)
         guard media.ended else {
             throw GalleryDownloadFailure(message: "This video is a live stream and can't be downloaded.", code: "LIVE")
         }
@@ -255,7 +236,17 @@ final class GalleryHLSTask: @unchecked Sendable {
         index = 0
         nextPiece = 0
         pieceTries.removeAll()
-        if let map = media.map {
+        try openNext()
+    }
+
+    /// The next key the pieces need (fetched one at a time), then the init section or the first pieces.
+    private func openNext() throws {
+        if let url = keyRing.missing(playlist) {
+            stage = .key
+            step = "key"
+            return send(HLSResource(url: url, range: nil))
+        }
+        if let map = playlist.map {
             let fm = FileManager.default
             if fm.fileExists(atPath: part.path) { try? fm.removeItem(at: part) }
             guard fm.createFile(atPath: part.path, contents: nil, attributes: GalleryDownloadStore.protection) else {
@@ -368,8 +359,8 @@ final class GalleryHLSTask: @unchecked Sendable {
             body = piece
         }
         receivedBytes += Int64(body.count)
-        pieces[i] = body
         do {
+            pieces[i] = try keyRing.clear(body, playlist.segments[i])
             // Write every piece that is next in order.
             while let next = pieces.removeValue(forKey: index) {
                 try segment(next)
@@ -482,6 +473,15 @@ final class GalleryHLSTask: @unchecked Sendable {
 // Separate audio, packed audio and the failure context (an extension: SwiftLint's type_body_length skips extensions).
 // The version choice (HLSChoice, choose) is in GalleryHLSPlaylist.swift.
 extension GalleryHLSTask {
+    /// UNSUPPORTED (GalleryDownloader then tries AVFoundation's downloader), saying why.
+    static func unsupported(_ why: String) -> GalleryDownloadFailure {
+        GalleryDownloadFailure(message: "The app's own downloader couldn't save it: \(why).", code: "UNSUPPORTED")
+    }
+
+    private static func tooLarge() -> GalleryDownloadFailure {
+        GalleryDownloadFailure(message: "This video is larger than 4 GB and can't be downloaded.", code: "TOO_LARGE")
+    }
+
     /// Where this file's save stood when it failed (merged into the failure's detail; keys already set win).
     func context(_ failure: GalleryDownloadFailure) -> [String: String] {
         var out = ["route": "in-app", "step": step, "kind": kind, "bytes": String(receivedBytes)]

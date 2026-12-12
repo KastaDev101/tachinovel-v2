@@ -12,6 +12,7 @@ export const SORT_LABELS: Record<MediaSort, string> = {
   longest: 'Longest',
   shortest: 'Shortest',
   quality: 'Highest Quality',
+  foryou: 'For You',
 };
 
 /** Length buckets: [label, minMinutes, maxMinutes]. */
@@ -47,11 +48,18 @@ export interface FilterSections {
   type: boolean;
 }
 
-export function sectionsFor(support: MediaFilterSupport | undefined, seen: { length: boolean; height: boolean }, searching: boolean): FilterSections {
+/** `seen.taste`: 3+ likes, so the app's For You ranking (taste.ts) has something to rank by. */
+export function sectionsFor(support: MediaFilterSupport | undefined, seen: { length: boolean; height: boolean; taste?: boolean }, searching: boolean): FilterSections {
   const sorts = (support?.sorts ?? []).filter((s) => searching || s !== 'relevance');
   return {
-    // The app's own sorts work on any source whose lengths / qualities it knows.
-    sorts: [...sorts, ...(seen.length && !sorts.includes('longest') ? (['longest'] as MediaSort[]) : []), ...(seen.length ? (['shortest'] as MediaSort[]) : []), ...(support?.quality === true || seen.height ? (['quality'] as MediaSort[]) : [])],
+    // The app's own sorts work on any source whose lengths / qualities it knows; For You on any source once I liked a few.
+    sorts: [
+      ...sorts,
+      ...(seen.length && !sorts.includes('longest') ? (['longest'] as MediaSort[]) : []),
+      ...(seen.length ? (['shortest'] as MediaSort[]) : []),
+      ...(support?.quality === true || seen.height ? (['quality'] as MediaSort[]) : []),
+      ...(seen.taste === true ? (['foryou'] as MediaSort[]) : []),
+    ],
     // Every source: the core learns lengths a list doesn't show from the post pages.
     length: true,
     quality: support?.quality === true || seen.height,

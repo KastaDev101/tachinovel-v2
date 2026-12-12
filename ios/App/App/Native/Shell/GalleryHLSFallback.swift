@@ -3,8 +3,8 @@
 //  (a codec or container it doesn't carry): AVFoundation downloads the stream itself (AVAssetDownloadURLSession, a
 //  background session, with the same allowed request headers the app's player passes), then the .movpkg is copied to
 //  one MP4 (passthrough; re-encoded to HEVC only when a passthrough copy isn't possible), checked to play with the
-//  same length, and put in the post's folder. The .movpkg is always deleted afterwards. Protected (encrypted) and
-//  live streams never get here: GalleryHLS refuses them first and they are skipped.
+//  same length, and put in the post's folder. The .movpkg is always deleted afterwards. DRM-protected and live
+//  streams never get here: GalleryHLS refuses them first and they are skipped (AES-128 ones it decrypts itself).
 //
 
 import AVFoundation

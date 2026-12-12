@@ -27,11 +27,16 @@ export const DEFAULT_KINDS: readonly GroupKind[] = ['person', 'series'];
 /** What a list shows: everything, video-only posts, photo-only posts, or posts with both videos and photos. */
 export type PostFilter = 'all' | 'video' | 'photo' | 'both';
 
-/** Order of a post list. relevance = the site's best match (searches); newest first; views, rating = most popular. */
-export type MediaSort = 'relevance' | 'newest' | 'views' | 'rating' | 'longest' | 'shortest' | 'quality';
-export const MEDIA_SORTS: readonly MediaSort[] = ['relevance', 'newest', 'views', 'rating', 'longest', 'shortest', 'quality'];
-/** Sorts the app does itself on what it has loaded (by known length / height); never sent to a source. */
-export const APP_SORTS: readonly MediaSort[] = ['shortest', 'quality'];
+/**
+ * Order of a post list. relevance = the site's best match (searches); newest first; views, rating = most popular;
+ * foryou = best match for my likes first (taste.ts, the app's own ranking: never a site sort).
+ */
+export type MediaSort = 'relevance' | 'newest' | 'views' | 'rating' | 'longest' | 'shortest' | 'quality' | 'foryou';
+export const MEDIA_SORTS: readonly MediaSort[] = ['relevance', 'newest', 'views', 'rating', 'longest', 'shortest', 'quality', 'foryou'];
+/** Sorts the app does itself on what it has loaded (by known length / height / my taste); never sent to a source. */
+export const APP_SORTS: readonly MediaSort[] = ['shortest', 'quality', 'foryou'];
+/** Sorts only the app can do (an adapter declaring one is ignored). */
+export const APP_ONLY_SORTS: readonly MediaSort[] = ['foryou'];
 /** Posted within the last day/week/month/year. */
 export type MediaWithin = 'day' | 'week' | 'month' | 'year';
 export const MEDIA_WITHIN: readonly MediaWithin[] = ['day', 'week', 'month', 'year'];

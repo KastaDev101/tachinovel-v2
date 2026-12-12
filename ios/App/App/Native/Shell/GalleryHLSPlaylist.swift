@@ -1,7 +1,7 @@
 //
 //  GalleryHLSPlaylist.swift — the HLS playlist parser GalleryHLSTask (GalleryHLS.swift) uses: multivariant playlists
-//  (versions, separate audio renditions, session keys) and media playlists (pieces, byte ranges, EXT-X-MAP init
-//  sections, keys, the end marker and the total length). Addresses resolve against the playlist's own address and
+//  (versions, separate audio renditions) and media playlists (pieces, byte ranges, EXT-X-MAP init sections, keys and
+//  the media sequence (GalleryHLSKey.swift), the end marker and the total length). Addresses resolve against the playlist's own address and
 //  must be https. Split out of GalleryHLS.swift to keep both files under SwiftLint's 600-line limit.
 //
 
@@ -24,6 +24,10 @@ struct HLSByteRange {
 struct HLSResource {
     let url: URL
     let range: HLSByteRange?
+    /// The AES-128 key the piece (or init section) is encrypted with (GalleryHLSKey.swift); nil = not encrypted.
+    var key: HLSKey?
+    /// Its media sequence number (the IV when the key tag has none).
+    var sequence: Int64 = 0
 }
 
 struct HLSVariant {
@@ -90,13 +94,13 @@ struct HLSMultivariantPlaylist {
     var separateAudioGroups: Set<String> = []
     /// Those renditions by GROUP-ID (https addresses only), in playlist order.
     var audioRenditions: [String: [HLSRendition]] = [:]
-    var keyMethods: Set<String> = []
 }
 
 struct HLSMediaPlaylist {
     var segments: [HLSResource] = []
     var map: HLSResource?
-    var keyMethods: Set<String> = []
+    /// Encryption: what the pieces need (GalleryHLSKey.swift).
+    var keys = HLSKeyState()
     var ended = false
     var duration: Double = 0
 }
@@ -149,10 +153,6 @@ enum HLSPlaylist {
         return found
     }
 
-    private static func method(_ line: Substring) -> String {
-        (attributes(line.drop { $0 != ":" }.dropFirst())["METHOD"] ?? "NONE").uppercased()
-    }
-
     /// Parses a playlist (LF or CRLF lines, an optional byte order mark). Throws GalleryDownloadFailure.
     static func parse(_ data: Data, base: URL) throws -> HLSPlaylist {
         let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
@@ -181,8 +181,6 @@ enum HLSPlaylist {
                         out.audioRenditions[group, default: []].append(HLSRendition(url: url, isDefault: a["DEFAULT"]?.uppercased() == "YES"))
                     }
                 }
-            } else if line.hasPrefix("#EXT-X-SESSION-KEY:") {
-                out.keyMethods.insert(method(line[...]))
             } else if !line.hasPrefix("#"), let a = pending {
                 pending = nil
                 guard let url = resolve(line, base: base) else { continue }
@@ -210,21 +208,23 @@ enum HLSPlaylist {
             } else if line.hasPrefix("#EXT-X-BYTERANGE:") {
                 range = byteRange(String(line.dropFirst("#EXT-X-BYTERANGE:".count)), previousEnd: lastEnd)
                 guard range != nil else { throw GalleryDownloadFailure(message: "The video's stream has a bad byte range", code: "NETWORK") }
-            } else if line.hasPrefix("#EXT-X-KEY:") {
-                out.keyMethods.insert(method(line[...]))
+            } else if line.hasPrefix("#EXT-X-KEY:") || line.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
+                try out.keys.read(line, base: base)
             } else if line.hasPrefix("#EXT-X-MAP:") {
                 let a = attributes(line.dropFirst("#EXT-X-MAP:".count))
                 guard let uri = a["URI"], let url = resolve(uri, base: base) else {
                     throw GalleryDownloadFailure(message: "The video's stream has a bad init section", code: "NETWORK")
                 }
-                if out.map == nil { out.map = HLSResource(url: url, range: a["BYTERANGE"].flatMap { byteRange($0, previousEnd: 0) }) }
+                if out.map == nil {
+                    out.map = out.keys.stamp(url, range: a["BYTERANGE"].flatMap { byteRange($0, previousEnd: 0) }, index: out.segments.count)
+                }
             } else if line.hasPrefix("#EXT-X-ENDLIST") || line == "#EXT-X-PLAYLIST-TYPE:VOD" {
                 out.ended = true
             } else if !line.hasPrefix("#") {
                 guard let url = resolve(line, base: base) else {
                     throw GalleryDownloadFailure(message: "The video's stream has a piece that isn't https", code: "INSECURE")
                 }
-                out.segments.append(HLSResource(url: url, range: range))
+                out.segments.append(out.keys.stamp(url, range: range, index: out.segments.count))
                 out.duration += duration ?? 0
                 if let range { lastEnd = range.offset + range.length }
                 duration = nil

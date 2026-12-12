@@ -60,6 +60,8 @@ import {
 } from '../media/media-ui.ts';
 import { openFollowingList, openSourcesList } from './see-all.ts';
 import { openHomeFeed } from './home-feed.ts';
+import { eroTasteScript } from '../ero-taste/lazy.ts';
+import { leanFeed, onLikes } from '../media/likes.ts';
 
 export const HOME_TYPES: { id: HomeType; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -331,9 +333,10 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     items = [];
     drawSubtitle();
     const hasGenres = sources.some((s) => s.kinds?.includes('genre'));
-    body.innerHTML = `${type === 'photo' ? '' : `<div class="tn-eh-hero" data-testid="ero-home-hero" data-eh="hero"><div class="art" data-eh="heroart"></div><div class="txt"><div class="eyebrow">Watch</div><h2>${type === 'cos' ? 'Cosplay videos,<br>one swipe' : 'Every video,<br>one swipe'}</h2><div class="meta" data-eh="herometa">${sources.length} source${sources.length === 1 ? '' : 's'}</div></div><div class="tn-eh-deck" data-eh="deck" aria-hidden="true"><span class="c back skel"></span><span class="c front skel"></span></div><div class="acts"><button type="button" class="play tap" data-ehplay data-testid="ero-home-play">${icon('play.fill', 17)}Play</button><button type="button" class="shuf tap" data-ehshuffle data-testid="ero-home-shuffle" aria-label="Shuffle">${icon('shuffle', 19)}</button></div></div>`}<section class="tn-eh-sec" data-eh="watching" data-testid="ero-home-watching" hidden></section><section class="tn-eh-sec" data-eh="following" data-testid="ero-home-following" hidden></section>${hasGenres ? '<section class="tn-eh-sec" data-eh="genres" data-testid="ero-home-genres" hidden></section>' : ''}<section class="tn-eh-sec" data-eh="sources" data-testid="ero-home-sources"></section><section class="tn-eh-sec" data-eh="new" data-testid="ero-home-new"></section>`;
+    body.innerHTML = `${type === 'photo' ? '' : `<div class="tn-eh-hero" data-testid="ero-home-hero" data-eh="hero"><div class="art" data-eh="heroart"></div><div class="txt"><div class="eyebrow">Watch</div><h2>${type === 'cos' ? 'Cosplay videos,<br>one swipe' : 'Every video,<br>one swipe'}</h2><div class="meta" data-eh="herometa">${sources.length} source${sources.length === 1 ? '' : 's'}</div></div><div class="tn-eh-deck" data-eh="deck" aria-hidden="true"><span class="c back skel"></span><span class="c front skel"></span></div><div class="acts"><button type="button" class="play tap" data-ehplay data-testid="ero-home-play">${icon('play.fill', 17)}Play</button><button type="button" class="shuf tap" data-ehshuffle data-testid="ero-home-shuffle" aria-label="Shuffle">${icon('shuffle', 19)}</button></div></div>`}<section class="tn-eh-sec" data-eh="watching" data-testid="ero-home-watching" hidden></section><section class="tn-eh-sec" data-eh="foryou" data-testid="ero-home-foryou" hidden></section><section class="tn-eh-sec" data-eh="following" data-testid="ero-home-following" hidden></section>${hasGenres ? '<section class="tn-eh-sec" data-eh="genres" data-testid="ero-home-genres" hidden></section>' : ''}<section class="tn-eh-sec" data-eh="sources" data-testid="ero-home-sources"></section><section class="tn-eh-sec" data-eh="new" data-testid="ero-home-new"></section>`;
     drawSources();
     void drawLocal(mine);
+    drawForYou(mine);
     if (hasGenres) void drawGenres(mine);
     startGrid(mine);
   };
@@ -406,6 +409,23 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     });
   };
   let cwList: HomeWatch[] = [];
+
+  // ---- For You (src/ui/ero-taste, its own script): picks for my likes, or the hint card under 3 likes -------------
+  const drawForYou = (mine: number): void => {
+    const host = body.querySelector<HTMLElement>('[data-eh="foryou"]');
+    if (!host) return;
+    void eroTasteScript.load().then(
+      (ui) => {
+        if (live(mine)) void ui.drawForYou(host, type, sources, () => live(mine));
+      },
+      () => undefined,
+    );
+  };
+  let likeRedraw = 0;
+  onLikes(() => {
+    window.clearTimeout(likeRedraw);
+    likeRedraw = window.setTimeout(() => el.isConnected && drawForYou(gen), 300);
+  });
   let foList: HomeFollow[] = [];
 
   // ---- Genres --------------------------------------------------------------------------------------------------
@@ -524,7 +544,8 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     openFeed(first, type === 'cos' ? 'Cosplay' : 'Watch', async () => {
       const batch = await rounds.next();
       const vids = batch.items.filter((x) => x.post.hasVideo).map((x): FeedPost => ({ ...x.post, src: x.source }));
-      return { items: shuffled ? shuffle(vids) : vids, hasNext: batch.hasNext };
+      // Play (not Shuffle): with 3+ likes each batch leans toward my taste (~75 % best matches; nothing dropped).
+      return { items: shuffled ? shuffle(vids) : await leanFeed(vids, (x) => (x.src ?? first).id), hasNext: batch.hasNext };
     });
   };
 
@@ -843,7 +864,10 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
       const list = gallerySources();
       // A Home Feed switch (or any source change) made while the Home was away redraws it.
       if (!body.childElementCount || !sources.length || (list && sourcesKey(list) !== lastKey)) return render();
-      if (staleLocal) void drawLocal(gen);
+      if (staleLocal) {
+        void drawLocal(gen);
+        drawForYou(gen);
+      }
     },
   });
   render();

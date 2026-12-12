@@ -225,6 +225,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
       # Swift gates run last (and even when the smoke test failed) so one run reports everything.
+      - name: Encrypted HLS pieces (swiftc unit check)
+        if: ${{ !cancelled() }}
+        run: bash ci/hls-crypto-check.sh
       - name: Swift warnings (new ones fail)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tools/swift-quality.ts warnings build/xcodebuild.log

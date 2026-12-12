@@ -45,6 +45,7 @@ import { savedChapterPages } from './downloads.ts';
 import { makeSpreads, tapZone, webOnlyChapter } from './reader-logic.ts';
 import type { MangaChapter, MangaDetails, MangaPageImage } from './types.ts';
 import { needsVerify, verifyThen } from './verify.ts';
+import { trackStill, whenStill } from '../scroll-still.ts';
 
 interface Loaded {
   chapter: MangaChapter;
@@ -388,17 +389,26 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
     const l = await loadChapter(nx.key);
     setAppending(false);
     if (!l) return;
-    setLoaded((old) => {
-      if (old.some((o) => o.chapter.key === l.chapter.key)) return old;
-      const next = [...old, l];
-      if (next.length > 3) {
-        const first = scroller.current?.querySelector<HTMLElement>(`[data-section="${next[0]?.chapter.key}"]`);
-        dropAdjust.current = first?.offsetHeight ?? 0;
-        next.shift();
-      }
-      return next;
-    });
+    setLoaded((old) => (old.some((o) => o.chapter.key === l.chapter.key) ? old : [...old, l]));
   }
+
+  // More than 3 chapters: the oldest goes once the strip is still (dropping it writes the scroll position, which
+  // would stop a fling: scroll-still.ts).
+  useEffect(() => {
+    const sc = scroller.current;
+    if (paged || loaded.length <= 3 || !sc) return;
+    whenStill(sc, null, () =>
+      setLoaded((old) => {
+        if (old.length <= 3) return old;
+        const first = scroller.current?.querySelector<HTMLElement>(`[data-section="${old[0]?.chapter.key}"]`);
+        dropAdjust.current = first?.offsetHeight ?? 0;
+        return old.slice(1);
+      }),
+    );
+  }, [loaded, paged]);
+  useEffect(() => {
+    if (scroller.current) trackStill(scroller.current);
+  });
 
   function seekPage(p: number): void {
     if (paged) {
@@ -750,7 +760,13 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   }, []);
 
   // ---------- render ----------
-  /** Webtoon: a page above the screen that just got its real height moves what is being read; keep it in place. */
+  /** Webtoon: a page above the screen that just got its real height moves what is being read; keep it in place.
+   * Mid-fling it waits (settle) so the scrollTop write doesn't stop the scroll; auto-scroll has no fling to stop. */
+  function settle(el: HTMLElement, apply: () => void): void {
+    const sc = scroller.current;
+    if (!sc || paged || auto.mode !== 'off') apply();
+    else whenStill(sc, el, apply);
+  }
   function onSized(el: HTMLElement, before: number): void {
     const sc = scroller.current;
     if (paged && el.closest('.mg-spread.is-current')) alignSpread();
@@ -772,6 +788,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
       scan={rs.bg === 'auto'}
       onScan={(n, r) => onScan(l.chapter.key, n, r)}
       virtual={!paged}
+      settle={settle}
     />
   );
   const reloadAll = (): void => {

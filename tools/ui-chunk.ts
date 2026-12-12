@@ -100,6 +100,20 @@ export const ERO_HOME_CHUNK: UiChunk = {
 };
 
 /**
+ * ERO › Likes (2026-12-12, src/ui/ero-taste): ERO Home's For You row, Settings › ERO › Your Taste and the Liked grid,
+ * loaded when first needed so index.html and ui-ero-home.js keep their budgets. lazy.ts stays in the main bundle.
+ */
+const eroTasteDir = path.join(root, 'src', 'ui', 'ero-taste');
+export const ERO_TASTE_CHUNK: UiChunk = {
+  name: 'ero-taste',
+  entry: path.join(eroTasteDir, 'entry.ts'),
+  script: 'ui-ero-taste.js',
+  dir: eroTasteDir,
+  mainSide: new Set(['lazy.ts']),
+  also: [],
+};
+
+/**
  * More › Developer and the screens behind it (Voice Models, Voice Test, voice packs, the scene and mood tests;
  * src/ui/voice-lab, 2026-12-11), built for both flavors so index.html keeps headroom. The main bundle may not import
  * these files (tools/build.ts fails the build if one ends up in index.html too): it opens them through lazy.ts.
@@ -211,7 +225,21 @@ export const ANIME_DEMO_ENGINE_CHUNK: UiChunk = {
 /** The Anime demo: the made-up site on the engine above (ui-anime-demo-engine.js, loaded first). */
 export const ANIME_DEMO_CHUNK: UiChunk = { ...sub(ANIME_CHUNK, 'anime-demo', 'demo-entry.ts', ['demo.ts']), uses: ANIME_DEMO_ENGINE_CHUNK };
 export const SUB_CHUNKS: readonly UiChunk[] = [MANGA_MORE_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_BROWSE_CHUNK, MANGA_DEMO_CHUNK, MANGA_READER_CHUNK, ANIME_MORE_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_PLAYER_CHUNK, ANIME_DEMO_ENGINE_CHUNK, ANIME_DEMO_CHUNK];
-export const UI_CHUNKS: readonly UiChunk[] = [MANGA_CHUNK, ANIME_CHUNK, ERO_HOME_CHUNK, VOICE_LAB_CHUNK, ...SUB_CHUNKS];
+/**
+ * The ERO player's low-res sharpener (2026-12-12, src/ui/ero-player + src/ui/media/sharpen.ts): loaded when a low-res
+ * video first plays with Sharpen Low-Res Videos on, so index.html keeps its budget. lazy.ts stays in the main bundle.
+ */
+const eroPlayerDir = path.join(root, 'src', 'ui', 'ero-player');
+export const ERO_PLAYER_CHUNK: UiChunk = {
+  name: 'ero-player',
+  entry: path.join(eroPlayerDir, 'entry.ts'),
+  script: 'ui-ero-player.js',
+  dir: eroPlayerDir,
+  mainSide: new Set(['lazy.ts']),
+  also: [path.join(root, 'src', 'ui', 'media', 'sharpen.ts')],
+};
+
+export const UI_CHUNKS: readonly UiChunk[] = [MANGA_CHUNK, ANIME_CHUNK, ERO_HOME_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, VOICE_LAB_CHUNK, ...SUB_CHUNKS];
 
 const posix = (p: string): string => p.replace(/\\/g, '/');
 const inside = (dir: string, file: string): string | null => {

@@ -26,11 +26,12 @@ import type { HttpCache } from '../net/http-cache.ts';
 import { background, memoize, unmemo, type Memoized, type MemoNet, type MemoSpec } from '../net/memo.ts';
 import { bundledIdMatches, installBundled, readRetired } from '../bundled-install.ts';
 import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } from '../bundled-icons.ts';
-import { APP_SORTS, DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN, type MediaSortEntry } from './contract.ts';
+import { APP_ONLY_SORTS, APP_SORTS, DEFAULT_KINDS, GROUP_KINDS, MEDIA_SORTS, MEDIA_WITHIN, type MediaSortEntry } from './contract.ts';
 import type { MediaHttpResponse } from './contract.ts';
 import { isAiMade, isAiTag } from './ai-filter.ts';
 import { EXCLUDE_RULES_VERSION, excludeRules, hasExcludedGenre, isExcludedGenre } from './genre-exclude.ts';
 import { countNew, HOME_ALL, homeChoices, type HomeKinds, homeKindShown, homeKindsOf, type HomeType, homeTypeMatch, homeTypeOf, seenGroupKey, seenSourceKey } from './home.ts';
+import { buildModel, type FeatureCtx, featuresOf, hiddenKeyOf, keepPost, type LikeEntry, leanOrder, postKeyOf, scoreFeatures, type SignalKind, type TasteModel, TasteStore, type TastePost, whyText } from './taste.ts';
 
 export interface MediaSourceInfo {
   id: string;
@@ -502,7 +503,7 @@ function filterOf(v: unknown): PostFilter {
 export function filterSupportOf(v: unknown): MediaFilterSupport | undefined {
   const o = v as Partial<Record<keyof MediaFilterSupport, unknown>> | null;
   if (!o || typeof o !== 'object') return undefined;
-  const sortsOf = (v: unknown): MediaSort[] => (Array.isArray(v) ? MEDIA_SORTS.filter((s) => (v as unknown[]).includes(s)) : []);
+  const sortsOf = (v: unknown): MediaSort[] => (Array.isArray(v) ? MEDIA_SORTS.filter((s) => !APP_ONLY_SORTS.includes(s) && (v as unknown[]).includes(s)) : []);
   const sorts = sortsOf(o.sorts);
   // Per list: an empty array is kept (the site sorts nothing on that list).
   const on = o.sortsOn && typeof o.sortsOn === 'object' ? (o.sortsOn as Record<string, unknown>) : null;
@@ -871,6 +872,9 @@ interface Gather {
   spec: ListSpec;
   /** The sort the app does over the whole buffer (null: the site's order / the site sorts). */
   appSort: MediaSort | null;
+  /** The For You sort: the taste scorer and the taste version it was built from (a new like re-sorts the unseen part). */
+  tasteScore?: (x: ListItem) => number | undefined;
+  tasteVer?: number;
   /** Per list: the filters the site is asked for. */
   plans: MediaFilters[];
   /** Per list: its source's request pacing. */
@@ -979,14 +983,18 @@ function sortValue(x: MediaPost, sort: MediaSort): number | undefined {
       return Number.isFinite(t) ? t : undefined;
     }
     case 'relevance':
+    case 'foryou':
       return undefined;
   }
 }
 
-/** A stable sort of the whole buffer: biggest value first, unknowns last, ties (and unknowns) in gathered order. */
-export function sortPosts<T extends MediaPost>(items: T[], sort: MediaSort): T[] {
+/**
+ * A stable sort of the whole buffer: biggest value first, unknowns last, ties (and unknowns) in gathered order.
+ * `score`: the For You sort's taste score (taste.ts; posts nothing matched keep their gathered order after the matches).
+ */
+export function sortPosts<T extends MediaPost>(items: T[], sort: MediaSort, score?: (x: T) => number | undefined): T[] {
   return items
-    .map((x, i) => ({ x, i, v: sortValue(x, sort) }))
+    .map((x, i) => ({ x, i, v: sort === 'foryou' && score ? score(x) : sortValue(x, sort) }))
     .sort((a, b) => (a.v === undefined ? (b.v === undefined ? a.i - b.i : 1) : b.v === undefined ? -1 : b.v - a.v || a.i - b.i))
     .map((e) => e.x);
 }
@@ -1024,8 +1032,12 @@ export class MediaService {
 
   private readonly d: MediaServiceDeps;
 
+  /** Likes, the smaller taste signals and the For You pool (taste.ts). */
+  private readonly taste: TasteStore;
+
   constructor(deps: MediaServiceDeps) {
     this.d = deps;
+    this.taste = new TasteStore({ store: deps.local, now: () => deps.now(), log: (level, message) => deps.log(level, message), ...(deps.timer ? { timer: deps.timer } : {}) });
   }
 
   private readJson<T>(store: FileStore, path: string, fallback: T): Promise<T> {
@@ -1672,7 +1684,10 @@ export class MediaService {
   private async filtered(sourceId: string, a: MediaAdapter, res: MediaPage<MediaPost>, f: MediaFilters, lane?: unknown, ms?: number, stop?: () => boolean, budget?: number): Promise<MediaListPage> {
     const ctl = this.lookupCtl(lane, ms, stop);
     try {
-      return await this.filteredIn(sourceId, a, res, f, ctl, budget);
+      const out = await this.filteredIn(sourceId, a, res, f, ctl, budget);
+      // Every listed post is a For You candidate (taste.ts pool: the last 7 days, at most 2,000).
+      void this.taste.noteListed(sourceId, out.items).catch(() => undefined);
+      return out;
     } finally {
       ctl.end();
     }
@@ -2487,6 +2502,12 @@ export class MediaService {
       this.gathers.set(spec.key, g);
     }
     if (spec.lane) this.listLanes.set(spec.lane, spec.key);
+    if (g.appSort === 'foryou' && g.tasteVer !== this.taste.version) {
+      // My taste changed (a like, a removed feature): the part not shown yet is ranked again.
+      g.tasteScore = await this.tasteScorer();
+      g.tasteVer = this.taste.version;
+      if (g.order) g.order = g.order.slice(0, g.frozen);
+    }
     g.demand = Math.max(g.demand, offset + limit);
     g.paused = false;
     if (g.ended?.reason === 'error') this.retryFailed(g);
@@ -2594,6 +2615,10 @@ export class MediaService {
       error: null,
       waiters: new Set(),
     };
+    if (appSort === 'foryou') {
+      g.tasteScore = await this.tasteScorer();
+      g.tasteVer = this.taste.version;
+    }
     this.gathers.set(spec.key, g);
     while (this.gathers.size > LIST_BUFFERS) this.dropGather(this.gathers.keys().next().value as string);
     // App sort: the first answer comes at the latest after limits.listMs, with what has been read by then.
@@ -2931,7 +2956,7 @@ export class MediaService {
     if (g.order && g.order.length === g.buf.length) return g.order;
     const prefix = (g.order ?? []).slice(0, g.frozen);
     const kept = new Set(prefix);
-    g.order = [...prefix, ...sortPosts(g.buf.filter((x) => !kept.has(x)), g.appSort)];
+    g.order = [...prefix, ...sortPosts(g.buf.filter((x) => !kept.has(x)), g.appSort, g.tasteScore)];
     return g.order;
   }
 
@@ -2985,7 +3010,7 @@ export class MediaService {
     return { cover: res.items.find((x) => x.cover)?.cover ?? null };
   }
 
-  async post(sourceId: string, postId: string, peek = false): Promise<MediaPostDetail & { position?: number; duration?: number; following: string[]; saved: boolean }> {
+  async post(sourceId: string, postId: string, peek = false): Promise<MediaPostDetail & { position?: number; duration?: number; following: string[]; saved: boolean; liked: boolean }> {
     const raw = cleanDetail(await (await this.adapter(sourceId)).post(postId));
     // Genre tags the app never shows (the bundled genre map) are left off the post too.
     const detail = { ...raw, groups: raw.groups.filter((g) => g.kind !== 'genre' || this.categoryOf([g.name, g.id]) !== -1) };
@@ -3000,7 +3025,8 @@ export class MediaService {
     }
     const following = s.follows.filter((f) => f.sourceId === sourceId).map((f) => `${f.group.kind}|${f.group.id}`);
     const saved = (s.saved ?? []).some((x) => x.sourceId === sourceId && x.post.id === postId);
-    return { ...detail, ...(h?.position !== undefined ? { position: h.position } : {}), ...(h?.duration !== undefined ? { duration: h.duration } : {}), following, saved };
+    const liked = (await this.taste.load()).likes.some((x) => x.sourceId === sourceId && x.post.id === postId);
+    return { ...detail, ...(h?.position !== undefined ? { position: h.position } : {}), ...(h?.duration !== undefined ? { duration: h.duration } : {}), following, saved, liked };
   }
 
   /** Downloaded posts, newest first. */
@@ -3027,6 +3053,8 @@ export class MediaService {
     const s = await this.loadState();
     s.downloads = [entry, ...(s.downloads ?? []).filter((x) => x.id !== id)];
     await this.saveState('downloads');
+    // Taste: a download counts +1.5.
+    await this.tasteSignal('dl', sourceId, p).catch(() => undefined);
     return entry;
   }
 
@@ -3151,7 +3179,197 @@ export class MediaService {
       s.saved = [{ sourceId, post: keep, at: this.d.now() }, ...rest].slice(0, MAX_SAVED);
     } else s.saved = rest;
     await this.saveState('saved');
+    // Taste: a save counts +1.5 while the post stays saved.
+    await this.tasteSignal('save', sourceId, p, on === true).catch(() => undefined);
     return { saved: on === true, count: (await this.saved()).length, key: postKey(sourceId, p.id) };
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // ERO › Likes and the taste model (taste.ts): ♥ on posts, For You on ERO Home, the For You sort, the Watch feed's
+  // lean, Settings › ERO › Your Taste.
+
+  /** Genre normalization (the same genre key + the user's merges as the genre grids) and source names for features. */
+  private async featureCtx(): Promise<FeatureCtx> {
+    const aliases = await this.genreAliases();
+    const names = new Map((await this.index()).map((e) => [e.id, e.name] as const));
+    const memo = new Map<string, { key: string; label: string } | null>();
+    return {
+      genre: (name) => {
+        let v = memo.get(name);
+        if (v !== undefined) return v;
+        const k = genreKey(name);
+        v = !k || this.categoryOf([name]) === -1 ? null : { key: mergedKey(k, aliases), label: tidyGenreName(name) };
+        memo.set(name, v);
+        return v;
+      },
+      sourceName: (id) => names.get(id),
+    };
+  }
+
+  /** A post with its people/genres: the post as given, else the copy in Recently Viewed or the For You pool. */
+  private async richPost(sourceId: string, p: Partial<MediaPost> & { id: string }): Promise<TastePost> {
+    if (p.groups?.length) return keepPost(p, false);
+    const h = (await this.loadState()).history.find((x) => x.sourceId === sourceId && x.post.id === p.id);
+    const pool = h?.post.groups?.length ? undefined : (await this.taste.poolEntries()).find((x) => x.sourceId === sourceId && x.post.id === p.id);
+    const groups = h?.post.groups?.length ? h.post.groups : pool?.post.groups;
+    return keepPost({ ...(pool?.post ?? {}), ...(h?.post ?? {}), ...p, ...(groups ? { groups } : {}) }, false);
+  }
+
+  private async tasteSignal(k: SignalKind, sourceId: string, p: Partial<MediaPost> & { id: string }, on = true): Promise<void> {
+    await this.taste.signal(k, sourceId, on ? await this.richPost(sourceId, p) : { id: p.id, hasVideo: p.hasVideo === true }, on);
+  }
+
+  /** The model now, with the hidden people/genres muted hard. */
+  private async tasteModel(ctx?: FeatureCtx): Promise<{ model: TasteModel; ctx: FeatureCtx; hidden: Set<string> }> {
+    const c = ctx ?? (await this.featureCtx());
+    const prefs = await this.prefs();
+    const hidden = prefs.hidden.flatMap((h) => {
+      const key = hiddenKeyOf(h, c);
+      return key ? [{ key, label: h.kind === 'genre' ? tidyGenreName(h.name) : h.name, type: h.kind === 'genre' ? ('genre' as const) : ('person' as const) }] : [];
+    });
+    return { model: buildModel(await this.taste.load(), c, this.d.now(), hidden), ctx: c, hidden: new Set(hidden.map((h) => h.key)) };
+  }
+
+  /** ♥ a post (or take the heart off). The tile's fields and its people/genres are kept (the Liked grid, the model). */
+  async like(sourceId: string, post: unknown, on: unknown): Promise<{ liked: boolean; count: number; key: string }> {
+    const p = cleanPost(post);
+    if (!p) throw invalid('post is required');
+    if (!sourceId) throw invalid('sourceId is required');
+    const rich = await this.richPost(sourceId, p);
+    return this.taste.like(sourceId, { ...keepPost(p, true), ...(rich.groups ? { groups: rich.groups } : {}) }, on === true);
+  }
+
+  /** Which of these postKey()s are liked (the hearts on screen; at most 2000 asked). */
+  async likedHas(keys: unknown): Promise<string[]> {
+    const want = (Array.isArray(keys) ? keys : []).filter((k): k is string => typeof k === 'string' && k.length < 400).slice(0, 2000);
+    if (!want.length) return [];
+    const have = new Set((await this.taste.load()).likes.map((x) => postKeyOf(x.sourceId, x.post.id)));
+    return want.filter((k) => have.has(k));
+  }
+
+  /** The Liked grid, newest first (sources that are gone left out), paged. */
+  async liked(offset: unknown, limit: unknown): Promise<{ items: LikeEntry[]; total: number }> {
+    const live = new Set((await this.index()).map((e) => e.id));
+    const all = (await this.taste.load()).likes.filter((x) => live.has(x.sourceId));
+    const o = typeof offset === 'number' && offset > 0 ? Math.floor(offset) : 0;
+    const n = typeof limit === 'number' && limit >= 0 ? Math.min(500, Math.floor(limit)) : all.length;
+    return { items: all.slice(o, o + n), total: all.length };
+  }
+
+  /** A skipped post in the Watch feed (left within ~3 s): −0.5. Only `skip` comes from the UI (the rest are recorded here). */
+  async tasteSignalFromUi(kind: unknown, sourceId: string, post: unknown): Promise<{ ok: true }> {
+    if (kind !== 'skip') throw invalid('kind must be skip');
+    const p = cleanPost(post);
+    if (!p || !sourceId) throw invalid('sourceId and post are required');
+    await this.tasteSignal('skip', sourceId, p);
+    return { ok: true };
+  }
+
+  /**
+   * Settings › ERO › Your Taste: what the app learned, grouped (strongest first), with each feature's strength
+   * 0..1 of the strongest; removed (muted) features listed apart so they can be restored.
+   */
+  async tasteSummary(): Promise<{ likes: number; signals: number; ready: boolean; groups: { type: string; items: { key: string; label: string; weight: number; strength: number }[] }[]; muted: { key: string; label: string }[] }> {
+    const { model, ctx } = await this.tasteModel();
+    const f = await this.taste.load();
+    const byType = new Map<string, { key: string; label: string; weight: number; strength: number }[]>();
+    for (const [key, w] of model.weights) {
+      const feat = model.features.get(key);
+      if (!feat || w <= 0.01) continue;
+      const list = byType.get(feat.type) ?? [];
+      list.push({ key, label: feat.label, weight: Math.round(w * 100) / 100, strength: w });
+      byType.set(feat.type, list);
+    }
+    // Strength = share of the strongest feature of the same group (the bar).
+    for (const list of byType.values()) {
+      const max = Math.max(...list.map((x) => x.strength));
+      for (const x of list) x.strength = max > 0 ? Math.round((x.strength / max) * 100) / 100 : 0;
+    }
+    const order = ['genre', 'person', 'source', 'length', 'res', 'type'];
+    const groups = order.flatMap((type) => {
+      const items = (byType.get(type) ?? []).sort((a, b) => b.weight - a.weight || a.label.localeCompare(b.label)).slice(0, 40);
+      return items.length ? [{ type, items }] : [];
+    });
+    // A muted feature's label: from any stored post that has it.
+    const labels = new Map<string, string>();
+    for (const x of [...f.likes, ...f.signals]) for (const feat of featuresOf(x.sourceId, x.post, ctx)) if (!labels.has(feat.key)) labels.set(feat.key, feat.label);
+    return { likes: f.likes.length, signals: f.signals.length, ready: model.ready, groups, muted: f.muted.map((key) => ({ key, label: labels.get(key) ?? key.replace(/^[a-z]+:/, '') })) };
+  }
+
+  /** Remove a feature from my taste (on = true) or put it back (on = false: the Undo). */
+  async tasteMute(key: unknown, on: unknown): Promise<{ muted: boolean }> {
+    if (typeof key !== 'string' || !/^(genre|person|source|length|res|type):/.test(key) || key.length > 400) throw invalid('key is required');
+    return this.taste.mute(key, on === true);
+  }
+
+  async tasteReset(): Promise<{ removed: number }> {
+    return this.taste.reset();
+  }
+
+  /**
+   * ERO Home › For You: the best matches among posts the app listed in the last 7 days (at most 2,000), leaving out
+   * liked and already-opened posts, the hide rules (AI-made, hidden people/genres, excluded genres), sources that
+   * are gone and posts behind another pill. Fewer than 3 likes: no picks (`ready: false`: the hint card).
+   */
+  async forYou(type: unknown, limit?: unknown): Promise<{ ready: boolean; likes: number; items: (MediaPost & { sourceId: string; why: string })[] }> {
+    const t = homeTypeOf(type);
+    const n = typeof limit === 'number' && limit > 0 ? Math.min(100, Math.floor(limit)) : 20;
+    const { model, ctx, hidden } = await this.tasteModel();
+    if (!model.ready) return { ready: false, likes: model.likes, items: [] };
+    const s = await this.loadState();
+    const f = await this.taste.load();
+    const skip = new Set([...f.likes.map((x) => postKeyOf(x.sourceId, x.post.id)), ...s.history.map((x) => postKeyOf(x.sourceId, x.post.id))]);
+    const live = new Set((await this.index()).map((e) => e.id));
+    const tests = new Map<string, (x: Pick<MediaPost, 'title' | 'groups'>) => boolean>();
+    const scored: { p: MediaPost & { sourceId: string; why: string }; score: number }[] = [];
+    for (const e of await this.taste.poolEntries()) {
+      if (!live.has(e.sourceId) || skip.has(postKeyOf(e.sourceId, e.post.id))) continue;
+      let shown = tests.get(e.sourceId);
+      if (!shown) tests.set(e.sourceId, (shown = await this.shownTest(e.sourceId)));
+      const post: MediaPost = { title: '', groups: [], ...e.post };
+      if (!shown(post) || !homeTypeMatch(post, t)) continue;
+      const feats = featuresOf(e.sourceId, e.post, ctx);
+      // A hidden genre / person under another source's spelling (the hide rule matches its own spelling only).
+      if (hidden.size && feats.some((x) => hidden.has(x.key))) continue;
+      const sc = scoreFeatures(model, feats);
+      if (sc.score <= 0) continue;
+      scored.push({ p: { ...post, sourceId: e.sourceId, why: whyText(sc.why) }, score: sc.score });
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return { ready: true, likes: model.likes, items: scored.slice(0, n).map((x) => x.p) };
+  }
+
+  /**
+   * The Watch feed's lean (media.tasteLean): with 3+ likes, the queue reordered ~75 % best matches / 25 % exploration
+   * (taste.ts leanOrder; nothing dropped). `order`: indexes into `items`; `why` per item ('' = no match).
+   */
+  async tasteLean(items: unknown): Promise<{ ready: boolean; order: number[]; why: string[] }> {
+    const list = (Array.isArray(items) ? items : []).slice(0, 2000) as { sourceId?: unknown; post?: unknown }[];
+    const { model, ctx } = await this.tasteModel();
+    const scores: number[] = [];
+    const why: string[] = [];
+    for (const x of list) {
+      const p = typeof x?.sourceId === 'string' ? cleanPost(x.post) : null;
+      const sc = p && model.ready ? scoreFeatures(model, featuresOf(x.sourceId as string, keepPost(p, false), ctx)) : { score: 0, why: [] };
+      scores.push(sc.score);
+      why.push(whyText(sc.why));
+    }
+    return { ready: model.ready, order: model.ready ? leanOrder(scores) : scores.map((_, i) => i), why };
+  }
+
+  /** The For You sort's scorer for a list buffer (0 = nothing matched; no ranking before 3 likes). */
+  private async tasteScorer(): Promise<(x: ListItem) => number | undefined> {
+    const { model, ctx, hidden } = await this.tasteModel();
+    if (!model.ready) return () => undefined;
+    const memo = new Map<ListItem, number>();
+    return (x) => {
+      let v = memo.get(x);
+      if (v === undefined) {
+        const feats = featuresOf(x.sourceId, x, ctx);
+        memo.set(x, (v = hidden.size && feats.some((f) => hidden.has(f.key)) ? -1 : scoreFeatures(model, feats).score));
+      }
+      return v > 0 ? v : undefined;
+    };
   }
 
   async video(sourceId: string, ref: string): Promise<MediaStream> {
@@ -3195,6 +3413,9 @@ export class MediaService {
     if (typeof duration === 'number' && Number.isFinite(duration) && duration > 0) h.duration = Math.round(duration);
     h.at = this.d.now();
     if (this.state) await this.saveProgressSoon();
+    // Taste: watched to the end (90 % in, or within the last 15 s) counts +1, once per post.
+    if (h.position !== undefined && h.duration && (h.position >= h.duration * 0.9 || h.duration - h.position <= 15) && !(await this.taste.hasSignal('end', sourceId, postId)))
+      await this.tasteSignal('end', sourceId, h.post).catch(() => undefined);
     return { quiet: true };
   }
 
@@ -3596,12 +3817,14 @@ export class MediaService {
     await this.flush().catch(() => undefined);
     this.state = null;
     this.prefsCache = null;
+    this.taste.reload();
   }
 
   /** Writes everything waiting for a timer now (media.flush; the app going to the background). */
   async flush(): Promise<void> {
     await this.writeBatch();
     if (this.progressDirty) await this.saveState('progress');
+    await this.taste.flushPool();
   }
 
   private coversDirty = false;

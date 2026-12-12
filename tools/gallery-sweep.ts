@@ -941,7 +941,8 @@ await step('feed', async () => {
   await wait(2000);
   check('tapping a video opens the swipe feed', (await topId()) === 'media-feed');
   const btns = await top().locator('button').evaluateAll((els) => els.filter((e) => (e as HTMLElement).offsetParent !== null).map((e) => e.getAttribute('aria-label') ?? e.textContent?.trim() ?? ''));
-  check('feed shows only Close, Save, Bookmark and Sound buttons (Try Again = video failed in this test browser)', btns.every((b) => /^(Close|Save|Remove from Saved|Bookmark on|Remove .* bookmark|Sound|Mute|Unmute|Try Again)/i.test(b)), btns.join(' | '));
+  // Like / Unlike (♥, ERO Likes 2026-12-12) is the one control added since; still no share anywhere.
+  check('feed shows only Close, Like, Save, Bookmark and Sound buttons (Try Again = video failed in this test browser)', btns.every((b) => /^(Close|Like|Unlike|Save|Remove from Saved|Bookmark on|Remove .* bookmark|Sound|Mute|Unmute|Try Again)/i.test(b)), btns.join(' | '));
   const sv = top().locator('[data-fsave]').first();
   if (await sv.count()) {
     const p0 = await sv.getAttribute('aria-pressed');
@@ -1189,7 +1190,7 @@ await step('history-video-post', async () => {
     await row.click();
     await wait(2500);
     const btns = await top().locator('.tn-m-pbar button, [data-player] button').evaluateAll((els) => els.filter((e) => !e.closest('.msg')).map((e) => e.getAttribute('aria-label') ?? e.textContent?.trim() ?? ''));
-    check('video player has only sound, save, bookmark + full screen buttons', btns.length > 0 && btns.every((b) => /sound|mute|full ?screen|save|bookmark/i.test(b)), btns.join(' | '));
+    check('video player has only sound, like, save, bookmark + full screen buttons', btns.length > 0 && btns.every((b) => /sound|mute|full ?screen|^(un)?like$|save|bookmark/i.test(b)), btns.join(' | '));
     await back();
   } else check('video post in history', false);
 });
