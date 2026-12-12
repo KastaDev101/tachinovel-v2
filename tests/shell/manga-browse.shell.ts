@@ -24,6 +24,26 @@ const pill = (g: string) => pane().locator(`[data-testid="manga-browse-pill"][da
 const tiles = async (): Promise<number> => Number((await active().getByTestId('manga-everything-grid').getAttribute('data-tiles')) ?? '0');
 const scrollTop = (): Promise<number> => scroller().evaluate((el) => el.scrollTop);
 
+/**
+ * A failed step's message with the scroller's recent history (CI hunt 12-12: once in 16 runs the ERO pill was hidden
+ * when the last test began, i.e. the bar had hidden after the pull-to-refresh test): scroll positions, scrollTo calls
+ * and the screen's data-bar / data-grid changes, newest last.
+ */
+async function explained(name: string, step: () => Promise<unknown>): Promise<void> {
+  try {
+    await step();
+  } catch (err) {
+    const d = await shell.page
+      .evaluate(() => ({
+        log: (window as unknown as { __mgLog?: string[] }).__mgLog?.slice(-80),
+        now: Math.round(performance.now()),
+        scrollTop: document.querySelector('.section-pane.is-active .tab-pane.is-active[data-tab="manga-browse"] .screen-scroll')?.scrollTop,
+      }))
+      .catch((e: unknown) => ({ error: String(e) }));
+    throw new Error(`${err instanceof Error ? err.message : String(err)}\n${name}: ${JSON.stringify(d)}`, { cause: err });
+  }
+}
+
 /** Scrolls in steps (one scroll event each, like a finger), then lets the bar settle. */
 async function scrollBy(dy: number, steps = 6): Promise<void> {
   for (let i = 0; i < steps; i++) {
@@ -45,6 +65,26 @@ describe('Manhwa Browse, layout C (PC shell, demo sources)', () => {
     await shell.page.getByTestId('section-manhwa').click();
     await shell.page.getByTestId('manga-tab-browse').click();
     await active().getByTestId('manga-everything-grid').waitFor({ timeout: 15_000 });
+    // Diagnostics for explained(): the scroller's positions (one per frame), scrollTo calls and the bar's state.
+    await scroller().evaluate((sc) => {
+      const w = window as unknown as { __mgLog: string[] };
+      w.__mgLog = [];
+      const L = (s: string): void => {
+        w.__mgLog.push(`${Math.round(performance.now())} ${s}`);
+        if (w.__mgLog.length > 400) w.__mgLog.splice(0, 100);
+      };
+      let raf = 0;
+      sc.addEventListener('scroll', () => {
+        if (!raf) raf = requestAnimationFrame(() => ((raf = 0), L(`top ${Math.round(sc.scrollTop)}`)));
+      }, { passive: true });
+      const scrollTo = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTo')?.value as (this: Element, ...a: unknown[]) => void;
+      Element.prototype.scrollTo = function (this: Element, ...a: unknown[]): void {
+        if (this === sc) L(`scrollTo ${JSON.stringify(a)}`);
+        scrollTo.apply(this, a);
+      };
+      const scr = sc.closest('.screen');
+      if (scr) new MutationObserver(() => L(`bar=${scr.getAttribute('data-bar') ?? '-'} grid=${scr.getAttribute('data-grid') ?? '-'}`)).observe(scr, { attributes: true, attributeFilter: ['data-bar', 'data-grid'] });
+    });
   });
 
   afterAll(async () => {
@@ -185,7 +225,7 @@ describe('Manhwa Browse, layout C (PC shell, demo sources)', () => {
   });
 
   it('with Show 18+ Titles off the ERO pill is gone', async () => {
-    await pill('ero').click();
+    await explained('ero-pill', () => pill('ero').click());
     await expect.poll(() => active().getAttribute('data-group')).toBe('ero');
     expect(await active().getByTestId('manga-ero-note').isVisible()).toBe(true);
     await shell.page.getByTestId('manga-tab-more').click();
