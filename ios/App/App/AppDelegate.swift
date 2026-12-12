@@ -26,6 +26,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         VoiceRun.shared.start(foreground: application.applicationState != .background)
         // Bundled Kokoro voice: crash check from the last run, memory-pressure handling, one-time warm-up.
         KokoroService.shared.start()
+        // The on-device model's availability, asked off the main thread (it can block for most of a minute on a cold
+        // start): known before the first Listen asks (SceneReader.swift).
+        SceneReader.shared.prime()
         // "Prepare for the drive": the background task must be registered before launch finishes; pending
         // requests resume a moment after the first paint.
         DrivePrep.register()

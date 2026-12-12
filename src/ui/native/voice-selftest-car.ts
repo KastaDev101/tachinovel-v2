@@ -69,14 +69,32 @@ const CHAPTERS = [
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
-async function waitUntil(pred: () => boolean, ms: number): Promise<boolean> {
+/** The longest pause of this page's JS seen by the last wait (ms): a frozen WebContent shows up in a step's detail. */
+let lastStallMs = 0;
+
+/**
+ * Polls `pred` until `ms` has passed. A page whose JS was frozen (CI 2026-12-11: WebContent stopped 18-29 s while the
+ * on-device model loaded) misses the state events it was waiting for, so the answer at the deadline comes from
+ * native's own state (`fresh`), not only the event-fed copy; the longest freeze is kept for the step's detail.
+ */
+async function waitUntil(pred: (s?: NarrationState) => boolean, ms: number, fresh?: () => Promise<NarrationState | null>): Promise<boolean> {
   const end = Date.now() + ms;
+  let last = Date.now();
+  lastStallMs = 0;
   while (Date.now() < end) {
     if (pred()) return true;
     await sleep(200);
+    const now = Date.now();
+    lastStallMs = Math.max(lastStallMs, now - last - 200);
+    last = now;
   }
-  return pred();
+  if (pred()) return true;
+  const s = fresh ? await fresh() : null;
+  return s ? pred(s) : false;
 }
+
+/** " (page JS paused N s)" when the last wait saw a freeze over 2 s. */
+const stallNote = (): string => (lastStallMs > 2000 ? ` (page JS paused ${(lastStallMs / 1000).toFixed(1)} s)` : '');
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
@@ -113,7 +131,11 @@ export async function runCarPhase(getState: () => NarrationState): Promise<CarRe
   const step = (name: string, ok: boolean, detail?: string): void => {
     steps[name] = { ok, ...(detail ? { detail } : {}) };
   };
-  const at = (path: string, status: NarrationState['status'] = 'playing'): boolean => getState().chapterPath === path && getState().status === status;
+  const at =
+    (path: string, status: NarrationState['status'] = 'playing') =>
+    (s: NarrationState = getState()): boolean =>
+      s.chapterPath === path && s.status === status;
+  const fresh = (): Promise<NarrationState | null> => Narration.state().catch(() => null);
   const nowPlaying = (): Promise<Awaited<ReturnType<typeof Narration.nowPlaying>> | null> => Narration.nowPlaying().catch(() => null);
   const remote = async (command: string, value?: number): Promise<void> => {
     await Narration.remoteCommand({ command, ...(value !== undefined ? { value } : {}) }).catch((err: unknown) => warnings.push(`${command}: ${String(err)}`));
@@ -122,7 +144,7 @@ export async function runCarPhase(getState: () => NarrationState): Promise<CarRe
     const c = texts[i];
     if (!c) return false;
     await Narration.play({ ...NOVEL, chapterPath: c.chapterPath, chapterName: c.title, script: c.script, start: { paragraph: 0 }, autoContinue: true, engine: 'speech' });
-    return waitUntil(() => at(c.chapterPath), 30_000);
+    return waitUntil(at(c.chapterPath), 30_000, fresh);
   };
   /** Jump to the chapter's last sentence (the chapter then ends by itself). */
   const nearEnd = async (): Promise<void> => {
@@ -152,7 +174,7 @@ export async function runCarPhase(getState: () => NarrationState): Promise<CarRe
 
   // The chapter ends → the next one starts by itself (text fetched ahead, first sentences rendered ahead).
   await nearEnd();
-  const advanced = await waitUntil(() => at('car/2'), 60_000);
+  const advanced = await waitUntil(at('car/2'), 60_000, fresh);
   await sleep(500);
   np = await nowPlaying();
   const gap = np?.chapterGapsMs?.at(-1);
@@ -161,27 +183,30 @@ export async function runCarPhase(getState: () => NarrationState): Promise<CarRe
 
   // ⏭ / ⏮
   await remote('nextTrack');
-  step('next', await waitUntil(() => at('car/3'), 30_000), getState().chapterPath);
+  step('next', await waitUntil(at('car/3'), 30_000, fresh), `${getState().chapterPath ?? ''}${stallNote()}`);
   await remote('previousTrack');
-  step('previous', await waitUntil(() => at('car/2'), 30_000), getState().chapterPath);
+  step('previous', await waitUntil(at('car/2'), 30_000, fresh), `${getState().chapterPath ?? ''}${stallNote()}`);
 
   // Play/pause.
   await sleep(1000);
   await remote('togglePlayPause');
-  const paused = await waitUntil(() => getState().status === 'paused', 5000);
+  const paused = await waitUntil((s = getState()) => s.status === 'paused', 5000, fresh);
+  const pausedStall = stallNote();
   await remote('togglePlayPause');
-  const resumed = await waitUntil(() => getState().status === 'playing', 5000);
-  step('toggle', paused && resumed, `${paused ? 'paused' : 'not paused'}, ${resumed ? 'resumed' : 'not resumed'}`);
+  const resumed = await waitUntil((s = getState()) => s.status === 'playing', 5000, fresh);
+  step('toggle', paused && resumed, `${paused ? 'paused' : 'not paused'}${pausedStall}, ${resumed ? 'resumed' : 'not resumed'}${stallNote()}`);
 
   // +15 s, then back to 0.
   await sleep(800);
   const before = { path: getState().chapterPath, segment: getState().segment ?? -1 };
   await remote('skipForward', 15);
-  step('skip', await waitUntil(() => getState().chapterPath !== before.path || (getState().segment ?? -1) > before.segment, 10_000), `${before.path ?? ''}#${before.segment} → ${getState().chapterPath ?? ''}#${getState().segment ?? -1}`);
+  const skipped = await waitUntil((s = getState()) => s.chapterPath !== before.path || (s.segment ?? -1) > before.segment, 10_000, fresh);
+  step('skip', skipped, `${before.path ?? ''}#${before.segment} → ${getState().chapterPath ?? ''}#${getState().segment ?? -1}${stallNote()}`);
   const path = getState().chapterPath;
   await sleep(800);
   await remote('changePlaybackPosition', 0);
-  step('scrub', await waitUntil(() => getState().chapterPath === path && getState().paragraph === 0 && getState().sentence === 0, 10_000), JSON.stringify({ paragraph: getState().paragraph, sentence: getState().sentence }));
+  const scrubbed = await waitUntil((s = getState()) => s.chapterPath === path && s.paragraph === 0 && s.sentence === 0, 10_000, fresh);
+  step('scrub', scrubbed, `${JSON.stringify({ paragraph: getState().paragraph, sentence: getState().sentence })}${stallNote()}`);
 
   // "Car buttons: 15 s".
   await Narration.setVoiceSettings({ carButtons: 'skip15' }).catch(() => undefined);
@@ -210,10 +235,10 @@ export async function runCarPhase(getState: () => NarrationState): Promise<CarRe
 
   if (await play(1)) {
     await nearEnd();
-    const intoPrepared = await waitUntil(() => getState().chapterPath === 'car/3' && getState().prepared === true, 60_000);
+    const intoPrepared = await waitUntil((s = getState()) => s.chapterPath === 'car/3' && s.prepared === true, 60_000, fresh);
     step('prepared-plays', intoPrepared, JSON.stringify({ chapterPath: getState().chapterPath, engine: getState().engine, prepared: getState().prepared, status: getState().status }));
     // Listened to the end → deleted (needs the simulator's audio output to advance the player).
-    const ended = await waitUntil(() => getState().status === 'ended', 60_000);
+    const ended = await waitUntil((s = getState()) => s.status === 'ended', 60_000, fresh);
     const s = await Narration.driveStatus({ pluginId: NOVEL.pluginId, novelPath: NOVEL.novelPath }).catch(() => null);
     if (!ended) warnings.push('the prepared chapter did not play to the end (no audio output in the simulator?)');
     else if (s?.prepared.some((c) => c.chapterPath === 'car/3')) warnings.push('the prepared chapter was not deleted after listening');

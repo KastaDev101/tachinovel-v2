@@ -16,6 +16,22 @@ import os
 import FoundationModels
 #endif
 
+/// A value behind a lock (SceneReader's availability and rest: asked from main, written from its queue and model tasks).
+private final class Locked<Value>: @unchecked Sendable {
+    private var value: Value
+    private let lock = NSLock()
+
+    init(_ value: Value) {
+        self.value = value
+    }
+
+    func withLock<R>(_ body: (inout Value) -> R) -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&value)
+    }
+}
+
 final class SceneReader {
     static let shared = SceneReader()
 
@@ -31,29 +47,133 @@ final class SceneReader {
     private(set) var failures = 0
     private(set) var lastMs: Double = 0
 
-    /// The model can run here (iOS 26 with Apple Intelligence on and its model ready).
+    /// The model can run here (iOS 26 with Apple Intelligence on and its model ready) and isn't resting after a failure.
+    /// Never asks the framework on the calling thread: `SystemLanguageModel.default.availability` loads the model's
+    /// bundle and can block for most of a minute on a cold start (CI simulator 2026-12-11: the main thread stopped
+    /// 48 s in this call and the UI froze). The answer is kept and refreshed on a background queue (`prime()`, at
+    /// launch, then at most every 60 s when asked); until the first answer is in, the model counts as not ready and the
+    /// script's own read stands, as for any other unavailable moment.
     var available: Bool {
-        #if canImport(FoundationModels)
-        if #available(iOS 26.0, *) {
-            if case .available = SystemLanguageModel.default.availability { return true }
+        refreshIfStale()
+        return state.withLock { s in
+            guard case .available = s.availability else { return false }
+            return s.restUntil.map { Date() >= $0 } ?? true
         }
-        #endif
-        return false
+    }
+
+    /// Apple Intelligence's model is on and ready on this iPhone (Settings' "AI Scene Reading" line), whether or not
+    /// it is resting after a failure right now. Same cached answer as `available`.
+    var modelReady: Bool {
+        refreshIfStale()
+        return state.withLock { s in
+            guard case .available = s.availability else { return false }
+            return true
+        }
     }
 
     /// Why it can't run, for the Voice Lab (nil when it can).
     var unavailableReason: String? {
+        refreshIfStale()
+        return state.withLock { s in
+            switch s.availability {
+            case .unknown: return "checking the on-device model"
+            case .unavailable(let why): return why
+            case .available:
+                guard let until = s.restUntil, Date() < until else { return nil }
+                return "resting after the model failed (\(s.lastFailure ?? "error")), until \(until.formatted(date: .omitted, time: .shortened))"
+            }
+        }
+    }
+
+    private enum Availability {
+        case unknown
+        case available
+        case unavailable(String)
+    }
+
+    private struct State {
+        var availability: Availability = .unknown
+        var checkedAt: Date?
+        var checking = false
+        /// After a failure that isn't about the text (the model's assets, its service, a busy or broken model), the
+        /// model rests: every chapter start would otherwise load the 3B model again just to fail (each try ties the
+        /// phone up for seconds to a minute). Doubles per failure in a row (1 min up to 30 min); a good answer ends it.
+        var restUntil: Date?
+        var failuresInRow = 0
+        var lastFailure: String?
+    }
+
+    private let state = Locked(State())
+    private let queue = DispatchQueue(label: "app.tachinovel.scene-reader", qos: .utility)
+
+    /// Ask the framework now, off the calling thread (app launch: the answer is in before the first Listen).
+    func prime() {
+        refresh(force: true)
+    }
+
+    private func refreshIfStale() {
+        refresh(force: false)
+    }
+
+    private func refresh(force: Bool) {
+        let go = state.withLock { s -> Bool in
+            if s.checking { return false }
+            if !force, let at = s.checkedAt, Date().timeIntervalSince(at) < 60 { return false }
+            s.checking = true
+            return true
+        }
+        guard go else { return }
+        queue.async { [weak self] in
+            let now = SceneReader.askAvailability()
+            self?.state.withLock { s in
+                s.availability = now
+                s.checkedAt = Date()
+                s.checking = false
+            }
+        }
+    }
+
+    private static func askAvailability() -> Availability {
         #if canImport(FoundationModels)
         if #available(iOS 26.0, *) {
             switch SystemLanguageModel.default.availability {
-            case .available: return nil
-            case .unavailable(let why): return "\(why)"
+            case .available: return .available
+            case .unavailable(let why): return .unavailable("\(why)")
             }
         }
-        return "needs iOS 26"
+        return .unavailable("needs iOS 26")
         #else
-        return "built without the on-device model"
+        return .unavailable("built without the on-device model")
         #endif
+    }
+
+    /// A model call's outcome: a good answer ends a rest; a failure that isn't about the text starts or lengthens it.
+    fileprivate func noteOutcome(_ error: Error?) {
+        state.withLock { s in
+            guard let error else {
+                s.failuresInRow = 0
+                s.restUntil = nil
+                return
+            }
+            guard SceneReader.restsModel(error) else { return }
+            s.failuresInRow += 1
+            s.lastFailure = error.localizedDescription
+            let minutes = min(30.0, pow(2.0, Double(s.failuresInRow - 1)))
+            s.restUntil = Date().addingTimeInterval(minutes * 60)
+        }
+    }
+
+    /// Failures that are about this text (a guardrail on a dark scene, too long a prompt) or a cancelled task don't
+    /// rest the model: the next window may well be fine.
+    private static func restsModel(_ error: Error) -> Bool {
+        if error is CancellationError { return false }
+        #if canImport(FoundationModels)
+        if #available(iOS 26.0, *), let g = error as? LanguageModelSession.GenerationError {
+            if case .guardrailViolation = g { return false }
+            if case .exceededContextWindowSize = g { return false }
+        }
+        #endif
+        return true
     }
 
     /// Sentences per part of the chapter brief (one model call each; well inside the model's context).
@@ -185,6 +305,7 @@ final class SceneReader {
         do {
             let session = LanguageModelSession(instructions: "You help an audiobook narrator say words that are spelled alike but said differently. Answer each question from what the sentence means.")
             let reply = try await session.respond(to: prompt, generating: SenseAnswers.self)
+            SceneReader.shared.noteOutcome(nil)
             var out: [Int: [String: String]] = [:]
             for r in reply.content.answers where r.number >= 1 && r.number <= asks.count {
                 let a = asks[r.number - 1]; let h = homographs[a.word]!
@@ -193,6 +314,7 @@ final class SceneReader {
             }
             return out
         } catch {
+            SceneReader.shared.noteOutcome(error)
             Logger(subsystem: "app.tachinovel", category: "voice-scene").error("senses: \(error.localizedDescription, privacy: .public)")
             return [:]
         }
@@ -255,8 +377,10 @@ final class SceneReader {
         do {
             let session = LanguageModelSession(instructions: "You summarize a part of a novel chapter for an audiobook narrator: what happens and how it feels.")
             let reply = try await session.respond(to: "Part of the chapter:\n" + text, generating: PartNote.self)
+            SceneReader.shared.noteOutcome(nil)
             return "\(reply.content.summary) (\(name(reply.content.mood)))"
         } catch {
+            SceneReader.shared.noteOutcome(error)
             Logger(subsystem: "app.tachinovel", category: "voice-scene").error("scene brief: \(error.localizedDescription, privacy: .public)")
             return nil
         }
@@ -277,6 +401,7 @@ final class SceneReader {
         do {
             let session = LanguageModelSession(instructions: instructions)
             let reply = try await session.respond(to: prompt, generating: Reads.self)
+            SceneReader.shared.noteOutcome(nil)
             var out = [String](repeating: "", count: window.count)
             for r in reply.content.sentences where r.number >= 1 && r.number <= window.count {
                 out[r.number - 1] = name(r.mood)
@@ -284,6 +409,7 @@ final class SceneReader {
             // Every sentence answered, or none: a partial answer would mix the model's reads with the rules mid-scene.
             return out.contains("") ? nil : out
         } catch {
+            SceneReader.shared.noteOutcome(error)
             Logger(subsystem: "app.tachinovel", category: "voice-scene").error("scene reader: \(error.localizedDescription, privacy: .public)")
             return nil
         }

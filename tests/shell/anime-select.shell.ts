@@ -31,6 +31,38 @@ const tiles = () => pane('library').locator('[data-testid="anime-library-grid"] 
 const libTitle = () => pane('library').locator('.navbar-title').first().textContent();
 const libIds = () => tiles().evaluateAll((els) => els.map((e) => e.getAttribute('data-id') ?? ''));
 
+/**
+ * What the library shows and holds, for a failed check's message (CI 2026-12-11: the Rewatch tab showed 0 shows on
+ * 2 of 4 runs and never locally; this says which part was off): the tabs (selected, counts), the stored lists and
+ * each show's list, the remembered tab, toasts. Also saves a screenshot next to the others (CI uploads them).
+ */
+async function explain(name: string): Promise<string> {
+  await shell.page.screenshot({ path: path.join(shots, `anime-select-fail-${name}.png`) }).catch(() => undefined);
+  const d = await shell.page
+    .evaluate(() => {
+      const lib = JSON.parse(localStorage.getItem('tachinovel.v2.anime.demo.fs:synced/anime/library.json') ?? '{}') as { lists?: { id: string; name: string }[]; entries?: Record<string, { name?: string; list?: string }> };
+      return {
+        tabs: [...document.querySelectorAll('.section-pane.is-active .tab-pane.is-active[data-tab="anime-library"] [role="tab"]')].map((t) => `${t.getAttribute('data-testid') ?? ''}${t.getAttribute('aria-selected') === 'true' ? '*' : ''} ${t.textContent ?? ''}`),
+        activeTab: document.querySelector('.section-pane.is-active .tab-pane.is-active')?.getAttribute('data-tab'),
+        storedLists: (lib.lists ?? []).map((l) => `${l.id}=${l.name}`),
+        shows: Object.values(lib.entries ?? {}).map((e) => `${e.name ?? ''} → ${e.list ?? ''}`),
+        rememberedTab: localStorage.getItem('tachinovel.v2.anime.libraryList'),
+        toasts: [...document.querySelectorAll('[data-testid="toast"]')].map((t) => t.textContent),
+      };
+    })
+    .catch((err: unknown) => ({ error: String(err) }));
+  return JSON.stringify(d);
+}
+
+/** `check`, and when it fails, the error says what the library showed (explain). */
+async function explained(name: string, check: () => Promise<unknown>): Promise<void> {
+  try {
+    await check();
+  } catch (err) {
+    throw new Error(`${err instanceof Error ? err.message : String(err)}\n${name}: ${await explain(name)}`, { cause: err });
+  }
+}
+
 async function longPress(target: ReturnType<typeof top>): Promise<void> {
   await target.scrollIntoViewIfNeeded();
   await shell.page.waitForTimeout(400);
@@ -134,9 +166,9 @@ describe('Anime select mode, bookmarks and migration (PC shell, demo sites)', ()
     await lib.getByTestId('anime-select-all').click();
     pick = 'Rewatch';
     await lib.getByTestId('anime-sel-list').click();
-    await expect.poll(() => tiles().count(), { timeout: 5000 }).toBe(0);
+    await explained('moved-off-planning', () => expect.poll(() => tiles().count(), { timeout: 5000 }).toBe(0));
     await rewatch.click();
-    await expect.poll(() => tiles().count(), { timeout: 5000 }).toBe(2);
+    await explained('rewatch-tab', () => expect.poll(() => tiles().count(), { timeout: 5000 }).toBe(2));
 
     // Delete Rewatch: its shows go to the list picked (Plan to Watch).
     await shell.page.getByTestId('anime-tab-more').click();

@@ -226,7 +226,7 @@ public class NarrationPlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable {
                     "performed": prefs.delivery.performed,
                     "moods": prefs.delivery.moods,
                     "sceneAI": prefs.delivery.director == DeliverySettings.rulesAI,
-                    "sceneAIAvailable": SceneReader.shared.available,
+                    "sceneAIAvailable": SceneReader.shared.modelReady,
                     "pocketInstalled": ExpressiveService.shared.isInstalled(.pocketTts),
                     "breaths": prefs.delivery.breaths,
                     "studioSound": prefs.delivery.studioSound,
