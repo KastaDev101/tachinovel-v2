@@ -61,6 +61,7 @@ public class NarrationPlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable {
     private var driveObservers: [NSObjectProtocol] = []
 
     override public func load() {
+        AppleVoiceList.shared.load() // the system's voice list, read off the main thread before anything asks for it
         DispatchQueue.main.async {
             self.n.onState = { [weak self] s in self?.notifyListeners("state", data: s) }
             self.n.onProgress = { [weak self] p in self?.notifyListeners("progress", data: p) }
@@ -149,15 +150,14 @@ public class NarrationPlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable {
         }
     }
 
+    /// Never on Capacitor's plugin queue: the system can be slow to list its voices (AppleVoiceList).
     @objc func voices(_ call: CAPPluginCall) {
-        let list: [[String: Any]] = AVSpeechSynthesisVoice.speechVoices().map { v in
-            var quality = "default"
-            if v.quality == .enhanced { quality = "enhanced" }
-            if v.quality == .premium { quality = "premium" } // iOS 16+
-            let personal = v.voiceTraits.contains(.isPersonalVoice) // iOS 17+ (deployment target)
-            return ["id": v.identifier, "name": v.name, "language": v.language, "quality": quality, "personal": personal, "engine": "system"]
+        AppleVoiceList.shared.get(timeout: 5) { voices in
+            let list: [[String: Any]] = (voices ?? []).map { v in
+                ["id": v.identifier, "name": v.name, "language": v.language, "quality": v.quality.label, "personal": v.isPersonal, "engine": "system"]
+            }
+            call.resolve(["voices": list])
         }
-        call.resolve(["voices": list])
     }
 
     @objc func requestPersonalVoice(_ call: CAPPluginCall) {
@@ -201,7 +201,8 @@ public class NarrationPlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable {
     @objc func voiceSettings(_ call: CAPPluginCall) {
         let pluginId = call.getString("pluginId")
         let novelPath = call.getString("novelPath")
-        DispatchQueue.main.async {
+        // The Apple voices first, off the main thread and at most 2 s (AppleVoiceList: the system can be slow to answer).
+        AppleVoiceList.shared.get(timeout: 2) { appleVoices in DispatchQueue.main.async {
             let prefs = VoiceSettings.shared.prefs
             let k = KokoroService.shared
             var out: [String: Any] = [
@@ -249,7 +250,7 @@ public class NarrationPlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable {
                     "revision": k.modelInfo["revision"] ?? NSNull(),
                     "bytes": k.modelInfo["bytes"] ?? NSNull(),
                 ] as [String: Any],
-                "apple": VoiceSettings.appleSummary(kokoroVoice: prefs.voice(forNovel: nil)),
+                "apple": VoiceSettings.appleSummary(kokoroVoice: prefs.voice(forNovel: nil), voices: appleVoices),
                 // More › Developer (DeveloperOptions.swift): on, playerDetails, phonemes.
                 "developer": DeveloperOptions.snapshot,
             ]
@@ -259,7 +260,7 @@ public class NarrationPlugin: CAPPlugin, CAPBridgedPlugin, @unchecked Sendable {
                 out["effectiveVoice"] = prefs.choice(forNovel: key)
             }
             call.resolve(out)
-        }
+        } }
     }
 
     @objc func setVoiceSettings(_ call: CAPPluginCall) {

@@ -26,6 +26,8 @@ import { installVideoSim } from '../crawler/video-sim.ts';
 
 const root = path.resolve(import.meta.dirname, '..', '..');
 const www = path.join(root, '.cache', 'shell-www-reels');
+/** A shared CI runner (GitHub Actions sets CI): far slower than this PC, so timing budgets widen there. */
+const CI = !!process.env.CI;
 const shots = process.env.REELS_SHOTS;
 /** tools/bench-reels.ts: every measurement, written as JSON when the suite ends. */
 const out = process.env.REELS_OUT;
@@ -189,11 +191,15 @@ describe('ERO players: one tap, no jumps, reels ready (393×852)', () => {
     results.feedFast = { shifts: r.shifts, toPlay: r.toPlay, js: r.js, census: r.census };
     console.log('[feed fast]', JSON.stringify({ shifts: r.shifts, toPlay: r.toPlay, ready: r.ready, js: r.js, census: r.census.map((c) => `${c.slides}s/${c.videos}v/${c.nodes}n`).join(' '), moves: r.moves }));
     expect(r.moves).toEqual([]);
-    expect(Math.max(...r.toPlay), 'ms from swipe end to the next reel playing').toBeLessThanOrEqual(50);
+    // The next reel is loaded before every swipe starts, so it plays as the swipe settles. Timing budgets: this PC
+    // (≤ 50 ms after the swipe's end; no script over one 16 ms frame) or a slower shared CI runner (within one swipe's
+    // settle window, 250 ms; no script over 50 ms). Measured on this PC: -306..15 ms, longest script 2 ms.
+    expect(Math.min(...r.ready), 'reels already loaded when a swipe starts').toBeGreaterThanOrEqual(1);
+    expect(Math.max(...r.toPlay), 'ms from swipe end to the next reel playing').toBeLessThanOrEqual(CI ? 250 : 50);
     expect(Math.max(...r.census.map((c) => c.videos))).toBeLessThanOrEqual(4);
     expect(Math.max(...r.census.map((c) => c.slides))).toBeLessThanOrEqual(7);
-    // The app's own script never holds a frame (16 ms) during the swipes.
-    expect(r.js.over16, r.js.worstFn).toBe(0);
+    if (CI) expect(r.js.worstMs, r.js.worstFn).toBeLessThanOrEqual(50);
+    else expect(r.js.over16, r.js.worstFn).toBe(0);
   });
 
   it('Watch feed (slow source 2): no reel moves once on screen', async () => {

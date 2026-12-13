@@ -69,6 +69,12 @@ export function headersScript(): string {
   return `(function(w){var a=(w.Capacitor=w.Capacitor||{});a.PluginHeaders=(a.PluginHeaders||[]).concat(${JSON.stringify(headers)});})(window);`;
 }
 
+/**
+ * A canned reply (PcShell.pluginReplies) that never answers: the call stays pending, like a native method stuck on a
+ * system service (build 437: Narration.voiceSettings waited forever on iOS's voice list in the CI simulator).
+ */
+export const NO_REPLY = Symbol('no reply');
+
 export interface PluginCall {
   pluginId: string;
   methodName: string;
@@ -204,6 +210,7 @@ export async function startPcShell(opts: {
         fromNative({ callbackId: msg.callbackId, pluginId: msg.pluginId, methodName: msg.methodName, success: false, error: { message: err instanceof Error ? err.message : String(err), code } });
         return;
       }
+      if (data === NO_REPLY) return;
       return reply(true, withDeveloper(data));
     }
     if (msg.pluginId === 'Narration' && msg.methodName === 'state') return reply(true, { status: 'idle' });
