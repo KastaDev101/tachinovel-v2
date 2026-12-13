@@ -42,7 +42,10 @@ final class SimultaneousGestures: NSObject, UIGestureRecognizerDelegate {
 /// AVPlayerViewController that reports where playback is every few seconds and when the app leaves the
 /// foreground (so a kill mid-video keeps the resume point), and where it stopped when it is closed (once).
 final class GalleryVideoController: AVPlayerViewController {
-    var onClose: ((Double, Double) -> Void)?
+    /// Where it stopped, the length, and the picture's size when it closed (GalleryVideoQuality.swift).
+    var onClose: ((Double, Double, CGSize) -> Void)?
+    /// The long-press info line (what really plays); also gives the picture size at close.
+    var infoLine: GalleryVideoInfoLine?
     var onProgress: ((Double, Double) -> Void)?
     /// Sharpens 720p-and-below videos and smooths 30 fps-and-below ones to 60 while this player is up (SuperRes.swift);
     /// nil when both are off or unavailable.
@@ -124,10 +127,11 @@ final class GalleryVideoController: AVPlayerViewController {
         superRes?.stop()
         superRes = nil
         let (position, duration) = where_()
+        let size = infoLine?.pictureSize ?? player?.currentItem?.presentationSize ?? .zero
         player?.pause()
         retagLoader?.stop()
         retagLoader = nil
-        report(position, duration)
+        report(position, duration, size)
     }
 }
 
@@ -144,11 +148,12 @@ enum GalleryVideo {
     /// `url` is https, or a file:// already checked to be inside GalleryDownloads (played with no headers).
     /// `retag`: an https MP4 tagged 'hev1' goes through RetagLoader (not for HLS playlists or files).
     /// `fill`: the page's Fill / Fit choice (nil: the last one here); VideoFit.fill holds it, a pinch changes it.
+    /// `quality`: what the page knows of the stream (its versions, whether `url` is the top one) for the info line.
     @MainActor
     static func present(from presenter: UIViewController, url: URL, headers: [String: String], startAt: Double,
-                        upscale: Bool = true, retag: Bool = false, fill: Bool? = nil,
+                        upscale: Bool = true, retag: Bool = false, fill: Bool? = nil, quality: GalleryQualityInfo? = nil,
                         onProgress: @escaping (Double, Double) -> Void,
-                        onClose: @escaping (Double, Double) -> Void) {
+                        onClose: @escaping (Double, Double, CGSize) -> Void) {
         let asset: AVURLAsset
         var loader: RetagLoader?
         if url.isFileURL {
@@ -169,7 +174,9 @@ enum GalleryVideo {
         }
         let item = AVPlayerItem(asset: asset)
         // Top quality: no cap on resolution or bitrate, so an HLS stream climbs to its best version as fast as the
-        // network allows (0 / .zero = no limit; the default, set here so nothing else can lower it).
+        // network allows (0 / .zero = no limit; the default, set here so nothing else can lower it). That alone still
+        // starts low and climbs, and AVFoundation weighs the layer's size; so the page hands over the top version's own
+        // playlist when it can (src/ui/media/play-quality.ts nativeSrc): one version, nothing lower to pick.
         item.preferredPeakBitRate = 0
         item.preferredMaximumResolution = .zero
         // Slow network: never play on a starving buffer (that drops frames: the "slow motion" look). The player waits
@@ -196,6 +203,7 @@ enum GalleryVideo {
         controller.onClose = onClose
         controller.onProgress = onProgress
         controller.retagLoader = loader
+        controller.infoLine = GalleryVideoInfoLine(controller: controller, info: quality)
         // Sharpen (the page's setting) and Smooth Motion (native setting, VideoSmooth.isOn) share one overlay.
         controller.superRes = SuperRes.attach(to: controller, player: player, sharpen: upscale, smooth: VideoSmooth.isOn)
         presenter.present(controller, animated: true) {

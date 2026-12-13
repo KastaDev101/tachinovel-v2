@@ -13,6 +13,10 @@ const STYLE = `
 .tn-ty .bar{display:block;height:4px;margin-top:6px;border-radius:2px;background:var(--fill,rgba(120,120,128,.24));overflow:hidden}
 .tn-ty .bar i{display:block;height:100%;border-radius:2px;background:#ff375f}
 .tn-ty .rm{flex:none;width:36px;height:36px;margin-right:-8px;display:grid;place-items:center;color:#ff3b30}
+.tn-ty .tn-m-gen .bar{position:absolute;left:11px;right:11px;bottom:6px;height:3px;margin:0;background:rgba(255,255,255,.3)}
+.tn-ty .tn-m-gen b{bottom:14px}
+.tn-ty .tn-m-gen .bar i{background:#fff}
+.tn-ty-gx{position:absolute;top:2px;right:2px;width:36px;height:36px;display:grid;place-items:center;color:#fff;filter:drop-shadow(0 1px 2px rgba(0,0,0,.5))}
 .tn-ty .likes{display:flex;align-items:center;gap:12px;width:100%;text-align:left;color:var(--label)}
 .tn-ty .likes .ic{flex:none;width:30px;height:30px;border-radius:8px;display:grid;place-items:center;background:#ff375f;color:#fff}
 .tn-ty .reset{width:100%;justify-content:center;color:var(--red,#ff453a);font-weight:400}

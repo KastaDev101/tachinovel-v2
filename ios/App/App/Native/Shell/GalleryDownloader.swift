@@ -1,111 +1,26 @@
 //
-//  GalleryDownloader.swift — runs gallery downloads (CorePlugin.downloadFiles), one file after another per post.
+//  GalleryDownloader.swift — runs gallery and Manhwa downloads (CorePlugin.downloadFiles): several files of a post or
+//  chapter at once. Every download names its site; the site's downloads share its connection budget (counted here,
+//  request by request, so together they never pass it: they take turns, fewest open first) and its pace (gapMs
+//  between two requests to the site). GalleryDownloadPlan.swift has the rules.
 //    - Whole files go through a BACKGROUND URLSession (identifier based): a transfer keeps going while the app is in
 //      the background or suspended, and iOS wakes the app to hand it over (AppDelegate's
 //      handleEventsForBackgroundURLSession → GalleryBackgroundEvents). Each task carries "id/name/retag" in its
 //      description, so a transfer finished after the page (or the app) restarted is still put in its folder.
-//    - HLS streams are fetched piece by piece in the app (GalleryHLS.swift); a background task gives the current one
-//      time to finish when the app is sent to the background. A stream the in-app route can't read is tried once more
-//      with AVFoundation's own downloader (GalleryHLSFallback.swift) before it is skipped.
+//    - A big video (mp4/m4v/mov, 2+ connections) is fetched as byte-range chunks in the same session
+//      (GalleryRangedFile.swift): its connections in parallel, saved chunks kept for a resume.
+//    - HLS streams are fetched piece by piece in the app (GalleryHLS.swift, pieces in flight = the budget), alone in
+//      their download; a background task gives the current one time to finish when the app is sent to the
+//      background. A stream the in-app route can't read is tried once more with AVFoundation's own downloader
+//      (GalleryHLSFallback.swift) before it is skipped.
 //    - Resume, never wipe: the post's folder is kept; files already saved whole are skipped (a video only when it is
 //      playable); a failure keeps what was saved. Only cancel without `keep` deletes the folder.
 //    - After the last file, each saved video's format is checked (GalleryNormalize.swift).
-//  All state and every URLSession callback is on `queue`.
+//  All state and every URLSession callback is on `queue`. The URLSession delegate calls: GalleryDownloaderTasks.swift.
 //
 
 import Foundation
 import OSLog
-import UIKit
-
-/// One downloadFiles call.
-final class GalleryDownloadJob: @unchecked Sendable {
-    let id: String
-    let dir: URL
-    let specs: [GalleryDownloadSpec]
-    let progress: GalleryDownloader.Progress
-    let completion: GalleryDownloader.Completion
-    var index = 0
-    var done: [GalleryDownloadedFile] = []
-    var skipped: [GalleryDownloadSkip] = []
-    /// Files found whole when the job started, and files there that must be fetched again (unplayable).
-    var complete: [String: GalleryDownloadedFile] = [:]
-    var redo = Set<String>()
-    var ready = false
-    var task: URLSessionDownloadTask?
-    var hls: GalleryHLSTask?
-    var fallback: GalleryHLSFallback?
-    var failure: GalleryDownloadFailure?
-    var lastEmit: TimeInterval = 0
-    var fraction = 0.0
-    /// Bytes received by this call: files finished, and the current file so far (the page's throughput controller).
-    var doneBytes: Int64 = 0
-    var fileBytes: Int64 = 0
-
-    init(id: String, dir: URL, specs: [GalleryDownloadSpec],
-         progress: @escaping GalleryDownloader.Progress,
-         completion: @escaping GalleryDownloader.Completion) {
-        self.id = id
-        self.dir = dir
-        self.specs = specs
-        self.progress = progress
-        self.completion = completion
-    }
-}
-
-/// The completion handlers iOS hands over (AppDelegate) when it wakes the app for finished background transfers,
-/// by session identifier; each session calls finish once it delivered its events.
-@MainActor
-enum GalleryBackgroundEvents {
-    private static var pending: [String: () -> Void] = [:]
-
-    /// True when `identifier` is one of the gallery sessions (its session is made now, so it delivers the events).
-    static func take(_ identifier: String, _ completion: @escaping () -> Void) -> Bool {
-        switch identifier {
-        case GalleryDownloader.sessionId:
-            pending[identifier] = completion
-            _ = GalleryDownloader.shared
-            return true
-        case GalleryAssetDownloads.sessionId:
-            pending[identifier] = completion
-            _ = GalleryAssetDownloads.shared
-            return true
-        case AnimeAssetDownloads.sessionId:
-            pending[identifier] = completion
-            _ = AnimeAssetDownloads.shared
-            return true
-        default:
-            return false
-        }
-    }
-
-    static func finish(_ identifier: String) {
-        pending.removeValue(forKey: identifier)?()
-    }
-}
-
-/// Keeps the app running a little while a download is going when it is sent to the background (HLS pieces are
-/// fetched in the app; whole files carry on in the background session regardless).
-@MainActor
-enum GalleryDownloadHold {
-    private static var task = UIBackgroundTaskIdentifier.invalid
-
-    nonisolated static func set(_ on: Bool) {
-        DispatchQueue.main.async { MainActor.assumeIsolated { on ? start() : stop() } }
-    }
-
-    private static func start() {
-        guard task == .invalid else { return }
-        task = UIApplication.shared.beginBackgroundTask(withName: "gallery-downloads") {
-            Task { @MainActor in GalleryDownloadHold.stop() }
-        }
-    }
-
-    private static func stop() {
-        guard task != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(task)
-        task = .invalid
-    }
-}
 
 final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     typealias Progress = @Sendable (_ done: Int, _ total: Int, _ fraction: Double, _ bytes: Int64) -> Void
@@ -117,13 +32,15 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     static let log = Logger(subsystem: "app.tachinovel", category: "gallery-downloads")
 
     let queue = DispatchQueue(label: "app.tachinovel.gallery-downloads", qos: .utility)
-    private var session: URLSession?
+    var session: URLSession?
     /// HLS playlists and pieces (completion handlers, delivered on `queue` like the delegate calls).
-    private var hlsSession: URLSession?
-    private var jobs: [String: GalleryDownloadJob] = [:] // by id
-    private var byTask: [Int: GalleryDownloadJob] = [:] // by URLSession task identifier
+    var hlsSession: URLSession?
+    var jobs: [String: GalleryDownloadJob] = [:] // by id
+    var sites: [String: GallerySite] = [:] // by the page's site key
+    private var started = 0
+    var byTask: [Int: GalleryTaskRef] = [:] // by URLSession task identifier
     /// Transfers of an earlier run of the app still going in the background session, by "id/name".
-    private var orphans: [String: URLSessionDownloadTask] = [:]
+    var orphans: [String: URLSessionDownloadTask] = [:]
 
     private override init() {
         super.init()
@@ -139,7 +56,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.timeoutIntervalForRequest = 60
         cfg.timeoutIntervalForResource = 6 * 3600
-        cfg.httpMaximumConnectionsPerHost = 8 // the page's queue runs up to 8 posts at once (fewer per site)
+        // The page keeps each site within its budget (at most 6, GalleryDownloadPlan); this is only the outer bound.
+        cfg.httpMaximumConnectionsPerHost = 8
         let made = URLSession(configuration: cfg, delegate: self, delegateQueue: ops)
         session = made
         let hlsCfg = URLSessionConfiguration.default
@@ -150,7 +68,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         hlsCfg.timeoutIntervalForRequest = 60
         hlsCfg.timeoutIntervalForResource = 600 // one piece or playlist
         hlsCfg.waitsForConnectivity = false
-        hlsCfg.httpMaximumConnectionsPerHost = 16 // several HLS posts, each fetching up to 4 pieces at once
+        hlsCfg.httpMaximumConnectionsPerHost = 16
         hlsSession = URLSession(configuration: hlsCfg, delegate: nil, delegateQueue: ops)
         // The shared downloader lives as long as the app: a strong capture is fine.
         made.getAllTasks { tasks in
@@ -161,8 +79,10 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     // MARK: Calls (any thread)
 
     /// Starts (or resumes) a download into GalleryDownloads/<id>/. One per id: a second call for a running id fails
-    /// with BUSY (the page then follows it with downloadStatus).
-    func start(id: String, specs: [GalleryDownloadSpec], progress: @escaping Progress, completion: @escaping Completion) {
+    /// with BUSY (the page then follows it with downloadStatus). `site`: the downloads sharing `connections` (requests
+    /// open at once, 1-8, for all of them together) and `gapMs` (the least time between two requests to the site).
+    func start(id: String, specs: [GalleryDownloadSpec], site key: String, connections: Int, gapMs: Int,
+               progress: @escaping Progress, completion: @escaping Completion) {
         queue.async { [self] in
             if jobs[id] != nil {
                 completion(.failure(GalleryDownloadFailure(message: "BUSY", code: "BUSY")))
@@ -180,10 +100,15 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
             }
             GalleryDownloadFolder.removeLeftovers(dir)
             GalleryDownloadFolder.writeManifest(GalleryDownloadManifest(expected: specs.map(\.name), skipped: [], complete: false), to: dir)
-            let job = GalleryDownloadJob(id: id, dir: dir, specs: specs, progress: progress, completion: completion)
+            let site = sites[key] ?? GallerySite(key: key, budget: 1, gapMs: 0)
+            sites[key] = site
+            site.budget = GalleryDownloadPlan.connections(connections) // the latest reading of the site's allowance
+            site.gapMs = GalleryDownloadPlan.gap(gapMs)
+            started += 1
+            let job = GalleryDownloadJob(id: id, dir: dir, specs: specs, site: site, order: started, progress: progress, completion: completion)
             jobs[id] = job
             GalleryDownloadHold.set(true)
-            emit(job, fileFraction: 0, force: true)
+            emit(job, force: true)
             Task { [self] in
                 let found = await GalleryDownloadFolder.check(specs, in: dir)
                 self.queue.async { [self] in
@@ -191,19 +116,20 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
                     job.complete = found.complete
                     job.redo = found.redo
                     job.ready = true
-                    next(job)
+                    pump(job)
                 }
             }
         }
     }
 
     /// Stops a running download for `id` (its call fails with CANCELLED). Without `keep` the folder is deleted; with
-    /// `keep` only unfinished leftovers go. `done(deleted)`.
+    /// `keep` only unfinished leftovers go (saved chunks stay for a resume). `done(deleted)`.
     func cancel(id: String, keep: Bool, then done: @escaping @Sendable (Bool) -> Void) {
         queue.async { [self] in
             if let job = jobs.removeValue(forKey: id) {
                 stopWork(job)
                 job.completion(.failure(GalleryDownloadFailure(message: "Download cancelled", code: "CANCELLED")))
+                pumpSite(job.site) // its connections go to the site's other downloads
             }
             if jobs.isEmpty { GalleryDownloadHold.set(false) }
             let delete = !keep
@@ -219,7 +145,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     /// The page's view of `id`: running or not, and what the folder holds.
     func status(id: String, then done: @escaping @Sendable (GalleryDownloadStatus) -> Void) {
         queue.async { [self] in
-            let active = jobs[id].map { (done: min($0.index, $0.specs.count), total: $0.specs.count, fraction: $0.fraction) }
+            let active = jobs[id].map { (done: min($0.finished, $0.specs.count), total: $0.specs.count, fraction: $0.fraction) }
             done(GalleryDownloadFolder.status(id: id, active: active))
         }
     }
@@ -238,70 +164,201 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         }
     }
 
-    // MARK: On `queue`
+    // MARK: Scheduling (on `queue`)
 
-    private func collectOrphans(_ tasks: [URLSessionTask]) {
-        for case let task as URLSessionDownloadTask in tasks {
-            guard let key = Self.key(task.taskDescription), byTask[task.taskIdentifier] == nil else { continue }
-            if task.state == .running || task.state == .suspended { orphans[key] = task }
-        }
+    /// Starts what the site's budget and pace allow (for `job` and the other downloads of its site).
+    func pump(_ job: GalleryDownloadJob) {
+        pumpSite(job.site)
     }
 
-    /// "id/name/retag" → "id/name".
-    private static func key(_ description: String?) -> String? {
-        let parts = (description ?? "").split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 3, !parts[0].isEmpty, !parts[1].isEmpty else { return nil }
-        return "\(parts[0])/\(parts[1])"
-    }
-
-    private func stopWork(_ job: GalleryDownloadJob) {
-        if let task = job.task {
-            byTask.removeValue(forKey: task.taskIdentifier)
-            task.cancel()
-        }
-        job.task = nil
-        job.hls?.cancel()
-        job.hls = nil
-        job.fallback?.cancel()
-        job.fallback = nil
-    }
-
-    private func next(_ job: GalleryDownloadJob) {
-        guard jobs[job.id] === job, job.ready else { return }
-        while job.index < job.specs.count {
-            let spec = job.specs[job.index]
-            let found = job.complete[spec.name] ?? (job.redo.contains(spec.name) ? nil : GalleryDownloadFolder.savedFile(job.dir, spec.name))
-            guard let file = found else { break }
-            job.done.append(file)
-            job.index += 1
-        }
-        if job.index >= job.specs.count { return finishJob(job) }
+    /// Requests start while the site's downloads together have fewer open than its budget, one at a time for the
+    /// download with the fewest open (then the oldest): more chunks of a big video already under way first, then its
+    /// next file in order. Files already saved are taken without a request. An HLS stream runs alone in its download
+    /// and gets what the site has free (growStreams). Each download is answered when all its files are done.
+    func pumpSite(_ site: GallerySite) {
+        let members = jobs.values.filter { $0.site === site && $0.ready && !$0.closing }.sorted { $0.order < $1.order }
         guard let session else {
-            return fail(job, GalleryDownloadFailure(message: "Downloads are unavailable", code: "UNAVAILABLE"))
+            for job in members { fail(job, GalleryDownloadFailure(message: "Downloads are unavailable", code: "UNAVAILABLE"), at: nil) }
+            return
         }
-        let spec = job.specs[job.index]
-        job.failure = nil
-        if spec.hls { return startHLS(job, spec: spec) }
+        for job in members { takeSaved(job) }
+        while members.reduce(0, { $0 + $1.used }) < site.budget {
+            guard let job = members.filter({ $0.hasWork && jobs[$0.id] === $0 }).min(by: { ($0.used, $0.order) < ($1.used, $1.order) }) else { break }
+            guard paced(site) else { break }
+            startOne(job, session: session)
+            takeSaved(job)
+        }
+        growStreams(members, site)
+        for job in members where jobs[job.id] === job && !job.closing && job.finished >= job.specs.count && job.active.isEmpty { finishJob(job) }
+    }
+
+    /// Files found already saved: taken in order without a request.
+    private func takeSaved(_ job: GalleryDownloadJob) {
+        while job.nextIndex < job.specs.count {
+            let spec = job.specs[job.nextIndex]
+            let saved = job.complete[spec.name] ?? (job.redo.contains(spec.name) ? nil : GalleryDownloadFolder.savedFile(job.dir, spec.name))
+            guard let saved else { return }
+            job.results[job.nextIndex] = saved
+            job.finished += 1
+            job.nextIndex += 1
+        }
+    }
+
+    /// One more request for `job`: a chunk of a big video under way, else its next file.
+    private func startOne(_ job: GalleryDownloadJob, session: URLSession) {
+        for index in job.active.keys.sorted() {
+            guard let file = job.active[index], let ranged = file.ranged, ranged.total != nil, !ranged.stitching, !ranged.pending.isEmpty else { continue }
+            return startChunk(job, file, ranged.pending.removeFirst(), session: session)
+        }
+        let index = job.nextIndex
+        job.nextIndex += 1
+        startFile(job, index: index, spec: job.specs[index], session: session)
+    }
+
+    /// An HLS stream takes what its site has free, now and whenever the site's other downloads free more.
+    private func growStreams(_ members: [GalleryDownloadJob], _ site: GallerySite) {
+        for job in members {
+            for file in job.active.values where file.spec.hls {
+                let free = site.budget - members.reduce(0) { $0 + $1.used }
+                guard free > 0, file.window < GalleryDownloadPlan.maxConnections else { continue }
+                file.window = min(GalleryDownloadPlan.maxConnections, file.window + free)
+                file.hls?.setBudget(file.window)
+            }
+        }
+    }
+
+    /// True when a request to the site may start now (it is counted); else a pump is set for when its gap has passed.
+    private func paced(_ site: GallerySite) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        let wait = GalleryDownloadPlan.wait(lastStart: site.lastStart, gapMs: site.gapMs, now: now)
+        if wait <= 0 {
+            site.lastStart = now
+            return true
+        }
+        if !site.paceWake {
+            site.paceWake = true
+            queue.asyncAfter(deadline: .now() + wait) { [weak self, weak site] in
+                guard let self, let site else { return }
+                site.paceWake = false
+                self.pumpSite(site)
+            }
+        }
+        return false
+    }
+
+    private func startFile(_ job: GalleryDownloadJob, index: Int, spec: GalleryDownloadSpec, session: URLSession) {
+        let file = GalleryActiveFile(index: index, spec: spec)
+        job.active[index] = file
+        if spec.hls { return startHLS(job, file) }
         if let task = orphans.removeValue(forKey: "\(job.id)/\(spec.name)"), task.state == .running || task.state == .suspended {
             // Still going from before the restart: follow it instead of starting the same transfer again.
-            job.task = task
-            byTask[task.taskIdentifier] = job
+            file.task = task
+            byTask[task.taskIdentifier] = GalleryTaskRef(job: job, index: index, range: nil)
             task.resume()
             return
+        }
+        if job.site.budget >= 2, GalleryDownloadFolder.isAVVideo(spec.name) {
+            let ranged = GalleryRangedFile(connections: job.site.budget)
+            ranged.adopt(spec.name, in: job.dir)
+            file.ranged = ranged
+            if ranged.total != nil {
+                // A resume: the chunks saved before; the first new chunk's reply checks the file is still the same.
+                file.bytes = ranged.bytes
+                if ranged.pending.isEmpty { return stitch(job, file) }
+                return startChunk(job, file, ranged.pending.removeFirst(), session: session)
+            }
+            // The first 1 MB: its reply says the size (206) or is the whole file (200, no ranges on this server).
+            return startChunk(job, file, 0 ... GalleryDownloadPlan.probeBytes - 1, session: session)
         }
         var request = URLRequest(url: spec.url, timeoutInterval: 60)
         for (key, value) in spec.headers { request.setValue(value, forHTTPHeaderField: key) }
         request.allowsCellularAccess = spec.cellular
         let task = session.downloadTask(with: request)
         task.taskDescription = "\(job.id)/\(spec.name)/\(spec.retag ? 1 : 0)"
-        job.task = task
-        byTask[task.taskIdentifier] = job
+        file.task = task
+        byTask[task.taskIdentifier] = GalleryTaskRef(job: job, index: index, range: nil)
         task.resume()
+    }
+
+    func startChunk(_ job: GalleryDownloadJob, _ file: GalleryActiveFile, _ range: ClosedRange<Int64>, session: URLSession) {
+        guard let ranged = file.ranged else { return }
+        let spec = file.spec
+        var request = URLRequest(url: spec.url, timeoutInterval: 60)
+        for (key, value) in spec.headers { request.setValue(value, forHTTPHeaderField: key) }
+        request.setValue(GalleryDownloadPlan.rangeHeader(range), forHTTPHeaderField: "Range")
+        // Byte offsets of the file itself (a compressed reply would count other bytes).
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        request.allowsCellularAccess = spec.cellular
+        let task = session.downloadTask(with: request)
+        task.taskDescription = "\(job.id)/\(spec.name)/\(spec.retag ? 1 : 0)/r\(range.lowerBound)-\(range.upperBound)"
+        ranged.inFlight[task.taskIdentifier] = range
+        ranged.tasks[task.taskIdentifier] = task
+        byTask[task.taskIdentifier] = GalleryTaskRef(job: job, index: file.index, range: range)
+        task.resume()
+    }
+
+    /// Every chunk is saved: they are joined off the queue (a 1 GB file takes about a second), then the file is done.
+    func stitch(_ job: GalleryDownloadJob, _ file: GalleryActiveFile) {
+        guard let ranged = file.ranged, let total = ranged.total, !ranged.stitching else { return }
+        ranged.stitching = true
+        file.fraction = 1
+        emit(job, force: false)
+        let parts = ranged.saved
+        let spec = file.spec
+        let dir = job.dir
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let result = GalleryRangedFile.stitch(parts, total: total, spec: spec, in: dir)
+            queue.async { [self] in
+                guard jobs[job.id] === job, job.active[file.index] === file else { return }
+                switch result {
+                case .success(let saved):
+                    fileDone(job, file, saved)
+                case .failure(let failure):
+                    fail(job, failure, at: file.index)
+                }
+            }
+        }
+    }
+
+    func stopWork(_ job: GalleryDownloadJob) {
+        for file in job.active.values {
+            if let task = file.task {
+                byTask.removeValue(forKey: task.taskIdentifier)
+                task.cancel()
+            }
+            file.task = nil
+            if let ranged = file.ranged {
+                for id in ranged.tasks.keys { byTask.removeValue(forKey: id) }
+                ranged.cancelAll()
+            }
+            file.hls?.cancel()
+            file.hls = nil
+            file.fallback?.cancel()
+            file.fallback = nil
+        }
+        job.active.removeAll()
+    }
+
+    /// Sent to the background (GalleryDownloadHold watches): the chunks still to start of each big video become one
+    /// request where they touch, so a single new task carries the rest while the app is suspended (iOS starts new
+    /// background tasks only when it wakes the app).
+    func enteredBackground() {
+        queue.async { [self] in mergeTails() }
+    }
+
+    private func mergeTails() {
+        for job in jobs.values {
+            for file in job.active.values {
+                guard let ranged = file.ranged, ranged.pending.count > 1 else { continue }
+                ranged.pending = GalleryDownloadPlan.merge(ranged.pending)
+            }
+        }
     }
 
     /// Every file saved or skipped: the formats are checked, the manifest marked complete, the call answered.
     private func finishJob(_ job: GalleryDownloadJob) {
-        let files = job.done
+        job.closing = true
+        let files = job.files
         job.progress(job.specs.count, job.specs.count, 0.99, job.doneBytes)
         Task { [self] in
             let checked = await GalleryNormalize.run(files)
@@ -317,161 +374,74 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         }
     }
 
-    /// A failed run: what was saved stays (the next run resumes); unfinished leftovers go.
-    private func fail(_ job: GalleryDownloadJob, _ problem: GalleryDownloadFailure) {
+    /// A failed run: what was saved stays (whole files and chunks: the next run resumes); unfinished leftovers go.
+    func fail(_ job: GalleryDownloadJob, _ problem: GalleryDownloadFailure, at index: Int?) {
         guard jobs[job.id] === job else { return }
-        let failure = problem.adding(Self.position(job))
+        let failure = problem.adding(Self.position(job, index))
         jobs.removeValue(forKey: job.id)
         if jobs.isEmpty { GalleryDownloadHold.set(false) }
         stopWork(job)
         GalleryDownloadFolder.removeLeftovers(job.dir)
+        queue.async { [self] in pumpSite(job.site) } // its connections go to the site's other downloads
         let detail = failure.detail.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
         let what = "\(job.id) failed [\(failure.code)]"
         Self.log.error("download \(what, privacy: .public): \(failure.message, privacy: .public) [\(detail, privacy: .public)]")
         job.completion(.failure(failure))
     }
 
-    /// An HLS file: saved as one MP4; a stream the in-app route can't read gets AVFoundation's downloader; protected,
-    /// live and too-large streams are skipped.
-    private func startHLS(_ job: GalleryDownloadJob, spec: GalleryDownloadSpec) {
-        guard let hlsSession else {
-            return fail(job, GalleryDownloadFailure(message: "Downloads are unavailable", code: "UNAVAILABLE"))
-        }
-        let hls = GalleryHLSTask(spec: spec, dir: job.dir, session: hlsSession, queue: queue)
-        job.hls = hls
-        hls.start(progress: { [weak self] fraction, bytes in
-            guard let self, self.jobs[job.id] === job, job.hls === hls else { return }
-            job.fileBytes = bytes
-            self.emit(job, fileFraction: fraction * 0.98, force: false)
-        }, completion: { [weak self] result in
-            guard let self, self.jobs[job.id] === job, job.hls === hls else { return }
-            job.hls = nil
-            switch result {
-            case .success(let file):
-                self.fileDone(job, file)
-            case .failure(let failure) where failure.code == "UNSUPPORTED":
-                self.startFallback(job, spec: spec, first: failure)
-            case .failure(let failure):
-                self.skipOrFail(job, spec: spec, failure)
-            }
-        })
-    }
-
-    private func startFallback(_ job: GalleryDownloadJob, spec: GalleryDownloadSpec, first: GalleryDownloadFailure) {
-        let fallback = GalleryHLSFallback(spec: spec, dir: job.dir, queue: queue)
-        job.fallback = fallback
-        fallback.start(progress: { [weak self] fraction in
-            guard let self, self.jobs[job.id] === job, job.fallback === fallback else { return }
-            self.emit(job, fileFraction: fraction * 0.98, force: false)
-        }, completion: { [weak self] result in
-            guard let self, self.jobs[job.id] === job, job.fallback === fallback else { return }
-            job.fallback = nil
-            switch result {
-            case .success(let file):
-                self.fileDone(job, file)
-            case .failure(let failure):
-                // Both routes' reasons, so the message names each step that failed (owner 2026-12-11: only "couldn't
-                // be copied to MP4" was shown, and why the first route refused was lost).
-                let both = failure.code == "UNAVAILABLE" ? first.message : "\(first.message) \(failure.message)"
-                // Both routes' details: the AVFoundation route's as they are, the in-app route's as "inApp.<key>".
-                var detail = failure.detail
-                for (key, value) in first.detail { detail["inApp." + key] = value }
-                self.skipOrFail(job, spec: spec, GalleryDownloadFailure(message: both, code: failure.code, detail: detail))
-            }
-        })
-    }
-
-    private func skipOrFail(_ job: GalleryDownloadJob, spec: GalleryDownloadSpec, _ problem: GalleryDownloadFailure) {
-        guard GalleryHLSTask.skippable.contains(problem.code) else { return fail(job, problem) }
-        let failure = problem.adding(Self.position(job))
-        job.fileBytes = 0
-        let what = "\(job.id)/\(spec.name) [\(failure.code)]"
+    /// A file a stream route refused (protected, live, unreadable): left out, the rest of the download goes on.
+    func skipOrFail(_ job: GalleryDownloadJob, _ file: GalleryActiveFile, _ problem: GalleryDownloadFailure) {
+        guard GalleryHLSTask.skippable.contains(problem.code) else { return fail(job, problem, at: file.index) }
+        let failure = problem.adding(Self.position(job, file.index))
+        let what = "\(job.id)/\(file.spec.name) [\(failure.code)]"
         let detail = failure.detail.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
         Self.log.error("download skipped \(what, privacy: .public): \(failure.message, privacy: .public) [\(detail, privacy: .public)]")
-        job.skipped.append(GalleryDownloadSkip(name: spec.name, code: failure.code, message: failure.message, detail: failure.detail))
-        job.index += 1
-        emit(job, fileFraction: 0, force: true)
-        next(job)
+        job.skipped.append(GalleryDownloadSkip(name: file.spec.name, code: failure.code, message: failure.message, detail: failure.detail))
+        job.active.removeValue(forKey: file.index)
+        job.finished += 1
+        emit(job, force: true)
+        pump(job)
     }
 
-    private func fileDone(_ job: GalleryDownloadJob, _ file: GalleryDownloadedFile) {
-        job.doneBytes += max(job.fileBytes, file.bytes)
-        job.fileBytes = 0
-        job.done.append(file)
-        job.index += 1
-        emit(job, fileFraction: 0, force: true)
-        next(job)
+    func fileDone(_ job: GalleryDownloadJob, _ file: GalleryActiveFile, _ saved: GalleryDownloadedFile) {
+        job.active.removeValue(forKey: file.index)
+        job.doneBytes += max(file.bytes, saved.bytes)
+        job.results[file.index] = saved
+        job.finished += 1
+        emit(job, force: true)
+        pump(job)
     }
 
     /// The file a failure belongs to and how far the post got (merged into GalleryDownloadFailure.detail).
-    private static func position(_ job: GalleryDownloadJob) -> [String: String] {
-        var out = ["filesDone": "\(min(job.index, job.specs.count)) of \(job.specs.count)"]
+    private static func position(_ job: GalleryDownloadJob, _ index: Int?) -> [String: String] {
+        var out = ["filesDone": "\(min(job.finished, job.specs.count)) of \(job.specs.count)"]
         if let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String { out["build"] = build }
-        guard job.index < job.specs.count else { return out }
-        let spec = job.specs[job.index]
+        guard let index, index < job.specs.count else { return out }
+        let spec = job.specs[index]
         out["file"] = spec.name
         if !spec.hls {
+            let ranged = job.active[index]?.ranged
             out["kind"] = "file"
-            out["route"] = "whole file"
+            out["route"] = ranged == nil ? "whole file" : "byte-range chunks"
             out["step"] = "fetch file"
-            if job.fileBytes > 0 { out["bytes"] = String(job.fileBytes) }
+            if let bytes = job.active[index]?.bytes, bytes > 0 { out["bytes"] = String(bytes) }
+            if let ranged, let total = ranged.total { out["chunks"] = "\(ranged.saved.count) saved, \(ranged.pending.count) to go, total \(total)" }
         }
         return out
     }
 
     /// "galleryDownloadProgress": at most 4 times a second unless forced (start, each file done). `done` counts the
     /// files finished so far, saved or skipped.
-    private func emit(_ job: GalleryDownloadJob, fileFraction: Double, force: Bool) {
+    func emit(_ job: GalleryDownloadJob, force: Bool) {
         let now = ProcessInfo.processInfo.systemUptime
         if !force, now - job.lastEmit < 0.25 { return }
         job.lastEmit = now
         let total = job.specs.count
-        let finished = min(job.index, total)
-        let overall = total == 0 ? 1 : (Double(finished) + fileFraction) / Double(total)
+        let finished = min(job.finished, total)
+        let running = job.active.values.reduce(0.0) { $0 + min(1, max(0, $1.fraction)) }
+        let overall = total == 0 ? 1 : (Double(finished) + running) / Double(total)
         job.fraction = min(0.99, max(0, overall))
-        job.progress(finished, total, job.fraction, job.doneBytes + job.fileBytes)
-    }
-
-    private func activeJob(_ task: URLSessionTask) -> GalleryDownloadJob? {
-        guard let job = byTask[task.taskIdentifier], jobs[job.id] === job else { return nil }
-        return job
-    }
-
-    /// A transfer started by an earlier run, finished now: its file goes into its post's folder (when the folder is
-    /// still there and no running job is fetching that same file).
-    private func placeOrphan(_ task: URLSessionDownloadTask, at location: URL) {
-        let parts = (task.taskDescription ?? "").split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 3, let id = GalleryDownloadStore.cleanId(parts[0]), GalleryDownloadStore.isPlainName(parts[1]),
-              let dir = try? GalleryDownloadStore.folder(for: id), FileManager.default.fileExists(atPath: dir.path) else { return }
-        if let job = jobs[id], job.index < job.specs.count, job.specs[job.index].name == parts[1] { return }
-        let spec = GalleryDownloadSpec(url: task.originalRequest?.url ?? dir, headers: [:], name: parts[1], retag: parts[2] == "1", hls: false)
-        _ = try? GalleryDownloadStore.place(location, response: task.response, into: dir, spec: spec)
-    }
-
-    // MARK: URLSessionDownloadDelegate (on `queue`)
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard let job = activeJob(downloadTask), job.failure == nil, job.index < job.specs.count else { return }
-        let name = job.specs[job.index].name
-        if let http = downloadTask.response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
-            let status = http.statusCode
-            let message = "\(name): the server answered HTTP \(status)\(Self.retryAfter(http))"
-            job.failure = GalleryDownloadFailure(message: message, code: "HTTP_\(status)", detail: ["http": String(status)])
-            downloadTask.cancel()
-            return
-        }
-        if totalBytesWritten > GalleryDownloadStore.maxFileBytes || totalBytesExpectedToWrite > GalleryDownloadStore.maxFileBytes {
-            job.failure = GalleryDownloadFailure(message: "\(name): larger than 2 GB", code: "TOO_LARGE")
-            downloadTask.cancel()
-            return
-        }
-        var fraction = 0.0
-        if totalBytesExpectedToWrite > 0 {
-            fraction = min(1, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
-        }
-        job.fileBytes = totalBytesWritten
-        emit(job, fileFraction: fraction, force: false)
+        job.progress(finished, total, job.fraction, job.doneBytes + job.activeBytes)
     }
 
     /// " (retry after 30 s)" from a 429/503 answer's Retry-After (seconds or a date), else "". The page's queue reads it.
@@ -484,50 +454,5 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
         guard let date = format.date(from: text) else { return "" }
         return " (retry after \(Int(max(0, date.timeIntervalSinceNow))) s)"
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        // The temporary file is deleted when this returns: it is moved into place here.
-        guard let job = activeJob(downloadTask) else { return placeOrphan(downloadTask, at: location) }
-        guard job.failure == nil, job.index < job.specs.count else { return }
-        let spec = job.specs[job.index]
-        do {
-            let file = try GalleryDownloadStore.place(location, response: downloadTask.response, into: job.dir, spec: spec)
-            job.done.append(file)
-        } catch let failure as GalleryDownloadFailure {
-            job.failure = failure
-        } catch {
-            job.failure = GalleryDownloadFailure.saveFailed("\(spec.name): could not be saved (\(error.localizedDescription))", error)
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        guard let job = activeJob(task) else {
-            byTask.removeValue(forKey: task.taskIdentifier)
-            if let key = Self.key(task.taskDescription), orphans[key] === task { orphans.removeValue(forKey: key) }
-            return
-        }
-        byTask.removeValue(forKey: task.taskIdentifier)
-        job.task = nil
-        guard job.index < job.specs.count else { return }
-        let name = job.specs[job.index].name
-        if let failure = job.failure { return fail(job, failure) }
-        if let error {
-            let detail = GalleryDownloadFailure.describe(error)
-            return fail(job, GalleryDownloadFailure(message: "\(name): download failed (\(error.localizedDescription))", code: "NETWORK", detail: detail))
-        }
-        guard let saved = job.done.last, saved.name == name else {
-            return fail(job, GalleryDownloadFailure(message: "\(name): the download produced no file", code: "NETWORK"))
-        }
-        job.doneBytes += max(job.fileBytes, saved.bytes)
-        job.fileBytes = 0
-        job.index += 1
-        emit(job, fileFraction: 0, force: true)
-        next(job)
-    }
-
-    /// iOS delivered every event of a wake-up for finished background transfers.
-    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
-        DispatchQueue.main.async { MainActor.assumeIsolated { GalleryBackgroundEvents.finish(Self.sessionId) } }
     }
 }

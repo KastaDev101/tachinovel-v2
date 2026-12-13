@@ -14,8 +14,7 @@
 //    joined into one MP4 without re-encoding (GalleryAudioMux, GalleryNormalize.swift) and kept only when the copy
 //    has sound and plays to its length (owner 2026-12-11: a 16-min 1440p stream failed with "couldn't be copied to
 //    MP4" because this route refused separate audio and AVFoundation's .movpkg route can't be exported).
-//    Pieces are fetched up to 4 at once (spec.parallel) and written strictly in order (at most 4 held in memory),
-//    each with its own 3 tries.
+//    Pieces: what the site has free at once (at most 64 MB held, GalleryDownloadPlan.hlsWindow), in order, 3 tries each.
 //    AES-128 encrypted pieces are decrypted first (keys fetched before the pieces: GalleryHLSKey.swift).
 //    The copy must open in AVFoundation before it is kept. Work files keep a real ".mp4" ending (AVFoundation goes by
 //    the extension: builds up to 432 named them ".mp4.part" and every copy was refused). Failures carry their step.
@@ -67,6 +66,7 @@ final class GalleryHLSTask: @unchecked Sendable {
     private var nextPiece = 0
     private var pieceTries: [Int: Int] = [:]
     private var receivedBytes: Int64 = 0
+    var budget: Int // pieces in flight at most: what the site's connections have free (setBudget)
     /// Separate audio: the sound rendition still to fetch, then the picture file held while it is fetched.
     private var audioURL: URL?
     private var videoTrack: URL?
@@ -86,6 +86,7 @@ final class GalleryHLSTask: @unchecked Sendable {
         self.part = dir.appendingPathComponent(".\(spec.name).remux.part.mp4", isDirectory: false)
         self.session = session
         self.queue = queue
+        self.budget = spec.parallel
     }
 
     func start(progress: @escaping Progress, completion: @escaping Completion) {
@@ -204,10 +205,8 @@ final class GalleryHLSTask: @unchecked Sendable {
             stage = .segment
             step = "pieces"
             fillPieces()
-        case .segment:
+        case .segment, .verify:
             break // pieces arrive through pieceReceived
-        case .verify:
-            break
         }
     }
 
@@ -293,9 +292,10 @@ final class GalleryHLSTask: @unchecked Sendable {
 
     // MARK: Pieces, several at once
 
-    /// Asks for more pieces while fewer than `spec.parallel` are in flight or waiting for their turn.
-    private func fillPieces() {
-        let window = max(1, min(4, spec.parallel))
+    /// Asks for more pieces while fewer than the window (the budget, memory-bounded) are in flight or waiting.
+    func fillPieces() {
+        guard stage == .segment else { return }
+        let window = GalleryDownloadPlan.hlsWindow(budget: budget, avgPiece: receivedBytes / Int64(max(1, index + pieces.count)))
         while !finished, nextPiece < playlist.segments.count, pieceTasks.count + pieces.count < window {
             fetchPiece(nextPiece)
             nextPiece += 1

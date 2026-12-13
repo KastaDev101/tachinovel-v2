@@ -61,7 +61,7 @@ export interface MockOptions {
    * Bad networks (tests/robustness-core.test.ts): `offline()` true → every request fails like URLSession does offline
    * (the callback's error, no response); `latencyMs` delays every answer.
    */
-  network?: { offline?: () => boolean; latencyMs?: number };
+  network?: { offline?: () => boolean; latencyMs?: number; latencyFor?: (req: NativeHttpRequest) => number };
   render?: (req: { url: string; waitFor: string; timeoutMs: number; headers?: Record<string, string>; scroll?: boolean; challenge?: string }) => {
     url?: string;
     html?: string;
@@ -190,7 +190,9 @@ export function startCoreInVm(opts: MockOptions): CoreHarness {
     http(requestJson, cb) {
       const req = JSON.parse(requestJson) as NativeHttpRequest;
       requests.push(req);
-      const later = (fn: () => void): void => void (opts.network?.latencyMs ? setTimeout(fn, opts.network.latencyMs) : setImmediate(fn));
+      // A simulated site: a fixed delay, or one per request (tools/time-taps.ts: 300-900 ms pages, 200-600 ms images).
+      const wait = opts.network?.latencyFor?.(req) ?? opts.network?.latencyMs ?? 0;
+      const later = (fn: () => void): void => void (wait > 0 ? setTimeout(fn, wait) : setImmediate(fn));
       later(() => {
         if (opts.network?.offline?.()) return cb('The Internet connection appears to be offline.', null);
         const route = opts.routes?.[req.url] ?? opts.routes?.[`${req.method ?? 'GET'} ${req.url}`];

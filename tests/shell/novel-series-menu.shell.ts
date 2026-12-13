@@ -92,7 +92,7 @@ describe('Web Novels series page: search actions live in the ⋯ menu (PC shell)
     const page = top().getByTestId('screen-novel');
     await expect.poll(() => page.getByTestId('chapter-row').count(), { timeout: 15_000 }).toBe(3);
     const genres = page.locator('.genre-row');
-    await expect.poll(() => genres.locator('.chip').allTextContents(), { timeout: 5000 }).toEqual(['Fantasy', 'Adventure']);
+    await expect.poll(() => genres.locator('[data-genre-card]').evaluateAll((els) => els.map((e) => e.getAttribute('data-genre-name') ?? '')), { timeout: 5000 }).toEqual(['Fantasy', 'Adventure']);
     expect(await page.getByTestId('novel-global-search').count()).toBe(0);
     expect(await page.getByText('Global Search').count()).toBe(0);
     // The page from the top: the Download with Audio card stays above the genres (it is added after v1 renders, and

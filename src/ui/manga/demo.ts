@@ -612,6 +612,16 @@ async function answer(method: string, a: Args): Promise<unknown> {
   return r;
 }
 
+/**
+ * The made-up network delay of one call: none for the speed harness (tools/perf-ui.ts, `__TN_PERF__.noDemoDelay`), a
+ * realistic site's for tools/time-taps.ts (`__TN_PERF__.demoDelay`).
+ */
+function demoDelayMs(method: string): number {
+  const perf = (globalThis as { __TN_PERF__?: { noDemoDelay?: boolean; demoDelay?: (what: string, ms: number) => number } }).__TN_PERF__;
+  const ms = method === 'manga.chapterCount' ? 350 : 40;
+  return perf?.noDemoDelay ? 0 : perf?.demoDelay ? perf.demoDelay(method, ms) : ms;
+}
+
 /** Answers like the core would (async, a short delay so loading states show in dev). */
 export function demoCall<T>(method: string, args?: unknown): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -622,7 +632,7 @@ export function demoCall<T>(method: string, args?: unknown): Promise<T> {
       );
       // Counting a series fetches its whole chapter list: slower, so "Counting…" shows like on a real source.
       // The speed harness (tools/perf-ui.ts, `__TN_PERF__`) times the app without the made-up network delay.
-    }, (globalThis as { __TN_PERF__?: { noDemoDelay?: boolean } }).__TN_PERF__?.noDemoDelay ? 0 : method === 'manga.chapterCount' ? 350 : 40);
+    }, demoDelayMs(method));
   });
 }
 

@@ -9,8 +9,7 @@
  * grouped-list markup and the Direction A ERO look (tokens-a.css §8).
  */
 import { esc, icon } from '../native/panel.ts';
-import type { HomeFollow } from './model.ts';
-import { FANOUT, limiter } from './model.ts';
+import type { HomeFollow } from '../ero-home/model.ts';
 import {
   addSource,
   errBox,
@@ -27,6 +26,27 @@ import {
   tapOk,
 } from '../media/media-ui.ts';
 import { callCore } from '../capacitor-client.ts';
+
+/** Follow counts asked at a time (ERO Home's FANOUT: ero-home/model.ts, not imported so it stays in its own script). */
+const FANOUT = 4;
+function limiter(n: number): <T>(task: () => Promise<T>) => Promise<T> {
+  let active = 0;
+  const queue: (() => void)[] = [];
+  return <T>(task: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const go = (): void => {
+        active++;
+        task()
+          .then(resolve, reject)
+          .finally(() => {
+            active--;
+            queue.shift()?.();
+          });
+      };
+      if (active < n) go();
+      else queue.push(go);
+    });
+}
 
 type Panel = ReturnType<typeof galleryPanel>;
 

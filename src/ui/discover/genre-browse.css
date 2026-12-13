@@ -50,10 +50,6 @@
   box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
 }
 
-.gb-art.is-empty {
-  display: none;
-}
-
 .gb-art img {
   width: 100%;
   height: 100%;
@@ -112,4 +108,20 @@
 .gb-grid:first-child,
 .gb-search + .gb-grid {
   margin-top: 12px;
+}
+
+/* No cover (none seen yet, or it failed): a striped card in the cover's place, so every card has the same shape. */
+.gb-art.is-pattern {
+  display: block;
+  background: repeating-linear-gradient(135deg, rgb(255 255 255 / 0.16) 0 2px, transparent 2px 9px), rgb(255 255 255 / 0.1);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.18);
+}
+
+/* Rows swipe with a snap at each card's start. */
+.gb-hrow {
+  scroll-snap-type: x proximity;
+}
+
+.gb-hrow > * {
+  scroll-snap-align: start;
 }

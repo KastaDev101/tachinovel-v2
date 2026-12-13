@@ -183,38 +183,3 @@ function RowEnd(props: { onEnd: () => void; testId?: string | undefined }): VNod
   );
 }
 
-/**
- * Genre chips (wrapping); each opens that genre's grid. Optional (Web Novels, 2026-12-12): `onMore` makes the header
- * tap to every genre (like a row's See All), `lead` puts chips of its own first (e.g. "For You").
- */
-export function GenreChips(props: { genres: readonly string[] | null; onPick: (genre: string) => void; testId?: string; max?: number; onMore?: () => void; lead?: ComponentChildren }): VNode | null {
-  if (props.genres && props.genres.length === 0 && !props.lead) return null;
-  const list = props.genres?.slice(0, props.max ?? 24);
-  const testId = props.testId ?? 'discover-genres';
-  return (
-    <section class="dc-row" data-testid={testId}>
-      <div class="dc-row-head">
-        {props.onMore && list ? (
-          <h2 class="dc-row-title">
-            <button type="button" class="dc-row-more tap tap-dim" onClick={props.onMore} aria-label="Genres, See All" data-testid={`${testId}-more`}>
-              Genres
-              <Icon name="chevron.right" size={18} class="dc-row-chev" />
-            </button>
-          </h2>
-        ) : (
-          <h2 class="dc-row-title">Genres</h2>
-        )}
-      </div>
-      <div class="dc-chips">
-        {list && props.lead}
-        {list
-          ? list.map((g) => (
-              <button type="button" key={g} class="chip pressable dc-chip" onClick={() => props.onPick(g)} data-testid="discover-genre-chip" data-genre={g}>
-                {g}
-              </button>
-            ))
-          : Array.from({ length: 8 }, (_, i) => <span key={i} class="dc-chip-skel skel" aria-hidden="true" />)}
-      </div>
-    </section>
-  );
-}

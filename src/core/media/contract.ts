@@ -14,6 +14,8 @@
  * adapter's requests then carry that session's cookies.
  */
 
+import type { HlsRung } from './variants.ts';
+
 export const MEDIA_FORMAT = 'tachinovel-media/1';
 
 /** How a source groups its posts: by the person in them, or by the show/game/series. */
@@ -111,6 +113,12 @@ export interface MediaPost {
    * `height` (so an adapter may pass a raw 1080x1920 as width 1080 + height 1920) and drops `width`.
    */
   width?: number;
+  /**
+   * Set by the app, never by an adapter (truth.ts): the shorter side this video's bitrate can really fill when that is
+   * proven well under `height` (a "1440p" carrying 720p detail). Badges then read "~720p"; the quality sort and filter
+   * use it.
+   */
+  soft?: number;
   /** View count, when the site shows one. */
   views?: number;
   /** Likes or rating, 0-100 (percent), when the site shows one. */
@@ -118,6 +126,12 @@ export interface MediaPost {
   groups?: MediaGroupRef[];
   /** Bookmarked on the user's own site account (sources with bookmark()), when the site says. */
   accountSaved?: boolean;
+  /**
+   * The site's own adult-content mark, for a site that mixes in other posts (e.g. a social feed): false = the site did
+   * not mark it; the app then leaves it out of every list unless its person/series is followed in ERO. Left out by
+   * adult-only sites and on lists that must never be filtered (the user's own bookmarks): always shown then.
+   */
+  sensitive?: boolean;
 }
 
 export interface MediaPhoto {
@@ -153,6 +167,11 @@ export interface MediaStream {
   headers?: Record<string, string>;
   /** An MP4 whose HEVC track is tagged 'hev1': only the native player can play it (it re-tags it to 'hvc1'). */
   retag?: boolean;
+  /**
+   * Set by the app (media.video), never by an adapter: an HLS stream's versions read from its multivariant playlist
+   * (variants.ts), so the players can start on the top one instead of letting the player pick by its on-screen size.
+   */
+  variants?: HlsRung[];
 }
 
 export interface MediaPage<T> {

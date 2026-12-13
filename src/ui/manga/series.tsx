@@ -28,6 +28,7 @@ import { actionSheet } from '@v1/ui/state/actions.ts';
 import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { findSameSeries } from '../discover/series-match.ts';
+import { GenreCards } from '../genre-cards/lazy.tsx';
 import { otherListings } from './also-on.ts';
 import { NsfwMark, useAsync } from './common.tsx';
 import { loadMangaLibrary, mangaCall, mangaChanged, mangaLibrary, mangaLibraryKeys, mangaSources, mangaVersion, prefetchChapter } from './data.ts';
@@ -500,15 +501,7 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
           </span>
         </button>
       )}
-      {d.genres && d.genres.length > 0 && (
-        <div class={`genre-row${expanded ? ' is-wrapped' : ' hscroll'}`}>
-          {d.genres.map((g) => (
-            <button type="button" class="chip pressable" key={g} onClick={() => openGenre(g)} data-testid="manga-series-genre">
-              {g}
-            </button>
-          ))}
-        </div>
-      )}
+      {d.genres && <GenreCards view="SeriesGenres" props={{ genres: d.genres, section: 'manga', id: `${props.sourceId}:${props.mangaKey}`, cover: d.cover, onPick: openGenre, cardTestId: 'manga-series-genre' }} />}
       <div class="chapters-header">
         <h2 class="chapters-count" data-testid="manga-chapter-count">
           {chapters.data ? `${formatCount(list.length)} ${list.length === 1 ? 'Chapter' : 'Chapters'}` : 'Chapters'}

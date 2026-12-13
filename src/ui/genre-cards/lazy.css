@@ -1,0 +1,20 @@
+/* Until ui-genre-cards.js has run: an empty box the height of what it draws (nothing shifts when it does). The
+   genre-cards walker (tests/shell/genre-cards.shell.ts) checks each against the drawn cards. */
+/* Browse's row under its header: a 164px card at 16:10 + the row's 4px bottom padding. */
+.gb-wait.is-cards {
+  height: 106.5px;
+}
+
+/* Series pages: a 136px card at 16:10 + 4px + 12px padding. */
+.gb-wait.is-series {
+  height: 101px;
+}
+
+/* The Genres sheet's Recent row: a 136px card + 4px padding + 8px margin. */
+.gb-wait.is-recent {
+  height: 97px;
+}
+
+.gb-wait.is-all {
+  min-height: 60vh;
+}

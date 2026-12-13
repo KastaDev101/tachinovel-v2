@@ -109,10 +109,10 @@ describe('Web Novels › Browse: the shared discovery design (PC shell, made-up 
     await expect.poll(() => slides.count(), { timeout: 10_000 }).toBe(5);
     expect(await slides.evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')))).not.toContain('The Clockwork Heir');
 
-    // Genres: the sources' own genre options (every demo genre), For You first (something was read).
-    const chips = browse().locator('[data-testid="novel-genres"] [data-testid="discover-genre-chip"]');
+    // Genres: the sources' own genre options (every demo genre) as cards, For You first (something was read).
+    const chips = browse().locator('[data-testid="novel-genres"] [data-genre-card]');
     await expect.poll(() => chips.count(), { timeout: 15_000 }).toBe(NOVEL_DEMO_GENRES.length);
-    expect((await chips.allTextContents()).sort()).toEqual([...NOVEL_DEMO_GENRES].sort());
+    expect((await chips.evaluateAll((els) => els.map((e) => e.getAttribute('data-genre-name') ?? ''))).sort()).toEqual([...NOVEL_DEMO_GENRES].sort());
     await expect(browse().getByTestId('novel-browse-foryou').isVisible()).resolves.toBe(true);
 
     // Sources row: the three that are on (Stonescape is off), then Get Sources.
@@ -193,8 +193,8 @@ describe('Web Novels › Browse: the shared discovery design (PC shell, made-up 
     await field.fill('');
   });
 
-  it('a genre chip, For You and Latest Updates › open their screens', async () => {
-    await browse().locator('[data-testid="discover-genre-chip"][data-genre="Romance"]').click();
+  it('a genre card, For You and Latest Updates › open their screens', async () => {
+    await browse().locator('[data-testid="novel-genres"] [data-genre-card][data-genre="Romance"]').click();
     const genre = await pushed('screen-genre');
     await expect.poll(() => genre.getByTestId('genre-item').count(), { timeout: 15_000 }).toBeGreaterThan(0);
     await back();

@@ -189,7 +189,7 @@ describe('Manhwa (PC shell, demo sources)', () => {
     await shell.page.waitForTimeout(500);
     await snap('browse');
 
-    await b.locator('[data-testid="discover-genre-chip"][data-genre="Regression"]').click();
+    await b.locator('[data-testid="manga-genres"] [data-genre-card][data-genre="Regression"]').click();
     const g = top().getByTestId('screen-manga-genre');
     await g.waitFor({ timeout: 5000 });
     await expect.poll(() => g.locator('[data-testid="manga-genre-grid"] .grid-hit').count(), { timeout: 5000 }).toBeGreaterThan(0);

@@ -17,6 +17,7 @@
  * answer merges as it arrives (library matches, then exact titles, then preferred sources, then the rest; after the
  * first answers settle, new tiles only go at the end, so nothing jumps).
  */
+import { rememberGenreArt } from '../discover/genre-art.ts';
 import type { VNode } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { toUiError, type UiError } from '@v1/ui/bridge/client.ts';
@@ -293,7 +294,11 @@ export async function loadHome(all: readonly MangaSource[], library: readonly Ma
         for (const r of pages) {
           if (r.status !== 'fulfilled') continue;
           // A series whose list entry names its genres stays only if they include the queried ones.
-          for (const m of await keepGenre(r.value.p.items, r.value.q.names, true, genreLookup)) raw.push({ m, weight: r.value.q.weight * boost, genres: r.value.q.names });
+          for (const m of await keepGenre(r.value.p.items, r.value.q.names, true, genreLookup)) {
+            raw.push({ m, weight: r.value.q.weight * boost, genres: r.value.q.names });
+            // A checked member of these genres: its cover may stand for them on the genre cards.
+            rememberGenreArt('manga', r.value.q.names, m.cover, idOf(m));
+          }
         }
       }),
     );

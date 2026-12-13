@@ -20,6 +20,7 @@ import { setSmoothMotion, smoothMotion } from '../native/smooth-motion.ts';
 import { VIDEO_FIT_CHANGED } from '../native/video-fit.ts';
 import { eroHomeScript } from '../ero-home/lazy.ts';
 import { eroTasteScript } from '../ero-taste/lazy.ts';
+import { eroListsScript } from '../ero-lists/lazy.ts';
 import { loadLikeCount, onLikes } from './likes.ts';
 import {
   embedGalleryView,
@@ -112,6 +113,11 @@ export function eroHomeShown(el: HTMLElement | null | undefined): void {
   eroHomeScript.loaded()?.eroHomeShown(el);
 }
 
+/** The Home's content leaves the page while another tab or section is in front, and comes back (ero-host.tsx). */
+export function eroHomeParked(el: HTMLElement | null | undefined, on: boolean): void {
+  eroHomeScript.loaded()?.eroHomeParked(el, on);
+}
+
 /** ERO › Watch: tiles for the feeds (the tab itself opens All Videos when tapped). */
 export function buildEroWatch(): HTMLElement {
   const el = document.createElement('section');
@@ -182,7 +188,7 @@ export function buildEroSettings(): HTMLElement {
   const el = document.createElement('div');
   el.className = 'grouped';
   el.dataset.testid = 'ero-settings';
-  el.innerHTML = `<section class="group"><h3 class="group-header">Galleries</h3><div class="group-body"><label class="row row-switch" data-testid="ero-hide-ai"><span class="row-main"><span class="row-title">Hide AI-Made Posts</span><span class="row-subtitle">Posts tagged or titled as AI-generated</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-hide-ai aria-label="Hide AI-made posts"></label><div class="row row-select tap tap-row" data-testid="ero-search-order"><span class="row-main"><span class="row-title">Show First</span></span><span class="row-value" data-search-order-label>Most Popular</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-search-order aria-label="Order of lists and search results"><option value="popular">Most Popular</option><option value="match">Site Order</option></select></div><button type="button" class="row tap tap-row" data-ero-hidden data-testid="ero-hidden"><span class="row-main"><span class="row-title">Hidden</span></span><span class="row-value" data-hidden-count></span>${icon('chevron.right', 13, 'row-chevron')}</button><button type="button" class="row tap tap-row" data-ero-homefeed data-testid="ero-home-feed"><span class="row-main"><span class="row-title">Home Feed</span><span class="row-subtitle">What each source adds to New Today</span></span>${icon('chevron.right', 13, 'row-chevron')}</button><button type="button" class="row tap tap-row" data-ero-taste data-testid="ero-your-taste"><span class="row-main"><span class="row-title">Your Taste</span><span class="row-subtitle">Likes and what For You learned</span></span><span class="row-value" data-taste-count></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section><section class="group"><h3 class="group-header">Videos</h3><div class="group-body"><label class="row row-switch" data-testid="ero-upscale" data-upscale-row hidden><span class="row-main"><span class="row-title">Sharpen Low-Res Videos</span><span class="row-subtitle">Upscales 720p and lower in reels and full screen</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-upscale aria-label="Sharpen low-res videos"></label><label class="row row-switch" data-testid="ero-smooth-motion" data-smooth-row hidden><span class="row-main"><span class="row-title">Smooth Motion (60 fps)</span><span class="row-subtitle">30 fps and slower videos play at 60 in full screen (paused in Low Power Mode or when the phone is hot)</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-smooth-motion aria-label="Smooth motion, 60 fps"></label><div class="row row-select tap tap-row" data-testid="ero-feed-end"><span class="row-main"><span class="row-title">When a Reel Ends</span></span><span class="row-value" data-feed-end-label>Next Video</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-feed-end aria-label="When a reel ends"><option value="loop">Loop</option><option value="next">Next Video</option><option value="shuffle">Shuffle</option></select></div><div class="row row-select tap tap-row" data-testid="ero-reels-fit"><span class="row-main"><span class="row-title">Full-Screen Videos</span><span class="row-subtitle">Every player; pinch a video to switch</span></span><span class="row-value" data-reels-fit-label>Fill Screen</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-reels-fit aria-label="Full-screen videos: fill screen or fit whole video"><option value="fill">Fill Screen</option><option value="fit">Fit Whole Video</option></select></div><button type="button" class="row tap tap-row" data-ero-vdiag data-testid="ero-vdiag"><span class="row-main"><span class="row-title">Video Problems</span></span>${icon('chevron.right', 13, 'row-chevron')}</button><button type="button" class="row tap tap-row" data-ero-dlprob data-testid="ero-dlprob"><span class="row-main"><span class="row-title">Download Problems</span><span class="row-subtitle">Failed downloads and saves, with what went wrong</span></span><span class="row-value" data-dlprob-count></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section>`;
+  el.innerHTML = `<section class="group"><h3 class="group-header">Galleries</h3><div class="group-body"><label class="row row-switch" data-testid="ero-hide-ai"><span class="row-main"><span class="row-title">Hide AI-Made Posts</span><span class="row-subtitle">Posts tagged or titled as AI-generated</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-hide-ai aria-label="Hide AI-made posts"></label><div class="row row-select tap tap-row" data-testid="ero-search-order"><span class="row-main"><span class="row-title">Show First</span></span><span class="row-value" data-search-order-label>Most Popular</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-search-order aria-label="Order of lists and search results"><option value="popular">Most Popular</option><option value="match">Site Order</option></select></div><button type="button" class="row tap tap-row" data-ero-hidden data-testid="ero-hidden"><span class="row-main"><span class="row-title">Hidden</span></span><span class="row-value" data-hidden-count></span>${icon('chevron.right', 13, 'row-chevron')}</button><button type="button" class="row tap tap-row" data-ero-homefeed data-testid="ero-home-feed"><span class="row-main"><span class="row-title">Home Feed</span><span class="row-subtitle">What each source adds to New Today</span></span>${icon('chevron.right', 13, 'row-chevron')}</button><button type="button" class="row tap tap-row" data-ero-taste data-testid="ero-your-taste"><span class="row-main"><span class="row-title">Your Taste</span><span class="row-subtitle">Likes and what For You learned</span></span><span class="row-value" data-taste-count></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section><section class="group"><h3 class="group-header">Videos</h3><div class="group-body"><div class="row row-select tap tap-row" data-testid="ero-video-quality"><span class="row-main"><span class="row-title">Video Quality</span><span class="row-subtitle">Streams start on their best version; long-press a video to see what plays</span></span><span class="row-value" data-vq-label>Highest on Wi-Fi</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-vq aria-label="Video quality"><option value="wifi">Highest on Wi-Fi</option><option value="always">Always Highest</option><option value="auto">Automatic</option></select></div><label class="row row-switch" data-testid="ero-upscale" data-upscale-row hidden><span class="row-main"><span class="row-title">Sharpen Low-Res Videos</span><span class="row-subtitle">Upscales 720p and lower in reels and full screen</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-upscale aria-label="Sharpen low-res videos"></label><label class="row row-switch" data-testid="ero-smooth-motion" data-smooth-row hidden><span class="row-main"><span class="row-title">Smooth Motion (60 fps)</span><span class="row-subtitle">30 fps and slower videos play at 60 in full screen (paused in Low Power Mode or when the phone is hot)</span></span><input type="checkbox" class="switch${SWITCH_OK ? ' is-native' : ''}" switch data-smooth-motion aria-label="Smooth motion, 60 fps"></label><div class="row row-select tap tap-row" data-testid="ero-feed-end"><span class="row-main"><span class="row-title">When a Reel Ends</span></span><span class="row-value" data-feed-end-label>Next Video</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-feed-end aria-label="When a reel ends"><option value="loop">Loop</option><option value="next">Next Video</option><option value="shuffle">Shuffle</option></select></div><div class="row row-select tap tap-row" data-testid="ero-reels-fit"><span class="row-main"><span class="row-title">Full-Screen Videos</span><span class="row-subtitle">Every player; pinch a video to switch</span></span><span class="row-value" data-reels-fit-label>Fill Screen</span>${icon('chevron.up.chevron.down', 13, 'row-chevron')}<select class="row-select-native" data-reels-fit aria-label="Full-screen videos: fill screen or fit whole video"><option value="fill">Fill Screen</option><option value="fit">Fit Whole Video</option></select></div><button type="button" class="row tap tap-row" data-ero-vdiag data-testid="ero-vdiag"><span class="row-main"><span class="row-title">Video Problems</span></span>${icon('chevron.right', 13, 'row-chevron')}</button><button type="button" class="row tap tap-row" data-ero-dlprob data-testid="ero-dlprob"><span class="row-main"><span class="row-title">Download Problems</span><span class="row-subtitle">Failed downloads and saves, with what went wrong</span></span><span class="row-value" data-dlprob-count></span>${icon('chevron.right', 13, 'row-chevron')}</button></div></section>`;
   const q = <T extends Element>(sel: string): T => el.querySelector(sel) as T;
   const hideAi = q<HTMLInputElement>('[data-hide-ai]');
   const upscale = q<HTMLInputElement>('[data-upscale]');
@@ -214,9 +220,22 @@ export function buildEroSettings(): HTMLElement {
       .then((s) => (smooth.checked = s.on))
       .catch(() => (smooth.checked = !want));
   });
+  // Video Quality (play-quality.ts, in the player chunk: told by the 'tn-video-quality' event, so this screen never
+  // loads the player code): which version of a stream the players start on.
+  const vq = q<HTMLSelectElement>('[data-vq]');
+  const vqLabel = q<HTMLElement>('[data-vq-label]');
+  const vqName = (v: string): string => vq.querySelector(`option[value="${v}"]`)?.textContent ?? 'Highest on Wi-Fi';
+  vq.addEventListener('change', () => {
+    const v = vq.value === 'always' || vq.value === 'auto' ? vq.value : 'wifi';
+    vqLabel.textContent = vqName(v);
+    window.dispatchEvent(new CustomEvent('tn-video-quality', { detail: v }));
+    void callCore('media.setPrefs', { videoQuality: v }).catch(() => undefined);
+  });
   const loadPrefs = (): void => {
-    void callCore<{ hideAi: boolean; upscale: boolean; feedEnd: 'loop' | 'next' | 'shuffle'; searchOrder: 'popular' | 'match'; hidden: unknown[] }>('media.prefs')
+    void callCore<{ hideAi: boolean; upscale: boolean; feedEnd: 'loop' | 'next' | 'shuffle'; searchOrder: 'popular' | 'match'; videoQuality?: string; hidden: unknown[] }>('media.prefs')
       .then((p) => {
+        vq.value = p.videoQuality ?? 'wifi';
+        vqLabel.textContent = vqName(vq.value);
         searchOrder.value = p.searchOrder;
         searchOrderLabel.textContent = orderName(p.searchOrder);
         hideAi.checked = p.hideAi;
@@ -255,14 +274,14 @@ export function buildEroSettings(): HTMLElement {
     void callCore('media.setPrefs', { feedEnd: feedEnd.value }).catch(() => undefined);
   });
   el.querySelector('[data-ero-hidden]')?.addEventListener('click', () => openHidden());
-  // Settings › ERO › Home Feed (src/ui/ero-home/home-feed.ts, in the ERO Home's script).
-  el.querySelector('[data-ero-homefeed]')?.addEventListener('click', () => void eroHomeScript.load().then((ui) => ui.openHomeFeed(), () => undefined));
+  // Settings › ERO › Home Feed (src/ui/ero-lists/home-feed.ts, its own script).
+  el.querySelector('[data-ero-homefeed]')?.addEventListener('click', () => void eroListsScript.load().then((ui) => ui.openHomeFeed(), () => undefined));
   // Settings › ERO › Your Taste (src/ui/ero-taste): the like count beside it, kept current.
   el.querySelector('[data-ero-taste]')?.addEventListener('click', () => void eroTasteScript.load().then((ui) => ui.openYourTaste(), () => undefined));
   const tasteCount = q<HTMLElement>('[data-taste-count]');
   const drawTaste = (): void => void loadLikeCount().then((n) => (tasteCount.textContent = n > 0 ? String(n) : ''));
   drawTaste();
-  onLikes(drawTaste);
+  onLikes((_k, learned) => void (learned || drawTaste()));
   el.querySelector('[data-ero-vdiag]')?.addEventListener('click', () => openVideoDiagnostics());
   el.querySelector('[data-ero-dlprob]')?.addEventListener('click', () => openDownloadProblems());
   // The count of failures kept (download-problems.ts), kept current while this screen shows.

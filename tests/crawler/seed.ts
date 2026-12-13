@@ -24,7 +24,8 @@ interface NovelPageLite {
   chapters: { path: string; name: string; locked?: boolean }[];
 }
 
-export async function seedStore(core: CoreHarness, web: FakeWeb): Promise<void> {
+/** `siteHttp`: the galleries ask the synthetic web on every site call (fake-gallery.ts; tools/time-taps.ts). */
+export async function seedStore(core: CoreHarness, web: FakeWeb, opts?: { siteHttp?: boolean }): Promise<void> {
   // The clock only moves forward (rate limiters and caches compare timestamps).
   let last = 0;
   const at = (t: number): void => {
@@ -78,7 +79,7 @@ export async function seedStore(core: CoreHarness, web: FakeWeb): Promise<void> 
   // Gallery One (personal): added and last visited 9 days ago, two people followed then (the clock only moves forward).
   if (personal) {
     at(FIXED_NOW - 9 * 24 * HOUR - HOUR);
-    await call('media.add', { code: galleryAdapter('qa-gallery-one', 'Gallery One', 0) });
+    await call('media.add', { code: galleryAdapter('qa-gallery-one', 'Gallery One', 0, opts) });
     await call('media.markSeen', { sourceId: 'qa-gallery-one' });
     await call('media.follow', { sourceId: 'qa-gallery-one', group: { kind: 'person', id: 'a1', name: 'Bea Lorne' }, on: true });
     await call('media.follow', { sourceId: 'qa-gallery-one', group: { kind: 'person', id: 'a2', name: 'Cy Marsh' }, on: true });
@@ -140,7 +141,7 @@ export async function seedStore(core: CoreHarness, web: FakeWeb): Promise<void> 
   // Gallery One (last visited 9 days ago) has 4 new; Gallery Two is first seen on the Home (Up to date).
   if (personal) {
     at(FIXED_NOW - 50 * 60_000);
-    await call('media.add', { code: galleryAdapter('qa-gallery-two', 'Gallery Two', 1) });
+    await call('media.add', { code: galleryAdapter('qa-gallery-two', 'Gallery Two', 1, opts) });
     await call('media.follow', { sourceId: 'qa-gallery-two', group: { kind: 'person', id: 'a3', name: 'Dee Hollow' }, on: true });
     for (const [i, id] of ['p3', 'p5'].entries()) {
       at(FIXED_NOW - (40 - i * 10) * 60_000);

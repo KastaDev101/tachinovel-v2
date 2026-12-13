@@ -3,7 +3,8 @@
  *
  *   start   asks the core for the next chapter (the core applies each source's own cap; here at most MAX_AT_ONCE)
  *   native  its https pages through the gallery downloader (GalleryDownloader.swift: background URLSession, whole
- *           files moved into place, resume skips saved files; Wi-Fi only = requests never use cellular)
+ *           files moved into place, resume skips saved files; Wi-Fi only = requests never use cellular), several
+ *           pages at once within its source's connections and pace, shared natively by the source's chapters
  *   fill    whatever is still missing, fetched by the core (non-https pages, sites that want more headers than the
  *           native side sends, fallback copies)
  *   finish  the core marks it saved only when every page file is on disk
@@ -23,7 +24,14 @@ import type { MangaPageImage } from './types.ts';
 const MAX_AT_ONCE = 3;
 
 interface NativeDl {
-  downloadFiles(opts: { id: string; files: { url: string; headers: Record<string, string>; name: string }[]; cellular?: boolean }): Promise<{ files: { name: string; bytes: number }[] }>;
+  downloadFiles(opts: {
+    id: string;
+    files: { url: string; headers: Record<string, string>; name: string }[];
+    cellular?: boolean;
+    site?: string;
+    connections?: number;
+    gapMs?: number;
+  }): Promise<{ files: { name: string; bytes: number }[] }>;
   cancelDownload(opts: { id: string; keep?: boolean }): Promise<void>;
   activeDownloads(): Promise<{ ids: string[] }>;
   downloadsDir(): Promise<{ dir: string }>;
@@ -185,7 +193,8 @@ async function run(item: MangaDownload, plan: MangaDownloadPlan, settings: Manga
     const native = useNative() ? plan.files.filter((f) => !f.core) : [];
     if (native.length) {
       nativeShare.set(item.id, native.length / Math.max(1, plan.files.length));
-      await nativeFiles(item.id, native, settings);
+      const site = { site: `manga:${item.sourceId}`, connections: plan.connections ?? 2, gapMs: plan.gapMs ?? 0 };
+      await nativeFiles(item.id, native, settings, site);
     }
     // Every page not on disk yet (all of them off the phone; non-https ones and native failures on it). The core's
     // own requests can't be kept off cellular, so with Wi-Fi Only they wait for Wi-Fi.
@@ -200,11 +209,11 @@ async function run(item: MangaDownload, plan: MangaDownloadPlan, settings: Manga
 }
 
 /** The native part; a failure the core's own fetch may still get past falls through to fill. */
-async function nativeFiles(id: string, files: MangaDownloadFile[], settings: MangaDownloadSettings): Promise<void> {
+async function nativeFiles(id: string, files: MangaDownloadFile[], settings: MangaDownloadSettings, site: { site: string; connections: number; gapMs: number }): Promise<void> {
   const list = files.map((f) => ({ url: f.url, headers: f.headers ?? {}, name: f.name }));
   for (let round = 0; round < 3; round++) {
     try {
-      await nx.downloadFiles({ id, files: list, cellular: !settings.wifiOnly });
+      await nx.downloadFiles({ id, files: list, cellular: !settings.wifiOnly, ...site });
       return;
     } catch (err) {
       const code = codeOf(err);

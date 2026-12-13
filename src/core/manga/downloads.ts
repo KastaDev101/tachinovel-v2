@@ -83,6 +83,8 @@ export interface MangaDownloadsDeps {
   image(sourceId: string, url: string, headers: Record<string, string> | undefined): Promise<{ base64: string; type: string }>;
   /** Chapters of this source downloading at once (its rate hint, 1-4). */
   cap(sourceId: string): Promise<number>;
+  /** The connections this source's chapter downloads share and its gap between requests (default 2 and none). */
+  pace?(sourceId: string): Promise<{ connections: number; gapMs: number }>;
 }
 
 /** What the manga service asks of the downloads (chapter flags, library counts, offline lists, read/update hooks). */
@@ -460,7 +462,8 @@ export class MangaDownloads {
       const plan = await this.prepare(item);
       if (!f.items.includes(item) || item.status !== 'running') return null;
       await this.save();
-      return { item, plan };
+      // The source's allowance now: the native downloader shares it between this source's running chapters.
+      return { item, plan: { ...plan, ...(await this.pace(item.sourceId)) } };
     } catch (err) {
       if (f.items.includes(item) && item.status === 'running') {
         const code = (err as { code?: unknown }).code;
@@ -572,35 +575,64 @@ export class MangaDownloads {
   }
 
   /** Fetches every page of a running chapter that isn't on disk yet (url, then its fallback copy). */
+  /** The source's download allowance (connections shared by its chapters, gap between requests); 1 without a pace. */
+  private async pace(sourceId: string): Promise<{ connections: number; gapMs: number }> {
+    if (!this.d.pace) return { connections: 1, gapMs: 0 };
+    const p = await this.d.pace(sourceId).catch(() => ({ connections: 2, gapMs: 0 }));
+    return { connections: Math.min(6, Math.max(1, Math.floor(p.connections) || 1)), gapMs: Math.min(60_000, Math.max(0, p.gapMs || 0)) };
+  }
+
+  /**
+   * The pages the native side couldn't save, fetched here through the source's pacing (as background work: the
+   * owner's own calls go first). Several at once, within the source's allowance (pace); the first failure stops the
+   * rest (pages already saved stay for the next try).
+   */
   async fill(id: unknown): Promise<{ saved: number; missing: number }> {
     const f = await this.load();
     const item = f.items.find((x) => x.id === id && x.status !== 'done');
     if (!item) throw new DlError('That download is not in the queue', 'NOT_FOUND');
     const plan = this.plans.get(item.id) ?? (await this.prepare(item));
+    const todo = plan.files.filter((file) => this.d.folder.size(item.id, file.name) <= 0);
+    const { connections } = await this.pace(item.sourceId);
     let saved = 0;
-    for (const file of plan.files) {
-      if (this.d.folder.size(item.id, file.name) > 0) continue;
-      if (!f.items.includes(item) || (item.status !== 'running' && item.status !== 'queued')) throw new DlError('Download stopped', 'CANCELLED');
-      let got: { base64: string; type: string } | null = null;
-      let lastErr: unknown = null;
-      for (const url of [file.url, ...(file.fallback && file.fallback !== file.url ? [file.fallback] : [])]) {
+    let next = 0;
+    let stop: unknown = null;
+    const worker = async (): Promise<void> => {
+      while (stop === null && next < todo.length) {
+        const file = todo[next++]!;
         try {
-          const r = (/^data:/i.test(url) ? dataUrlBytes(url) : null) ?? (await this.d.image(item.sourceId, url, file.headers));
-          if (r.base64.length * 0.75 > MAX_PAGE_BYTES) throw new DlError(`Page ${file.index + 1} is too big to keep`, 'TOO_LARGE');
-          if (/^text\/html/i.test(r.type) || looksHtml(r.base64) || !r.base64) throw new DlError(`Page ${file.index + 1}: the site sent a web page instead of the image`, 'HTML');
-          got = r;
-          break;
+          if (await this.fillOne(f, item, file)) saved++;
         } catch (err) {
-          lastErr = err;
+          stop ??= err;
         }
       }
-      if (!got) throw lastErr instanceof Error ? lastErr : new DlError(`Page ${file.index + 1} didn’t download`, 'NETWORK');
-      // Cancelled while that page was on its way: its folder is gone, and stays gone.
-      if (!f.items.includes(item)) throw new DlError('Download stopped', 'CANCELLED');
-      this.d.folder.write(item.id, file.name, got.base64, true);
-      saved++;
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(connections, todo.length) }, worker));
+    if (stop !== null) throw stop instanceof Error ? stop : new DlError('A page didn’t download', 'NETWORK');
     return { saved, missing: plan.files.filter((x) => this.d.folder.size(item.id, x.name) <= 0).length };
+  }
+
+  private async fillOne(f: StateFile, item: MangaDownload, file: MangaDownloadFile): Promise<boolean> {
+    if (this.d.folder.size(item.id, file.name) > 0) return false;
+    if (!f.items.includes(item) || (item.status !== 'running' && item.status !== 'queued')) throw new DlError('Download stopped', 'CANCELLED');
+    let got: { base64: string; type: string } | null = null;
+    let lastErr: unknown = null;
+    for (const url of [file.url, ...(file.fallback && file.fallback !== file.url ? [file.fallback] : [])]) {
+      try {
+        const r = (/^data:/i.test(url) ? dataUrlBytes(url) : null) ?? (await this.d.image(item.sourceId, url, file.headers));
+        if (r.base64.length * 0.75 > MAX_PAGE_BYTES) throw new DlError(`Page ${file.index + 1} is too big to keep`, 'TOO_LARGE');
+        if (/^text\/html/i.test(r.type) || looksHtml(r.base64) || !r.base64) throw new DlError(`Page ${file.index + 1}: the site sent a web page instead of the image`, 'HTML');
+        got = r;
+        break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!got) throw lastErr instanceof Error ? lastErr : new DlError(`Page ${file.index + 1} didn’t download`, 'NETWORK');
+    // Cancelled while that page was on its way: its folder is gone, and stays gone.
+    if (!f.items.includes(item)) throw new DlError('Download stopped', 'CANCELLED');
+    this.d.folder.write(item.id, file.name, got.base64, true);
+    return true;
   }
 
   /** The page's run ended. `ok`: done only when every page file is on disk; anything else is a failure. */

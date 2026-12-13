@@ -97,15 +97,23 @@ export interface FeatureCtx {
 
 export const postKeyOf = (sourceId: string, postId: string): string => `${sourceId}|${postId}`;
 
+/** nameKey results (people repeat across thousands of stored posts; normalize + a Unicode split is slow without a JIT). */
+const nameKeys = new Map<string, string>();
+
 /** A name compared across sources: case, accents, punctuation and spacing ignored ("Ari  Valé" = "ari vale"). */
 export function nameKey(name: string): string {
-  return name
+  let k = nameKeys.get(name);
+  if (k !== undefined) return k;
+  k = name
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
     .split(/[^\p{L}\p{N}]+/u)
     .filter(Boolean)
     .join(' ');
+  if (nameKeys.size >= 20_000) nameKeys.clear();
+  nameKeys.set(name, k);
+  return k;
 }
 
 export const RES_LABEL: Record<string, string> = { SD: 'SD', '720': '720p', '1080': '1080p', '1440': '1440p', '4K': '4K' };
@@ -129,6 +137,24 @@ export function lenBucket(sec: number | undefined): string | undefined {
   if (sec < 300) return '1-5';
   if (sec < 1200) return '5-20';
   return '20+';
+}
+
+/**
+ * featuresOf results per feature context and post object (a stored like / signal / pool post keeps its object until it
+ * changes, so its features are worked out once per context instead of on every model build and For You pass). The
+ * service keeps one context while genre merges, the source list and the bundled genre map stay the same.
+ */
+const featureMemo = new WeakMap<FeatureCtx, WeakMap<object, { sourceId: string; feats: Feature[] }>>();
+
+/** featuresOf, remembered for this post object under this context (callers never change the returned list). */
+export function featuresOfCached(sourceId: string, p: TastePost, ctx: FeatureCtx): Feature[] {
+  let m = featureMemo.get(ctx);
+  if (!m) featureMemo.set(ctx, (m = new WeakMap()));
+  const had = m.get(p);
+  if (had && had.sourceId === sourceId) return had.feats;
+  const feats = featuresOf(sourceId, p, ctx);
+  m.set(p, { sourceId, feats });
+  return feats;
 }
 
 /** Every feature of a post (keys unique). */
@@ -179,17 +205,22 @@ export interface TasteModel {
   ready: boolean;
 }
 
-/**
- * The model from the stored signals at `now`: per feature Σ signal weight × decay. Muted features are left out (and
- * learn nothing); hidden ones weigh HIDDEN_WEIGHT.
- */
-export function buildModel(file: Pick<TasteFile, 'likes' | 'signals' | 'muted'>, ctx: FeatureCtx, now: number, hidden: Iterable<{ key: string; label: string; type?: FeatureType }> = []): TasteModel {
+/** The learned part of a model (likes + signals, no hidden overlay) as of `at`; see buildModel. */
+export interface TasteBase {
+  weights: Map<string, number>;
+  features: Map<string, Feature>;
+  likes: number;
+  at: number;
+}
+
+/** Per feature Σ signal weight × decay at `now` (muted features left out: they learn nothing). */
+export function buildBase(file: Pick<TasteFile, 'likes' | 'signals' | 'muted'>, ctx: FeatureCtx, now: number): TasteBase {
   const muted = new Set(file.muted);
   const weights = new Map<string, number>();
   const features = new Map<string, Feature>();
   const add = (sourceId: string, p: TastePost, w: number, at: number): void => {
     const d = w * decay(now - at);
-    for (const f of featuresOf(sourceId, p, ctx)) {
+    for (const f of featuresOfCached(sourceId, p, ctx)) {
       if (muted.has(f.key)) continue;
       weights.set(f.key, (weights.get(f.key) ?? 0) + d);
       if (!features.has(f.key)) features.set(f.key, f);
@@ -197,11 +228,35 @@ export function buildModel(file: Pick<TasteFile, 'likes' | 'signals' | 'muted'>,
   };
   for (const l of file.likes) add(l.sourceId, l.post, LIKE_WEIGHT, l.at);
   for (const s of file.signals) add(s.sourceId, s.post, SIGNAL_WEIGHT[s.k] ?? 0, s.at);
+  return { weights, features, likes: file.likes.length, at: now };
+}
+
+/**
+ * A model at `now` from a base built earlier: every learned weight decays by the same factor over the same time
+ * (Σ w·0.5^((now−at)/H) = 0.5^((now−t0)/H) · Σ w·0.5^((t0−at)/H)), so the base is scaled instead of rebuilt. Hidden
+ * people/genres then weigh HIDDEN_WEIGHT.
+ */
+export function modelAt(base: TasteBase, now: number, hidden: Iterable<{ key: string; label: string; type?: FeatureType }> = []): TasteModel {
+  const f = now === base.at ? 1 : decay(now - base.at);
+  const weights = new Map<string, number>();
+  for (const [k, w] of base.weights) weights.set(k, f === 1 ? w : w * f);
+  let features = base.features;
   for (const h of hidden) {
     weights.set(h.key, HIDDEN_WEIGHT);
-    if (!features.has(h.key)) features.set(h.key, { key: h.key, type: h.type ?? (h.key.startsWith('genre:') ? 'genre' : 'person'), label: h.label });
+    if (!features.has(h.key)) {
+      if (features === base.features) features = new Map(base.features);
+      features.set(h.key, { key: h.key, type: h.type ?? (h.key.startsWith('genre:') ? 'genre' : 'person'), label: h.label });
+    }
   }
-  return { weights, features, likes: file.likes.length, ready: file.likes.length >= READY_LIKES };
+  return { weights, features, likes: base.likes, ready: base.likes >= READY_LIKES };
+}
+
+/**
+ * The model from the stored signals at `now`: per feature Σ signal weight × decay. Muted features are left out (and
+ * learn nothing); hidden ones weigh HIDDEN_WEIGHT.
+ */
+export function buildModel(file: Pick<TasteFile, 'likes' | 'signals' | 'muted'>, ctx: FeatureCtx, now: number, hidden: Iterable<{ key: string; label: string; type?: FeatureType }> = []): TasteModel {
+  return modelAt(buildBase(file, ctx, now), now, hidden);
 }
 
 export interface Scored {
@@ -336,9 +391,18 @@ export interface TasteDeps {
   timer?: { set(ms: number, cb: () => void): number; clear(id: number): void };
 }
 
-/** media/taste.json and the For You pool, kept in memory once read; every change is written at once (atomic writes). */
+/**
+ * Taste-file writes are batched this long (with a timer): a burst of swipes (skip signals), hearts or saves writes the
+ * file once instead of every time (it holds up to 5,000 likes with their tiles, ~2.7 MB). media.flush (the app going
+ * to the background, backups, restores) writes at once.
+ */
+export const TASTE_WRITE_MS = 1500;
+
+/** media/taste.json and the For You pool, kept in memory once read; changes are written batched (atomic writes). */
 export class TasteStore {
   private file: TasteFile | null = null;
+  private fileDirty = false;
+  private fileTimer: number | undefined;
   private pool: Map<string, PoolEntry> | null = null;
   private poolDirty = false;
   private poolTimer: number | undefined;
@@ -364,15 +428,39 @@ export class TasteStore {
     return this.file;
   }
 
+  /** The file changed: the model is out of date at once; the write waits TASTE_WRITE_MS (no timer: written now). */
   private async write(): Promise<void> {
     if (!this.file) return;
     this.version++;
+    this.fileDirty = true;
+    const t = this.d.timer;
+    if (!t) return this.flushFile();
+    this.fileTimer ??= t.set(TASTE_WRITE_MS, () => {
+      this.fileTimer = undefined;
+      void this.flushFile().catch((err: unknown) => this.d.log('warn', `media: ${TASTE_FILE} not saved: ${String(err)}`));
+    });
+  }
+
+  private async flushFile(): Promise<void> {
+    if (this.fileTimer !== undefined) this.d.timer?.clear(this.fileTimer);
+    this.fileTimer = undefined;
+    if (!this.fileDirty || !this.file) return;
+    this.fileDirty = false;
     this.d.store.mkdirp('media');
     await this.d.store.writeText(TASTE_FILE, JSON.stringify(this.file));
   }
 
-  /** A backup restore rewrote the file: read it again on next use. */
+  /** Every batched write now: the taste file and the For You pool (media.flush). */
+  async flush(): Promise<void> {
+    await this.flushFile();
+    await this.flushPool();
+  }
+
+  /** A backup restore rewrote the file: read it again on next use (media.reloadState flushes first). */
   reload(): void {
+    if (this.fileTimer !== undefined) this.d.timer?.clear(this.fileTimer);
+    this.fileTimer = undefined;
+    this.fileDirty = false;
     this.file = null;
     this.version++;
   }

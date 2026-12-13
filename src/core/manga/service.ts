@@ -15,7 +15,8 @@ import type { MangaHostLib } from '../lazy/manga-host.ts';
 import { base64ToBytes, utf8Decode, type MediaHostDeps, type RenderOptions } from '../media/host.ts';
 import { bytesToBase64 } from './aidoku/package.ts';
 import { isMangaSourceError } from './js/host.ts';
-import { type ChallengeGate, RateGroup, type RateMemory, type RateTimer } from '../media/rate.ts';
+import { type ChallengeGate, RATE_DEFAULTS, RateGroup, type RateMemory, type RateTimer } from '../media/rate.ts';
+import { siteBudget } from '../download-plan.ts';
 import type { HttpCache } from '../net/http-cache.ts';
 import { ResultCache, type ResultOpts } from '../net/result-cache.ts';
 import type { Prefetcher } from '../net/prefetch.ts';
@@ -149,8 +150,17 @@ const MAX_SOURCE_BYTES = 24 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 15 * 1024 * 1024;
 const IMAGE_TIMEOUT_MS = 30_000;
 const UPDATE_CONCURRENCY = 3;
+/** The reader's progress saves are written at most this often (MangaService.progressSet; flushed on background). */
+export const PROGRESS_WRITE_MS = 2000;
 
 export const mangaRef = (sourceId: string, key: string): MangaRef => `${sourceId}\u0001${key}`;
+
+/** Two key lists equal, in order (undefined = never listed). */
+function sameKeys(a: readonly string[] | undefined, b: readonly string[]): boolean {
+  if (!a || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 
 export class MangaError extends Error {
   readonly code: string;
@@ -225,13 +235,47 @@ class JsonFile<T> {
 
   /** Forget the copy in memory (the file changed underneath, e.g. a backup restore): the next get() reads it again. */
   async reset(): Promise<void> {
+    this.cancelLater();
     await this.writing?.catch(() => undefined);
     this.value = null;
     this.loading = null;
   }
 
+  private later: { timer: RateTimer; id: number } | null = null;
+
+  private cancelLater(): void {
+    if (!this.later) return;
+    this.later.timer.clear(this.later.id);
+    this.later = null;
+  }
+
+  /**
+   * Saved `ms` from now: one write for a burst of changes (the reader saving its place, ~3.5 MB of progress.json on a
+   * big library, used to be written on every pause). flush() and save() write it at once. No timer: saved now.
+   */
+  saveLater(timer: RateTimer | undefined, ms: number): void {
+    if (!timer) return void this.save();
+    if (this.later) return;
+    const id = timer.set(ms, () => {
+      this.later = null;
+      void this.save();
+    });
+    this.later = { timer, id };
+  }
+
+  /** A waiting saveLater() written now (the app going to the background, a backup); then any write in progress. */
+  async flush(): Promise<void> {
+    if (this.later) {
+      this.cancelLater();
+      await this.save();
+    }
+    await this.writing?.catch(() => undefined);
+  }
+
   /** Not `async`: the caller gets this.writing itself (marked handled below), so `void save()` can't leave an unhandled rejection. */
   save(): Promise<void> {
+    this.cancelLater();
+    if (this.value === null) return this.writing ?? Promise.resolve();
     this.dirty = true;
     if (this.writing) return this.writing;
     this.writing = (async () => {
@@ -854,6 +898,45 @@ export class MangaService {
     return Math.min(4, Math.max(1, g?.max ?? 2));
   }
 
+  /**
+   * The allowance a source's chapter downloads share (src/core/download-plan.ts): its requests-at-once hint, at most 6,
+   * lowered to what the site taught this run when it pushed back; `gapMs` its own gap between requests.
+   */
+  async downloadPace(sourceId: string): Promise<{ connections: number; gapMs: number }> {
+    await this.source(sourceId).catch(() => null);
+    const g = this.rates.get(sourceId);
+    if (!g) return { connections: 2, gapMs: 0 };
+    let connections = siteBudget(g.max);
+    const w = g.window();
+    if (w < Math.min(RATE_DEFAULTS.start, g.max)) connections = Math.min(connections, Math.max(1, w));
+    return { connections, gapMs: Math.max(0, g.minGapMs) };
+  }
+
+  /**
+   * One page image for a chapter download: like imageBytes, but as background work (rate.ts): it waits while one of
+   * the owner's own calls (a screen he opened) runs, so downloads never slow what he is looking at.
+   */
+  async downloadImage(sourceId: string, url: unknown, headers?: Record<string, string>): Promise<{ base64: string; type: string }> {
+    const u = needString(url, 'url');
+    if (!/^https?:\/\//i.test(u)) throw new MangaError('Only http(s) images can be loaded');
+    const src = await this.source(needString(sourceId, 'sourceId'));
+    const box: { got: { base64: string; headers: Record<string, string> } | null } = { got: null };
+    const g = this.rate(sourceId);
+    const r = await g.background(() =>
+      g.fetch(u, async () => {
+        const res = await this.d.getBytes({ url: u, headers: { ...(src.info.imageHeaders ?? {}), ...(isObj(headers) ? headers : {}) }, timeoutMs: IMAGE_TIMEOUT_MS });
+        box.got = res;
+        return { status: res.status, url: res.url, headers: res.headers, text: '' };
+      }),
+    );
+    const got = box.got;
+    if (!got || r.status < 200 || r.status >= 300) throw new MangaError(`The image answered ${r.status}`, 'NETWORK');
+    if (got.base64.length * 0.75 > MAX_IMAGE_BYTES) throw new MangaError('The image is too big', 'NETWORK');
+    const type = (got.headers['content-type'] ?? 'image/jpeg').split(';')[0]!.trim();
+    if (!/^image\//.test(type) && got.base64.length < 2000) throw new MangaError('The site sent a page instead of the image', 'NETWORK');
+    return { base64: got.base64, type };
+  }
+
   async pages(sourceId: string, manga: unknown, chapter: unknown): Promise<MangaPage[]> {
     const c = needChapter(chapter);
     if (c.locked) throw new MangaError('This chapter is locked on the site', 'LOCKED');
@@ -1021,6 +1104,11 @@ export class MangaService {
     for (const f of [this.library, this.progress, this.history, this.updates, this.known]) await f.reset();
   }
 
+  /** Every waiting write now (media.flush's manga twin: app to the background, before a backup is made or restored). */
+  async flush(): Promise<void> {
+    for (const f of [this.library, this.progress, this.history, this.updates, this.known]) await f.flush();
+  }
+
   /**
    * Manhwa › More › Import from Tachimanga: pick its backup, read it (lazy bundle, offline), link each series to an
    * installed source (the packed tachimanga-map.json: their source id → ours, then the adapter's fromTachimanga, else
@@ -1067,13 +1155,16 @@ export class MangaService {
     const p: MangaChapterProgress = { read, page, at: now, ...(pages !== undefined ? { pages } : {}), ...(ch.number !== undefined ? { number: ch.number } : {}) };
     series.chapters[ch.key] = p;
     series.lastChapterKey = ch.key;
-    void this.progress.save();
+    // The reader saves its place on every pause: these three files are written once per PROGRESS_WRITE_MS (and at
+    // once when the app goes to the background, before a backup, or when a chapter turns read).
+    const soon = (f: JsonFile<unknown>): void => (read ? void f.save() : f.saveLater(this.d.timer, PROGRESS_WRITE_MS));
+    soon(this.progress);
     const lib = await this.library.get();
     const entry = lib.entries[ref];
     if (entry) {
       entry.lastReadAt = now;
       await this.recount(ref, entry);
-      void this.library.save();
+      soon(this.library);
     }
     const hist = await this.history.get();
     const row: MangaHistoryEntry = {
@@ -1089,7 +1180,7 @@ export class MangaService {
       at: now,
     };
     hist.entries = [row, ...hist.entries.filter((h) => mangaRef(h.sourceId, h.key) !== ref)].slice(0, MAX_HISTORY);
-    void this.history.save();
+    soon(this.history);
     // Delete after reading (Settings › Manhwa › Downloads), once the chapter turns read.
     if (read) void this.dl?.chaptersRead(sid, key, series.chapters, ch.key).catch(() => undefined);
     return p;
@@ -1277,8 +1368,13 @@ export class MangaService {
     if (!entry) return 0;
     const known = await this.known.get();
     const before = known.series[ref];
-    known.series[ref] = list.map((c) => c.key);
+    const keys = list.map((c) => c.key);
     const lockedKeys = list.filter((c) => c.locked === true).map((c) => c.key);
+    // Reopening a series whose list did not change writes nothing (known.json holds every library series' chapter
+    // keys and library.json every entry: megabytes on a big library, rewritten on every series page open before).
+    const knownSame = sameKeys(before, keys) && sameKeys(known.locked?.[ref] ?? [], lockedKeys);
+    const entryBefore = `${entry.chapterCount}|${entry.unread}|${entry.latestChapterAt}`;
+    known.series[ref] = keys;
     if (lockedKeys.length) (known.locked ??= {})[ref] = lockedKeys;
     else if (known.locked) delete known.locked[ref];
     let found = 0;
@@ -1312,8 +1408,8 @@ export class MangaService {
     // A source without chapter dates: Last Updated sorts by when a check found the newest chapter.
     else if (found > 0) entry.latestChapterAt = this.d.now();
     await this.recount(ref, entry);
-    this.saveSoon(this.known);
-    this.saveSoon(this.library);
+    if (!knownSame) this.saveSoon(this.known);
+    if (`${entry.chapterCount}|${entry.unread}|${entry.latestChapterAt}` !== entryBefore) this.saveSoon(this.library);
     return found;
   }
 

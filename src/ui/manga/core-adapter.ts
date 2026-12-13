@@ -31,12 +31,37 @@ export type CoreCall = <T>(method: string, args?: unknown) => Promise<T>;
 type Args = Record<string, unknown>;
 const str = (a: Args, k: string): string => (typeof a[k] === 'string' ? (a[k]) : '');
 
+/**
+ * What the core said about series and chapters this session (lock states, tags), so calls send them back as given.
+ * Both are capped (most recently used kept): every tile browsed and every chapter list opened used to stay for the
+ * whole session (a 3,000-chapter series = 3,000 objects). A series dropped from here is sent as key + title, as after
+ * an app restart, and its chapter list is asked for again.
+ */
 const entries = new Map<string, MangaEntry>();
-const chapters = new Map<string, CoreChapter>();
+const MAX_ENTRIES = 4000;
+/** Chapter lists by series (ref()), then by chapter key; at most MAX_CHAPTER_LISTS series. */
+const chapters = new Map<string, Map<string, CoreChapter>>();
+const MAX_CHAPTER_LISTS = 40;
 const filterDefs = new Map<string, CoreFilter[]>();
 const sourceInfo = new Map<string, MangaSourceInfo>();
 
 const ref = (sourceId: string, key: string): string => `${sourceId}\u0001${key}`;
+
+function keepEntry(k: string, e: MangaEntry): void {
+  entries.delete(k);
+  entries.set(k, e);
+  if (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value as string);
+}
+
+/** A series' chapter list (moved to most recently used), or undefined. */
+function chapterList(series: string): Map<string, CoreChapter> | undefined {
+  const m = chapters.get(series);
+  if (m) {
+    chapters.delete(series);
+    chapters.set(series, m);
+  }
+  return m;
+}
 
 function entryOf(a: Args): MangaEntry {
   const sourceId = str(a, 'sourceId');
@@ -47,16 +72,20 @@ function entryOf(a: Args): MangaEntry {
 
 function chapterOf(a: Args): CoreChapter {
   const key = str(a, 'chapterKey');
-  return chapters.get(`${ref(str(a, 'sourceId'), str(a, 'key'))}\u0001${key}`) ?? { key };
+  return chapterList(ref(str(a, 'sourceId'), str(a, 'key')))?.get(key) ?? { key };
 }
 
 /** The series' chapter list from the core, kept by key (each chapter as the core returned it, lock state included). */
 async function fillChapters(call: CoreCall, sourceId: string, a: Args): Promise<MangaChapterWithState[]> {
   const list = await call<MangaChapterWithState[]>('manga.chapters', { sourceId, manga: entryOf(a) });
+  const series = ref(sourceId, str(a, 'key'));
+  const m = chapterList(series) ?? new Map<string, CoreChapter>();
   for (const c of list) {
     const { read: _read, page: _page, downloaded: _downloaded, ...plain } = c;
-    chapters.set(`${ref(sourceId, str(a, 'key'))}\u0001${c.key}`, plain);
+    m.set(c.key, plain);
   }
+  chapters.set(series, m);
+  if (chapters.size > MAX_CHAPTER_LISTS) chapters.delete(chapters.keys().next().value as string);
   return list;
 }
 
@@ -67,9 +96,11 @@ async function fillChapters(call: CoreCall, sourceId: string, a: Args): Promise<
  */
 async function chaptersFor(call: CoreCall, a: Args, keys: readonly string[]): Promise<CoreChapter[]> {
   const sourceId = str(a, 'sourceId');
-  const base = ref(sourceId, str(a, 'key'));
-  if (keys.some((k) => !chapters.has(`${base}\u0001${k}`))) await fillChapters(call, sourceId, a).catch(() => undefined);
-  return keys.map((k) => chapters.get(`${base}\u0001${k}`) ?? { key: k });
+  const series = ref(sourceId, str(a, 'key'));
+  const known = chapterList(series);
+  if (!known || keys.some((k) => !known.has(k))) await fillChapters(call, sourceId, a).catch(() => undefined);
+  const m = chapters.get(series);
+  return keys.map((k) => m?.get(k) ?? { key: k });
 }
 
 export function viewerOf(v: CoreViewer | undefined, format?: string): MangaViewer | undefined {
@@ -93,7 +124,7 @@ export function chapterTitle(c: { title?: string; number?: number; volume?: numb
 }
 
 function summary(sourceId: string, e: MangaEntry): MangaSummary {
-  entries.set(ref(sourceId, e.key), { ...entries.get(ref(sourceId, e.key)), ...e });
+  keepEntry(ref(sourceId, e.key), { ...entries.get(ref(sourceId, e.key)), ...e });
   return {
     sourceId,
     key: e.key,
@@ -188,7 +219,7 @@ export function filterValues(defs: readonly CoreFilter[], picked: MangaFilterPic
 }
 
 function libraryEntry(e: CoreLibraryEntry): MangaLibraryEntry {
-  entries.set(ref(e.sourceId, e.key), { ...entries.get(ref(e.sourceId, e.key)), key: e.key, title: e.title, ...(e.cover ? { cover: e.cover } : {}), ...(e.url ? { url: e.url } : {}) });
+  keepEntry(ref(e.sourceId, e.key), { ...entries.get(ref(e.sourceId, e.key)), key: e.key, title: e.title, ...(e.cover ? { cover: e.cover } : {}), ...(e.url ? { url: e.url } : {}) });
   return {
     sourceId: e.sourceId,
     key: e.key,

@@ -37,7 +37,8 @@ import { ReaderScreen } from '@v1/ui/screens/reader/reader.tsx';
 import { SettingsScreen } from '@v1/ui/screens/settings.tsx';
 import { SourceSettingsScreen } from '@v1/ui/screens/source-settings.tsx';
 import { SourceScreen } from '@v1/ui/screens/source.tsx';
-import { StatsScreen } from '@v1/ui/screens/stats.tsx';
+// Insights is its own script (src/ui/insights, 2026-12-12): index.html keeps its budget.
+import { StatsScreen } from '../insights/lazy.tsx';
 import { installLifecycle } from '@v1/ui/state/lifecycle.ts';
 import { activeTab, pop, popToRoot, push, selectTab, stack, type Route, type TabName } from '@v1/ui/state/nav.ts';
 import { boot, bootError, booted, installEventListeners, library, settings } from '@v1/ui/state/store.ts';

@@ -86,6 +86,23 @@ export class ResultCache {
     return JSON.parse(await this.run(key, compute)) as T;
   }
 
+  /**
+   * The kept answer for `key` when younger than `maxAgeMs` (memory, else the device), or undefined. For answers whose
+   * own lifetime decides (a video address until its link expires: media/service.ts video), with `put`.
+   */
+  async peek<T>(key: string, maxAgeMs: number): Promise<T | undefined> {
+    const e = this.mem.get(key) ?? (await this.readDisk(key));
+    if (!e || e.at < this.staleBefore || this.d.now() - e.at >= maxAgeMs) return undefined;
+    this.touch(key, e);
+    return JSON.parse(e.json) as T;
+  }
+
+  /** Keeps `value` as the answer for `key` from now (memory, and the device like every answer). */
+  put(key: string, value: unknown): void {
+    const json = JSON.stringify(value ?? null);
+    if (json.length <= RESULTS.MAX_ENTRY_CHARS) this.store(key, { at: this.d.now(), json });
+  }
+
   /** Whether a fresh answer is already kept (prefetch skips those). */
   hasFresh(key: string, freshMs: number): boolean {
     const e = this.mem.get(key) ?? this.pending.get(key);

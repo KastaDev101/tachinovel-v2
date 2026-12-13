@@ -17,14 +17,14 @@ import { BarButton, SearchField } from '@v1/ui/components/controls.tsx';
 import { Cover } from '@v1/ui/components/cover.tsx';
 import { EmptyState, ErrorState } from '@v1/ui/components/feedback.tsx';
 import { useAsync } from '@v1/ui/components/hooks.ts';
-import { Icon } from '@v1/ui/components/icon.tsx';
 import { useRefreshWhenShown } from '@v1/ui/components/navigator.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
 import { inLanguages, languageName } from '@v1/ui/screens/browse.tsx';
 import { GenresSheet, itemLabel } from '@v1/ui/screens/genre.tsx';
 import { openNovel, openReader, push } from '@v1/ui/state/nav.ts';
 import { library, libraryKeys, progressVersion, reloadSources, settings, sources } from '@v1/ui/state/store.ts';
-import { DiscoverHero, DiscoverRow, GenreChips, type HeroSlide } from '../discover/home.tsx';
+import { DiscoverHero, DiscoverRow, type HeroSlide } from '../discover/home.tsx';
+import { GenreCards } from '../genre-cards/lazy.tsx';
 import { dismissGetStarted, getStartedDismissed, v1Browse } from './browse-v1.ts';
 import { GENRE_CHIPS, heroArt, itemKey, loadNovelHome, LOADING, readNow, type NovelHome } from './home-data.ts';
 import { NovelSourcesRow, openExtensions, orderedSources } from './sources.tsx';
@@ -200,20 +200,9 @@ export function NovelBrowseScreen(): VNode {
         {reads && reads.length > 0 && <DiscoverRow title="Continue Reading" items={reads} testId="novel-row-continue" render={(h) => <ResumeTile key={itemKey(h)} h={h} />} />}
         <DiscoverRow title="Popular" items={home.popular} testId="novel-row-popular" render={tile} />
         <DiscoverRow title="Latest Updates" items={home.latest} testId="novel-row-latest" onMore={() => push({ name: 'latest' })} render={tile} />
-        <GenreChips
-          genres={home.genres}
-          max={GENRE_CHIPS}
-          onPick={(genre) => push({ name: 'genre', genre })}
-          onMore={() => setGenresOpen(true)}
-          testId="novel-genres"
-          lead={
-            canForYou ? (
-              <button type="button" class="chip pressable dc-chip tn-nv-foryou" onClick={() => push({ name: 'forYou' })} data-testid="novel-browse-foryou">
-                <Icon name="star.fill" size={13} />
-                For You
-              </button>
-            ) : undefined
-          }
+        <GenreCards
+          view="NovelBrowseRow"
+          props={{ genres: home.genres && home.genres.slice(0, GENRE_CHIPS), onPick: (genre) => push({ name: 'genre', genre }), onMore: () => setGenresOpen(true), onForYou: canForYou ? () => push({ name: 'forYou' }) : undefined }}
         />
         {nothing && (
           <div class="dc-state">

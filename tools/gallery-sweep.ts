@@ -1059,8 +1059,12 @@ await step('feed', async () => {
       const W = fill ? S.width : ar < sr ? S.height * ar : S.width;
       const H = fill ? S.height : ar < sr ? S.height : S.width / ar;
       const fit = getComputedStyle(v).objectFit;
-      const ok = Math.abs(r.width - W) <= 2 && Math.abs(r.height - H) <= 2 && fit === (fill ? 'cover' : 'contain');
-      return { ok, detail: `${mid}${a.video.join('x')} on ${S.width.toFixed(0)}x${S.height.toFixed(0)}: crop ${(crop * 100).toFixed(0)}%, video ${r.width.toFixed(0)}x${r.height.toFixed(0)} ${fit}, want ${W.toFixed(0)}x${H.toFixed(0)} ${fill ? 'cover' : 'contain'}` };
+      // The picture the viewer sees: a contained video inside a larger element (a reel on screen keeps its frame
+      // when the real shape fits inside it at full size) shows at its own shape.
+      const [pw, ph] = fit === 'contain' ? (ar < r.width / r.height ? [r.height * ar, r.height] : [r.width, r.width / ar]) : [r.width, r.height];
+      const ok = Math.abs(pw - W) <= 2 && Math.abs(ph - H) <= 2 && fit === (fill ? 'cover' : 'contain');
+      const box = Math.abs(pw - r.width) > 2 || Math.abs(ph - r.height) > 2 ? ` in a held ${r.width.toFixed(0)}x${r.height.toFixed(0)} frame` : '';
+      return { ok, detail: `${mid}${a.video.join('x')} on ${S.width.toFixed(0)}x${S.height.toFixed(0)}: crop ${(crop * 100).toFixed(0)}%, video ${pw.toFixed(0)}x${ph.toFixed(0)} ${fit}${box}, want ${W.toFixed(0)}x${H.toFixed(0)} ${fill ? 'cover' : 'contain'}` };
     }, { k, video, mode: opts.mode, poster: opts.poster, late: opts.late, want: opts.want });
   };
   const nSlides = await top().locator('[data-feed]').evaluate((f) => Math.round((f.querySelector<HTMLElement>('.tn-m-fsize')?.offsetHeight ?? 0) / Math.max(1, (f as HTMLElement).clientHeight)));

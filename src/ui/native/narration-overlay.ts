@@ -717,7 +717,13 @@ export function installNarrationOverlay(): void {
     })
     .catch(() => undefined);
 
-  // The reader mounts/unmounts with navigation; a cheap periodic check keeps the buttons in sync.
-  setInterval(render, 600);
+  // The reader mounts/unmounts with navigation; a cheap periodic check keeps the buttons in sync. Nothing is painted
+  // while the app is in the background (locked, CarPlay, narration playing on): no work then, one render on return.
+  setInterval(() => {
+    if (document.visibilityState !== 'hidden') render();
+  }, 600);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'hidden') render();
+  });
   render();
 }

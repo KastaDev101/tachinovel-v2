@@ -493,6 +493,9 @@ export interface MangaDownloadFile {
 export interface MangaDownloadPlan {
   id: string;
   files: MangaDownloadFile[];
+  /** The connections this source's chapter downloads share right now, and its gap between requests (absent: 2, 0). */
+  connections?: number;
+  gapMs?: number;
 }
 
 /** Saved chapters of one series (Downloads › On This Phone). */

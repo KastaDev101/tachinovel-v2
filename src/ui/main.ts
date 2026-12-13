@@ -9,6 +9,7 @@
 import './native/prelude.ts';
 import './native/v2-text.ts'; // v2 wording globals: before v1's modules evaluate
 import './tile-covers.ts'; // __TN_TILE__ for v1's cover component: before v1's UI evaluates
+import './genre-cards/lazy.tsx'; // __TN_GENRES__: Web Novels' genres as cards in v1's novel page and Genres sheet
 import { installQaFolder } from './native/qa-folder.ts';
 import '@v1/ui/main.ts';
 import { HELP } from '@v1/ui/lib/help-data.ts';

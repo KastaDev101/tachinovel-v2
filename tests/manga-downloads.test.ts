@@ -246,6 +246,53 @@ describe('manga downloads: queue', () => {
   });
 });
 
+describe('manga downloads: speed (owner 2026-12-12)', () => {
+  it('the plan carries the source’s allowance; fill fetches several pages at once, never more than it', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const r = rig({ pages: (_s, c) => Array.from({ length: 12 }, (_, i) => ({ index: i, url: `https://img.example/${c.key}/${i}.png` })) });
+    r.deps.pace = () => Promise.resolve({ connections: 4, gapMs: 250 });
+    r.deps.image = async () => {
+      peak = Math.max(peak, ++inFlight);
+      await new Promise((x) => setTimeout(x, 5));
+      inFlight--;
+      return { base64: PNG, type: 'image/png' };
+    };
+    const dl = new MangaDownloads(r.deps);
+    await dl.add({ sourceId: 'a', manga, chapters: [ch(1)] });
+    const s = await dl.start();
+    expect(s?.plan).toMatchObject({ connections: 4, gapMs: 250 });
+    expect(await dl.fill(s!.item.id)).toEqual({ saved: 12, missing: 0 });
+    expect(peak).toBe(4);
+  });
+
+  it('a page that fails stops the rest; what was saved stays for the next try', async () => {
+    const r = rig({ pages: (_s, c) => Array.from({ length: 6 }, (_, i) => ({ index: i, url: `https://img.example/${c.key}/${i}.png` })) });
+    r.deps.pace = () => Promise.resolve({ connections: 2, gapMs: 0 });
+    r.deps.image = (_s, url) => (url.endsWith('/3.png') ? Promise.reject(Object.assign(new Error('The image answered 503'), { code: 'NETWORK' })) : Promise.resolve({ base64: PNG, type: 'image/png' }));
+    const dl = new MangaDownloads(r.deps);
+    await dl.add({ sourceId: 'a', manga, chapters: [ch(1)] });
+    const s = await dl.start();
+    await expect(dl.fill(s!.item.id)).rejects.toMatchObject({ code: 'NETWORK' });
+    const kept = [...(r.folder.files.get(s!.item.id)?.keys() ?? [])];
+    expect(kept.length).toBeGreaterThanOrEqual(3);
+    expect(kept.length).toBeLessThan(6);
+  });
+
+  it('download pages go to the site as background work (the owner’s own reading goes first); the runner names the site and its allowance', () => {
+    const core = read('src/core/core.ts');
+    expect(core).toContain('image: (sourceId, url, headers) => manga.downloadImage(sourceId, url, headers),');
+    expect(core).toContain('pace: (sourceId) => manga.downloadPace(sourceId),');
+    const svc = read('src/core/manga/service.ts');
+    const body = svc.slice(svc.indexOf('async downloadImage('), svc.indexOf('async pages('));
+    expect(body).toContain('g.background(() =>');
+    expect(body).not.toContain('g.owner(');
+    const runner = read('src/ui/manga/downloads.ts');
+    expect(runner).toContain("const site = { site: `manga:${item.sourceId}`, connections: plan.connections ?? 2, gapMs: plan.gapMs ?? 0 };");
+    expect(runner).toContain('await nx.downloadFiles({ id, files: list, cellular: !settings.wifiOnly, ...site });');
+  });
+});
+
 describe('manga downloads: saving', () => {
   it('fill fetches only the missing pages; finish marks it saved only when every file is on disk', async () => {
     const { dl, folder, fetched } = rig();

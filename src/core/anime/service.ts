@@ -16,6 +16,8 @@ import type { MediaHostDeps } from '../media/host.ts';
 import { type ChallengeGate, RateGroup, type RateMemory, type RateTimer } from '../media/rate.ts';
 import type { HttpCache } from '../net/http-cache.ts';
 import { memoize, unmemo, type Memoized, type MemoNet, type MemoSpec } from '../net/memo.ts';
+import { ResultCache } from '../net/result-cache.ts';
+import { linkExpiry, STREAM_EXPIRY_MARGIN_MS, STREAM_KEEP_MAX_MS } from '../media/stream-life.ts';
 import { bundledIdMatches, installBundled, readRetired } from '../bundled-install.ts';
 import { iconsReply, markBundledIcon, readBundledIcons, type BundledIconMap } from '../bundled-icons.ts';
 import { AnimeDownloads } from './downloads.ts';
@@ -857,11 +859,27 @@ export class AnimeService {
   }
 
   /** An episode's streams; skip times from AniSkip (by MAL id) when the site gives none. */
-  async streams(args: { sourceId: string; key: string; episode: number; mal?: number; length?: number }): Promise<AnimeSources> {
+  async streams(args: { sourceId: string; key: string; episode: number; mal?: number; length?: number; kept?: boolean }): Promise<AnimeSources> {
     const sourceId = needString(args?.sourceId, 'sourceId');
     const key = needString(args.key, 'key');
     const ep = needEpisode(args.episode);
     const src = await this.source(sourceId);
+    // kept (the player): the last answer for this episode while every link in it is still good. Only links that name
+    // their expiry are kept (until a minute before the soonest, at most 6 h: media/stream-life.ts), never past it; the
+    // player has no rescue for a dead link, so a link with no stated lifetime is always asked fresh. Downloads ask fresh.
+    const results = this.d.net?.results;
+    const rk = ResultCache.key(`anime:${sourceId}`, String(src.info.version), 'streams', [key, ep, finite(args.mal), finite(args.length)]);
+    if (results && args.kept === true) {
+      const hit = await results.peek<{ s: AnimeSources; until: number }>(rk, STREAM_KEEP_MAX_MS);
+      if (hit && hit.until > this.d.now()) return hit.s;
+    }
+    const out = await this.streamsFresh(sourceId, src, ep, key, args);
+    const until = animeKeepUntil(out, this.d.now());
+    if (results && until > this.d.now()) results.put(rk, { s: out, until });
+    return out;
+  }
+
+  private async streamsFresh(sourceId: string, src: AnimeSource, ep: number, key: string, args: { mal?: number; length?: number }): Promise<AnimeSources> {
     const s = await this.browse(sourceId, () => src.sources(key, ep));
     if (!s.variants.length) throw new AnimeError('No playable stream for this episode on the site', 'NOT_FOUND');
     const skips = cleanSkips(s.skips);
@@ -1632,4 +1650,20 @@ export interface AnimeUpdateRunOptions {
   onRun?(r: RoundRobinResult): void;
   /** Told each unit whose check failed (anime.updates.check counts the shows in it). */
   onUnitFailed?(u: AnimeUpdateUnit): void;
+}
+
+/** Until when an episode's streams may be handed out again (AnimeService.streams kept): every link must name its expiry. */
+export function animeKeepUntil(s: AnimeSources, now: number): number {
+  let soonest = Infinity;
+  for (const v of s.variants) {
+    for (const sv of v.servers) {
+      for (const st of sv.streams) {
+        const e = linkExpiry(st.url);
+        if (e === null) return 0;
+        soonest = Math.min(soonest, e);
+      }
+    }
+  }
+  if (soonest === Infinity) return 0;
+  return Math.min(soonest - STREAM_EXPIRY_MARGIN_MS, now + STREAM_KEEP_MAX_MS);
 }

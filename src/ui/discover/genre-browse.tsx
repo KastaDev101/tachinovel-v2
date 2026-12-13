@@ -8,7 +8,7 @@
  * show for each (a title whose own genres include it) and what a tap does; cards with no cover yet keep their colour.
  */
 import './genre-browse.css';
-import type { VNode } from 'preact';
+import type { ComponentChildren, VNode } from 'preact';
 import { useMemo, useState } from 'preact/hooks';
 import { SearchField } from '@v1/ui/components/controls.tsx';
 import { EmptyState } from '@v1/ui/components/feedback.tsx';
@@ -21,6 +21,8 @@ export interface GenreCardData {
   name: string;
   /** A cover of a title that has this genre (its own list genres), or none yet. */
   art?: string | undefined;
+  /** A short line under the name ("3 sources"). */
+  sub?: string | undefined;
 }
 
 export interface GenreSection {
@@ -28,13 +30,17 @@ export interface GenreSection {
   genres: readonly GenreCardData[];
 }
 
-function CardArt({ src }: { src: string }): VNode {
-  const [failed, setFailed] = useState(false);
-  if (failed) return <span class="gb-art is-empty" aria-hidden="true" />;
+/** The cover in the card's corner; the pattern (same place and size) when there is none or it fails to load. */
+function CardArt({ src }: { src: string | undefined }): VNode {
+  // 0: the tile-sized copy (native image relay, src/ui/tile-covers.ts), 1: the cover itself, 2: failed.
+  const [step, setStep] = useState(0);
+  const tile = src && step === 0 ? globalThis.__TN_TILE__?.(src, 'genre-art') : null;
+  if (!src || step > 1) return <span class="gb-art is-pattern" aria-hidden="true" />;
   return (
     <span class="gb-art" aria-hidden="true">
       <img
-        src={src}
+        key={step}
+        src={tile ?? src}
         alt=""
         loading="lazy"
         decoding="async"
@@ -43,26 +49,42 @@ function CardArt({ src }: { src: string }): VNode {
         ref={(img) => {
           if (img?.complete && img.naturalWidth > 0) img.classList.add('is-loaded', 'no-fade');
         }}
-        onError={() => setFailed(true)}
+        onError={() => setStep(tile ? 1 : 2)}
       />
     </span>
   );
 }
 
-/** One genre card: the colour field, the name top-left, the cover tilted in the bottom-right corner. */
-export function GenreCard(props: { genre: GenreCardData; onPick: (genre: string) => void; testId?: string }): VNode {
+/**
+ * One genre card: the colour field, the name top-left, the cover tilted in the bottom-right corner (or a pattern in
+ * its place). `small`: the series pages' row. VoiceOver reads "<genre>, genre".
+ */
+export function GenreCard(props: { genre: GenreCardData; onPick: (genre: string) => void; testId?: string; small?: boolean; label?: string; children?: ComponentChildren }): VNode {
   const g = props.genre;
   return (
-    <button type="button" class="gb-card tap tap-dim" style={{ backgroundColor: genreTone(g.name) }} onClick={() => props.onPick(g.name)} data-testid={props.testId ?? 'genre-card'} data-genre={g.name} data-art={g.art ? '1' : '0'}>
+    <button
+      type="button"
+      class={`gb-card${props.small ? ' is-small' : ''} tap tap-dim`}
+      style={{ backgroundColor: genreTone(g.name) }}
+      onClick={() => props.onPick(g.name)}
+      aria-label={props.label ?? `${g.name}, genre${g.sub ? `, ${g.sub}` : ''}`}
+      data-testid={props.testId ?? 'genre-card'}
+      data-genre={g.name}
+      data-genre-name={g.name}
+      data-genre-card=""
+      data-art={g.art ? '1' : '0'}
+    >
       <span class="gb-name">{g.name}</span>
-      {g.art && <CardArt key={g.art} src={g.art} />}
+      {g.sub && <span class="gb-sub">{g.sub}</span>}
+      {props.children}
+      <CardArt key={g.art ?? ''} src={g.art} />
     </button>
   );
 }
 
 /** The home's genre row: a titled, swipeable row of cards; the header opens every genre. `null` = loading. */
-export function GenreCardRow(props: { genres: readonly GenreCardData[] | null; onPick: (genre: string) => void; onMore?: () => void; title?: string; testId?: string }): VNode | null {
-  if (props.genres && props.genres.length === 0) return null;
+export function GenreCardRow(props: { genres: readonly GenreCardData[] | null; onPick: (genre: string) => void; onMore?: () => void; title?: string; testId?: string; lead?: ComponentChildren }): VNode | null {
+  if (props.genres && props.genres.length === 0 && !props.lead) return null;
   const title = props.title ?? 'Genres';
   const testId = props.testId ?? 'genre-row';
   return (
@@ -80,6 +102,7 @@ export function GenreCardRow(props: { genres: readonly GenreCardData[] | null; o
         )}
       </div>
       <div class="gb-hrow hscroll" data-noswipe>
+        {props.genres && props.lead}
         {props.genres
           ? props.genres.map((g) => <GenreCard key={g.name} genre={g} onPick={props.onPick} />)
           : Array.from({ length: 3 }, (_, i) => <span key={i} class="gb-card is-skel skel" aria-hidden="true" />)}

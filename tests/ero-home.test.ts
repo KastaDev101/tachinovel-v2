@@ -11,7 +11,7 @@ import { countNew, homeChoices, homeKindShown, homeKindsOf, homeTypeMatch, homeT
 import { createMediaAdapter, type MediaHostDeps } from '../src/core/media/host.ts';
 import { MediaService } from '../src/core/media/service.ts';
 import { collectBackup, restoreBackup } from '../src/core/backup/sections.ts';
-import { genreCount, homeFeedOff, homeGridSources, type HomeFeedPage, mergeNewest, newLabel, pickGenres, Rounds, subtitleText, timeLeft } from '../src/ui/ero-home/model.ts';
+import { genreCount, homeFeedOff, homeGridSources, type HomeFeedPage, likeRedrawSig, mergeNewest, newLabel, pickGenres, Rounds, subtitleText, timeLeft } from '../src/ui/ero-home/model.ts';
 import type { GenreEntry, MediaSourceInfo } from '../src/ui/media/media-ui.ts';
 
 const DAY = 86_400_000;
@@ -344,6 +344,44 @@ describe('ERO Home UI model', () => {
     expect(genreCount(all[0] as GenreEntry, 'all')).toBe(30);
     expect(genreCount(all[0] as GenreEntry, 'video')).toBeUndefined();
     expect(genreCount(all[2] as GenreEntry, 'all')).toBeUndefined();
+  });
+
+  it('genres: the pick matches a full sort on a big list, is kept per list and pill, and a new list is picked again', () => {
+    const g = (i: number): GenreEntry =>
+      ({ key: `g${i}`, name: `G${String(i).padStart(5, '0')}`, sources: Array.from({ length: 1 + (i % 3) }, (_, k) => ({ sourceId: `s${k}`, group: { kind: 'genre', id: `g${i}`, name: `G${i}` }, count: (i * 7919) % 101 })) });
+    const all = Array.from({ length: 15_000 }, (_, i) => g(i));
+    const total = (x: GenreEntry): number => x.sources.reduce((s, y) => s + (y.count ?? 0), 0);
+    const want = all.slice().sort((a, b) => b.sources.length - a.sources.length || total(b) - total(a) || a.name.localeCompare(b.name)).slice(0, 4).map((x) => x.key);
+    const t0 = performance.now();
+    expect(pickGenres(all, 'all').map((x) => x.key)).toEqual(want);
+    const first = performance.now() - t0;
+    const t1 = performance.now();
+    const again = pickGenres(all, 'all');
+    expect(performance.now() - t1).toBeLessThan(Math.max(1, first));
+    expect(again.map((x) => x.key)).toEqual(want);
+    again.pop(); // a caller's copy: the kept pick is not changed by it
+    expect(pickGenres(all, 'all')).toHaveLength(4);
+    expect(pickGenres(all, 'all', 0)).toEqual([]);
+    // A new list (a merge, a hidden genre, a source change) is a new array: picked from scratch.
+    expect(pickGenres(all.slice(1), 'all').map((x) => x.key)).toEqual(all.slice(1).sort((a, b) => b.sources.length - a.sources.length || total(b) - total(a) || a.name.localeCompare(b.name)).slice(0, 4).map((x) => x.key));
+  });
+
+  it('For You redraws only when the likes really changed (likeRedrawSig)', () => {
+    // The app learning more of the likes (the Watch feed checking reels as it swipes): never.
+    expect(likeRedrawSig('s|p1', true, true, true, '', 1)).toBeNull();
+    // A toggle, then the core's count answer for the same post and state: once.
+    const a = likeRedrawSig('s|p1', undefined, true, true, '', 1);
+    expect(a).not.toBeNull();
+    expect(likeRedrawSig('s|p1', undefined, true, true, a as string, 2)).toBeNull();
+    // ... unless that answer crossed the 3-like line (For You turns on).
+    expect(likeRedrawSig('s|p1', undefined, false, true, '', 1)).not.toBe(likeRedrawSig('s|p1', undefined, true, true, '', 1));
+    const b = likeRedrawSig('s|p1', undefined, false, true, '', 1) as string;
+    expect(likeRedrawSig('s|p1', undefined, true, true, b, 2)).not.toBeNull();
+    // Unliked again: a change.
+    expect(likeRedrawSig('s|p1', undefined, true, false, a as string, 3)).not.toBeNull();
+    // Everything changed (a restore, Reset Taste): always.
+    const c = likeRedrawSig(undefined, undefined, true, false, '', 5) as string;
+    expect(likeRedrawSig(undefined, undefined, true, false, c, 6)).not.toBeNull();
   });
 
   it('Rounds: at most 4 sources asked at once, partial results as they answer, a failing source drops out', async () => {

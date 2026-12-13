@@ -228,6 +228,9 @@ jobs:
       - name: Encrypted HLS pieces (swiftc unit check)
         if: ${{ !cancelled() }}
         run: bash ci/hls-crypto-check.sh
+      - name: Download speed rules (swiftc unit check)
+        if: ${{ !cancelled() }}
+        run: bash ci/download-plan-check.sh
       - name: Swift warnings (new ones fail)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tools/swift-quality.ts warnings build/xcodebuild.log

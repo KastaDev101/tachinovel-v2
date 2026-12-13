@@ -160,3 +160,15 @@ export function qualityLabel(height: number | undefined): string | null {
   for (const step of [540, 480, 360, 240]) if (height >= step * 0.9) return `${step}p`;
   return '144p';
 }
+
+/**
+ * The badge with the honesty check (core/media/truth.ts): "~720p" for a video proven to carry only that much detail
+ * (`soft`: a "1440p" whose bitrate can't fill its pixels), else qualityLabel(height).
+ */
+export function qualityBadge(height: number | undefined, soft?: number): string | null {
+  if (soft !== undefined && height !== undefined && soft < height) {
+    const s = qualityLabel(soft);
+    if (s && s !== qualityLabel(height)) return `~${s}`;
+  }
+  return qualityLabel(height);
+}

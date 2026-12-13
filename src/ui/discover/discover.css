@@ -261,20 +261,6 @@
   border-radius: 4px;
 }
 
-/* ---- genre chips ---- */
-.dc-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding: 0 var(--gutter) 4px;
-}
-
-.dc-chip-skel {
-  width: 76px;
-  height: 32px;
-  border-radius: 16px;
-}
-
 /* ---- merged grid footer, the whole-screen states ---- */
 .dc-state {
   padding-top: 8vh;

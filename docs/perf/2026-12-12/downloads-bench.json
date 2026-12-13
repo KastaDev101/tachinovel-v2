@@ -1,0 +1,327 @@
+{
+  "at": "2026-12-13T01:47:12.951Z",
+  "quick": false,
+  "rows": [
+    {
+      "kind": "ERO video, one 64 MB MP4",
+      "sim": "4 MB/s per connection, 150 ms per request, 6 open at most (503 past it), 1% 429, 1% dropped",
+      "before": {
+        "ms": 16236,
+        "mbps": 3.9,
+        "firstMs": 16236,
+        "requests": 1,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 1,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "after": {
+        "ms": 3215,
+        "mbps": 19.9,
+        "firstMs": 3215,
+        "requests": 7,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 6,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "floorMs": 2966.6666666666665,
+      "floorWhy": "6 connections x 4 MB/s"
+    },
+    {
+      "kind": "ERO video, 32 MB MP4 from a server without byte ranges",
+      "sim": "4 MB/s per connection, 150 ms per request, 6 open at most (503 past it), 0% 429, 0% dropped, no byte ranges",
+      "before": {
+        "ms": 8216,
+        "mbps": 3.9,
+        "firstMs": 8216,
+        "requests": 1,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 1,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "after": {
+        "ms": 8221,
+        "mbps": 3.9,
+        "firstMs": 8221,
+        "requests": 1,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 1,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "floorMs": 8150,
+      "floorWhy": "one connection is all such a server allows for one file"
+    },
+    {
+      "kind": "ERO photo set, 30 photos x 400 KB",
+      "sim": "4 MB/s per connection, 150 ms per request, 6 open at most (503 past it), 1% 429, 1% dropped",
+      "before": {
+        "ms": 7826,
+        "mbps": 1.5,
+        "firstMs": 260,
+        "requests": 30,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 1,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "after": {
+        "ms": 1319,
+        "mbps": 9.1,
+        "firstMs": 262,
+        "requests": 30,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 6,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "floorMs": 1250,
+      "floorWhy": "6 at once; each photo = one latency + its transfer"
+    },
+    {
+      "kind": "ERO HLS stream, 90 pieces x 600 KB",
+      "sim": "4 MB/s per connection, 150 ms per request, 6 open at most (503 past it), 1% 429, 1% dropped",
+      "before": {
+        "ms": 7340,
+        "mbps": 7.4,
+        "firstMs": 7340,
+        "requests": 94,
+        "waits": 0,
+        "retries": 3,
+        "serverMaxOpen": 4,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "after": {
+        "ms": 5078,
+        "mbps": 10.6,
+        "firstMs": 5078,
+        "requests": 94,
+        "waits": 0,
+        "retries": 3,
+        "serverMaxOpen": 6,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "floorMs": 4650,
+      "floorWhy": "playlist, then 6 pieces at once"
+    },
+    {
+      "kind": "ERO Download All, 6 photo posts x 15 photos, one site",
+      "sim": "4 MB/s per connection, 150 ms per request, 6 open at most (503 past it), 1% 429, 1% dropped",
+      "before": {
+        "ms": 8208,
+        "mbps": 4.4,
+        "firstMs": 259,
+        "requests": 93,
+        "waits": 0,
+        "retries": 3,
+        "serverMaxOpen": 3,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "after": {
+        "ms": 4182,
+        "mbps": 8.6,
+        "firstMs": 275,
+        "requests": 93,
+        "waits": 0,
+        "retries": 3,
+        "serverMaxOpen": 6,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "floorMs": 3750,
+      "floorWhy": "the site gets 6 at once in all, whatever the posts"
+    },
+    {
+      "kind": "ERO post on a slow, strict site (declares 2 at once, 250 ms apart): 24 MB video + 10 photos",
+      "sim": "3 MB/s per connection, 300 ms per request, 2 open at most (503 past it), 2% 429, 0% dropped",
+      "before": {
+        "ms": 12515,
+        "mbps": 2.2,
+        "firstMs": 8334,
+        "requests": 11,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 1,
+        "serverLimit": 2,
+        "serverOver": 0
+      },
+      "after": {
+        "ms": 7324,
+        "mbps": 3.7,
+        "firstMs": 678,
+        "requests": 13,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 2,
+        "serverLimit": 2,
+        "serverOver": 0
+      },
+      "floorMs": 6600,
+      "floorWhy": "the site allows 2 connections x 3 MB/s; 13 requests (probe + 2 chunks + 10 photos) at 300 ms each, 2 at a time"
+    },
+    {
+      "kind": "Manhwa chapter, 50 pages x 350 KB (native)",
+      "sim": "4 MB/s per connection, 150 ms per request, 6 open at most (503 past it), 1% 429, 1% dropped",
+      "before": {
+        "ms": 12636,
+        "mbps": 1.4,
+        "firstMs": 245,
+        "requests": 52,
+        "waits": 0,
+        "retries": 2,
+        "serverMaxOpen": 1,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "after": {
+        "ms": 2230,
+        "mbps": 7.8,
+        "firstMs": 259,
+        "requests": 52,
+        "waits": 0,
+        "retries": 2,
+        "serverMaxOpen": 6,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "floorMs": 2137.5,
+      "floorWhy": "6 at once (the source allows 6)"
+    },
+    {
+      "kind": "Manhwa, 3 chapters at once x 50 pages",
+      "sim": "4 MB/s per connection, 150 ms per request, 6 open at most (503 past it), 1% 429, 1% dropped",
+      "before": {
+        "ms": 13420,
+        "mbps": 3.9,
+        "firstMs": 245,
+        "requests": 154,
+        "waits": 1,
+        "retries": 3,
+        "serverMaxOpen": 3,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "after": {
+        "ms": 6563,
+        "mbps": 8,
+        "firstMs": 245,
+        "requests": 154,
+        "waits": 1,
+        "retries": 3,
+        "serverMaxOpen": 6,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "floorMs": 5937.5,
+      "floorWhy": "the source gets 6 at once in all"
+    },
+    {
+      "kind": "Manhwa pages through the core (fill), 40 pages x 350 KB",
+      "sim": "4 MB/s per connection, 150 ms per request, 6 open at most (503 past it), 1% 429, 1% dropped",
+      "before": {
+        "ms": 10022,
+        "mbps": 1.4,
+        "firstMs": 248,
+        "requests": 41,
+        "waits": 0,
+        "retries": 1,
+        "serverMaxOpen": 1,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "after": {
+        "ms": 2782,
+        "mbps": 5,
+        "firstMs": 247,
+        "requests": 41,
+        "waits": 0,
+        "retries": 1,
+        "serverMaxOpen": 4,
+        "serverLimit": 6,
+        "serverOver": 0
+      },
+      "floorMs": 2375,
+      "floorWhy": "the core’s pacing (src/core/media/rate.ts, not this lane’s) starts a site at 4 at once"
+    },
+    {
+      "kind": "Web Novels, 30 chapters of one novel",
+      "sim": "1 MB/s per connection, 250 ms per request, 3 open at most (503 past it), 1% 429, 0% dropped",
+      "before": {
+        "ms": 8696,
+        "mbps": 0.1,
+        "firstMs": 294,
+        "requests": 30,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 1,
+        "serverLimit": 3,
+        "serverOver": 0
+      },
+      "after": {
+        "ms": 2899,
+        "mbps": 0.3,
+        "firstMs": 289,
+        "requests": 30,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 3,
+        "serverLimit": 3,
+        "serverOver": 0
+      },
+      "floorMs": 2800,
+      "floorWhy": "3 requests per site at once (owner 2026-12-12), each one latency + its page",
+      "owner": {
+        "opensBefore": [
+          288,
+          276
+        ],
+        "opensAfter": [
+          442,
+          290
+        ],
+        "totalBeforeMs": 8651,
+        "totalAfterMs": 3772,
+        "aloneMs": 280
+      }
+    },
+    {
+      "kind": "Web Novels, 30 chapters of 3 novels on 3 sites",
+      "sim": "1 MB/s per connection, 250 ms per request, 3 open at most (503 past it), 1% 429, 0% dropped",
+      "before": {
+        "ms": 8662,
+        "mbps": 0.1,
+        "firstMs": 289,
+        "requests": 30,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 1,
+        "serverLimit": 3,
+        "serverOver": 0
+      },
+      "after": {
+        "ms": 1453,
+        "mbps": 0.6,
+        "firstMs": 296,
+        "requests": 30,
+        "waits": 0,
+        "retries": 0,
+        "serverMaxOpen": 3,
+        "serverLimit": 3,
+        "serverOver": 0
+      },
+      "floorMs": 1120,
+      "floorWhy": "3 requests per site at once (owner 2026-12-12), each one latency + its page"
+    }
+  ]
+}

@@ -15,7 +15,8 @@ import { Capacitor } from '@capacitor/core';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import type { GroupKind, MediaFilterSupport, MediaFilters, MediaGroupRef, MediaPage, MediaPhoto, MediaPost, MediaPostDetail, MediaSort, MediaStream, PostFilter } from '../../core/media/contract.ts';
 import { openFilterSheet } from './filter-sheet.tsx';
-import { activeCount, fitTo, type FilterSections, formatDuration, lengthLabel, loadFilters, QUALITIES, qualityLabel, saveFilters, sectionsFor, summary } from './media-filters.ts';
+import { activeCount, fitTo, type FilterSections, formatDuration, lengthLabel, loadFilters, QUALITIES, qualityBadge, qualityLabel, saveFilters, sectionsFor, summary } from './media-filters.ts';
+import { longPressInfo, nativeSrc, playSrc, type QualityFacts, type QualityWatch, reportMeasured, watchQuality } from './play-quality.ts';
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { callCore } from '../capacitor-client.ts';
 import { TachiNative } from '../native/prelude.ts';
@@ -32,17 +33,19 @@ import { eroPlayerScript } from '../ero-player/lazy.ts';
 import type { EroPlayerUi } from '../ero-player/entry.ts';
 import { bufferedAhead, guardStarvation, type StarveGuard } from './starve-guard.ts';
 import { startDownloadsCleanup } from './download-measure.ts';
-import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownloadFinished, retryFailedDownload, watchDownload } from './download-queue.ts';
+import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownloadFinished, onDownloadMeasured, retryFailedDownload, watchDownload } from './download-queue.ts';
 import { clearDownloadProblems, dismissFailed, downloadProblems, failedDownloads, findProblem, PROBLEMS_CHANGED, problemDetailOf, problemsText, recordDownloadProblem } from './download-problems.ts';
 import { closeProblemToast, copyToClipboard, failedSectionHtml, problemListHtml, problemText, problemToast } from './download-problems-ui.ts';
 import { decorateTile, type DownloadFileInfo, drawCard, ensureDownloadsStyle, headHtml, wireHead, wireLongPress } from './downloads-ui.ts';
 import { smoothMotionOn } from '../native/smooth-motion.ts';
 import { watchEroImmersive } from './ero-immersive.ts';
 import { prefetchLevel } from '../net-policy.ts';
-import { trackStill, whenStill } from '../scroll-still.ts';
 import { tileBackground, tileBox, tileImageUrl, tileImagesOn } from '../tile-image.ts';
+import { type CardGenre, genreCard, genreCardSkels, GENRE_CARD_WAIT_CSS } from '../genre-cards/ero-card.ts';
+import { genreArt as loadGenreArt, genreCardsScript } from '../genre-cards/lazy.tsx';
 import { eroTasteScript } from '../ero-taste/lazy.ts';
 import { checkLiked, drawHeart, isLiked, leanFeed, likeKey, loadLikeCount, noteLiked, onLikes, tasteReady, toggleLike } from './likes.ts';
+import { bestAspect, learnAspect } from './aspect.ts';
 
 export { clock, peekStart, resumeAt, shortDate } from './media-time.ts';
 
@@ -191,6 +194,10 @@ async function downloadPost(source: MediaSourceInfo, post: MediaPost, d: MediaPo
 }
 // Every screen showing Downloads redraws when a post lands (also posts the queue resumed after a restart).
 onDownloadFinished(() => {
+  for (const w of downloadWatchers) w();
+});
+// …and again once its videos were measured (the quality pill), which now runs beside the queue.
+onDownloadMeasured(() => {
   for (const w of downloadWatchers) w();
 });
 
@@ -390,7 +397,6 @@ const CSS = `
 .tn-m-chip.tn-m-chip{flex:none;min-height:34px;padding:0 14px;border-radius:17px;background:var(--bg-grouped-2);color:var(--label);font-size:var(--fs-subhead,15px);white-space:nowrap}
 .tn-m-chip.tn-m-chip{transition:opacity .15s,transform .15s var(--ease-ios)}
 .tn-m-chip.tn-m-chip:active{opacity:.6;transform:scale(.96)}
-.tn-m-chipn{margin-left:6px;color:var(--label-2);font-size:var(--fs-footnote,13px)}
 .tn-m-chip.tn-m-chip.on{background:var(--tint);color:var(--on-tint);font-weight:600}
 .tn-m-shelf{display:flex;gap:10px;overflow-x:auto;margin:0 -16px;padding:4px 16px 2px;scroll-padding-inline:16px;scrollbar-width:none;scroll-snap-type:x proximity}
 .tn-v [data-shelves]>.sec{padding-left:0;padding-right:0}
@@ -429,6 +435,10 @@ const CSS = `
 /* The poster and the video sit in the same box (the video's shape once known, --ar), so nothing jumps at the start. */
 .tn-m-slide>img,.tn-m-slide>video{position:absolute;inset:0;margin:auto;width:100%;height:100%;object-fit:contain;background:#000}
 .tn-m-slide.has-ar>img,.tn-m-slide.has-ar>video{width:min(100cqw,calc(100cqh * var(--ar)));height:min(100cqh,calc(100cqw / var(--ar)));object-fit:contain}
+/* Over a reel, toasts sit under its top bar, never over the caption and the Like / Save buttons. */
+body:has(.tn-m-feedv.is-open) .toast-host{top:calc(var(--safe-top) + 56px);bottom:auto}
+/* The poster fills the frame the video will have (a cover of another shape never shows its own shape first). */
+.tn-m-slide.has-ar>img{object-fit:cover}
 /* Fill (the default; a pinch or the ERO setting picks Fit): the whole screen edge to edge, cropped. */
 .tn-m-slide.fill-img>img,.tn-m-slide.fill-vid>video{width:100%;height:100%;object-fit:cover}
 .tn-m-slide>img{transition:opacity .2s}
@@ -503,17 +513,16 @@ const CSS = `
 .tn-m-empty{padding:64px 28px 48px;text-align:center;color:var(--label-2);font-size:var(--fs-subhead,15px);line-height:1.35;text-wrap:balance}
 .tn-m-empty .tn-m-eic{display:flex;justify-content:center;margin-bottom:14px;color:var(--label-3)}
 .tn-m-empty b{display:block;color:var(--label);font-size:22px;font-weight:700;margin-bottom:8px}
-.tn-m-cats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px}
-.tn-m-cat.tn-m-cat{display:flex;flex-direction:column;align-items:flex-start;gap:2px;padding:12px;border-radius:12px;background:var(--fill-secondary,rgba(120,120,128,.16));color:var(--label);text-align:left}
-.tn-m-cat b{font-size:15px;font-weight:600}
-.tn-m-cat span{font-size:12px;color:var(--label-secondary)}
-.tn-m-player{position:relative;margin:4px -16px 0;background:#000;aspect-ratio:16/9;overflow:hidden}
+.tn-m-player{position:relative;margin:4px -16px 0;background:#000;aspect-ratio:var(--par,16/9);overflow:hidden;container-type:size}
 .tn-m-player.is-full{position:fixed;inset:0;margin:0;aspect-ratio:auto;z-index:130}
 .tn-m-pctl{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:flex-end;gap:8px;padding:18px 8px calc(4px + var(--pad-b,0px));background:linear-gradient(transparent,rgba(0,0,0,.6));color:#fff;transition:opacity .2s}
 .tn-m-player.is-full .tn-m-pctl{--pad-b:env(safe-area-inset-bottom);padding-left:max(8px,env(safe-area-inset-left));padding-right:max(8px,env(safe-area-inset-right))}
 .tn-m-player.is-bare .tn-m-pctl{opacity:0;pointer-events:none}
 .tn-m-pctl .tn-m-fprev{bottom:calc(100% + 6px)}
 .tn-m-pctl.tn-m-pctl button{width:36px;height:36px;margin-bottom:2px;flex:none;border-radius:18px;display:flex;align-items:center;justify-content:center;color:#fff;background:rgba(0,0,0,.35)}
+/* 44 pt touch targets around the 36 pt circles; Like and Save sit in the page's bar until full screen (no twins). */
+.tn-m-pctl button,.tn-m-fbar button{position:relative}.tn-m-pctl button::after,.tn-m-fbar button::after{content:'';position:absolute;inset:-4px}
+.tn-m-player:not(.is-full) .tn-m-pctl :is([data-plike],[data-psave],[data-xsave]){display:none}
 .tn-m-pseek{flex:1;min-width:0;height:56px;box-sizing:border-box;padding-bottom:6px;display:flex;align-items:flex-end;touch-action:none}
 .tn-m-pseek input{flex:1;min-width:0;margin:0;accent-color:#fff;height:28px;pointer-events:none}
 .tn-m-pctl .t{font-size:12px;line-height:16px;margin-bottom:12px;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -522,6 +531,10 @@ const CSS = `
 .tn-m-seek.r{right:12%}
 @keyframes tn-m-fade{0%{opacity:0}15%{opacity:1}70%{opacity:1}100%{opacity:0}}
 .tn-m-player video,.tn-m-player img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+/* The poster fills the frame the video will have (--ear), so the first frame lands exactly on it; then it fades. */
+.tn-m-player>img{margin:auto;width:min(100cqw,calc(100cqh * var(--ear,1.7778)));height:min(100cqh,calc(100cqw / var(--ear,1.7778)));object-fit:cover;transition:opacity .2s}
+.tn-m-player>img.is-gone{opacity:0}
+.tn-m-player.is-full.fill-img>img{width:100%;height:100%}
 .tn-m-player .msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:10px;color:#fff;font-size:var(--fs-footnote);text-align:center;padding:16px;pointer-events:none}
 .tn-m-player .msg :is(button,a){pointer-events:auto}
 .tn-m-player .spin{width:28px;height:28px;border-radius:50%;border:3px solid rgba(255,255,255,.25);border-top-color:#fff;animation:tn-m-spin .8s linear infinite}
@@ -533,21 +546,6 @@ const CSS = `
 .tn-m-ph.tn-m-ph{transition:opacity .15s}
 .tn-m-ph.tn-m-ph:active{opacity:.7}
 .tn-m-ph.tn-m-ph img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity .25s;pointer-events:none}
-.tn-m-viewer{position:fixed;inset:0;z-index:120;background:#000;color:#fff;opacity:0;transition:opacity .2s}
-.tn-m-vlist{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;scrollbar-width:none}
-.tn-m-vlist::-webkit-scrollbar{display:none}
-.tn-m-vcol{width:100%;padding:calc(var(--safe-top) + 52px) 0 calc(var(--safe-bottom) + 24px)}
-.tn-m-vcol.is-zoomed{width:200%}
-.tn-m-vph{position:relative;width:100%;background:#0b0b0d}
-.tn-m-vph+.tn-m-vph{margin-top:2px}
-.tn-m-vph img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0;transition:opacity .2s;-webkit-user-drag:none;user-select:none;-webkit-touch-callout:none}
-.tn-m-vph img.is-in{opacity:1}
-.tn-m-viewer.is-open{opacity:1}
-.tn-m-vbar{position:absolute;left:0;right:0;top:0;display:flex;align-items:center;justify-content:space-between;padding:calc(var(--safe-top) + 4px) max(8px,var(--safe-right)) 10px max(8px,var(--safe-left));
-  background:linear-gradient(rgba(0,0,0,.55),transparent);transition:opacity .2s;z-index:2}
-.tn-m-viewer.chrome-off .tn-m-vbar{opacity:0;pointer-events:none}
-.tn-m-vbar button{min-width:44px;min-height:44px;display:flex;align-items:center;justify-content:center;color:#fff;background:transparent;border:0}
-.tn-m-vbar .n{font-size:15px;font-variant-numeric:tabular-nums}
 .tn-m-peek{position:fixed;inset:0;z-index:130;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;
   background:rgba(0,0,0,.45);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);opacity:0;transition:opacity .18s;pointer-events:none}
 .tn-m-peek.is-open{opacity:1}
@@ -582,8 +580,10 @@ function ensureStyle(): void {
   if (styled) return;
   styled = true;
   const s = document.createElement('style');
-  s.textContent = CSS;
+  s.textContent = CSS + GENRE_CARD_WAIT_CSS;
   document.head.append(s);
+  // Genre cards' look and pictures (ui-genre-cards.js): ready before the first genre screen draws.
+  genreCardsScript.prefetch();
   // Full-screen player, photo viewer and Watch feed hide the status bar (ero-immersive.ts).
   watchEroImmersive();
   // Tile bookmarks: handled before the tile's own tap/hold (capture phase), so a tap saves and never opens.
@@ -912,7 +912,7 @@ function trimRelayCache(): void {
 }
 
 /** Points `el` at `url`: straight from the site, or through the core for sources that need headers. */
-function setImage(el: HTMLImageElement, url: string, sourceId: string | undefined): void {
+export function setImage(el: HTMLImageElement, url: string, sourceId: string | undefined): void {
   if (!sourceId) {
     el.src = url;
     return;
@@ -1252,7 +1252,7 @@ async function restoreGalleries(): Promise<void> {
         if (!src) break;
         if (e.t === 'source') openSource(src);
         else if (e.t === 'group') openGroup(src, e.group);
-        else openPost(src, e.post);
+        else openPost(src, e.post, { autoplay: false });
       }
     }
   } finally {
@@ -1301,6 +1301,15 @@ function tileImg(url: string | undefined, source: MediaSourceInfo | undefined, r
   const back = relay ? ` data-core-fallback="${esc(url)}" data-sid="${esc(relay)}"` : ` data-fallback="${esc(url)}" referrerpolicy="no-referrer"`;
   return `<img src="${esc(tile)}"${back} alt="" loading="lazy" decoding="async" data-fade>`;
 }
+
+/** Genre cards (genre-card.ts) under `root` get their pictures as they near the screen. */
+export function genreArt(root: ParentNode): void {
+  loadGenreArt(root, (host, cover, sid) => {
+    host.innerHTML = img(cover, '', relayOf(sources?.find((x) => x.id === sid) ?? ({ id: sid } as MediaSourceInfo)));
+    fadeIn(host);
+  });
+}
+export { genreCard, type CardGenre };
 
 function img(url: string | undefined, alt = '', relay?: string): string {
   if (!url) return '';
@@ -1659,7 +1668,7 @@ function postTile(p: MediaPost, resume?: number, source?: MediaSourceInfo): stri
   // A video the list shows no length for: the tile asks the core for it once it comes on screen (lengthWatch).
   const needLen = source && p.hasVideo && len === undefined && !noLengths.has(source.id) ? ` data-lsid="${esc(source.id)}"` : '';
   const needHeight = source && p.hasVideo && p.height === undefined && !noHeights.has(source.id) ? ` data-hsid="${esc(source.id)}"` : '';
-  const q = qualityLabel(p.height);
+  const q = qualityBadge(p.height, p.soft);
   // Videos: the length (and quality) pill says "video" already; the play pill shows only when neither is known.
   const meta = q || len !== undefined ? `<span class="tn-m-meta">${q ? `<b>${q}</b>` : ''}${len !== undefined ? `<span>${formatDuration(len)}</span>` : ''}</span>` : '';
   // Photos (or a post with videos and photos): the photo pill with the count; a count beside a play icon read as "5 videos".
@@ -2451,7 +2460,8 @@ function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, Group
         openFeed(ctx.source, fc.title, fc.load, { posts: vids, index: Math.max(0, vids.findIndex((x) => x.id === post.id)), nextPage: fc.nextPage, hasNext: fc.hasNext, ...ret });
         return;
       }
-      openPost(ctx.source, post, { autoplay: post.hasVideo && !isBoth(post) });
+      // A photo+video post opens its page and plays its video at once (one tap to watch; photos below).
+      openPost(ctx.source, post);
       return;
     }
     const g = t.closest<HTMLElement>('[data-group]');
@@ -3219,6 +3229,8 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       });
   });
   let video: HTMLVideoElement | null = null;
+  /** The playing video's quality watch (play-quality.ts): top version, fallback, the long-press info line. */
+  let quality: QualityWatch | null = null;
   /** Which of the post's videos `video` is: only the first one's position is the post's resume point. */
   let videoIndex = -1;
   /** Where that video started: a few seconds must actually be watched before it counts as progress. */
@@ -3284,8 +3296,11 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     v.load();
   });
 
+  // The box takes the video's shape when the tap opens the post (learned / the source's usual / 16:9) and keeps it: the
+  // page never moves under the player. The poster fills the frame the video will have; the video fits the box.
+  const ear = bestAspect(source.id, post.id, 0, 16 / 9);
   const playerHtml = (cover?: string): string =>
-    `<div class="tn-m-player" data-player>${cover ? (relayOf(source) ? img(cover, '', relayOf(source)) : `<img src="${esc(cover)}" alt="" referrerpolicy="no-referrer">`) : ''}<div class="msg"><span class="spin"></span></div></div>`;
+    `<div class="tn-m-player" data-player style="--par:${Math.max(0.8, Math.min(2.4, ear)).toFixed(4)};--ear:${ear.toFixed(4)}">${cover ? (relayOf(source) ? img(cover, '', relayOf(source)) : `<img src="${esc(cover)}" alt="" referrerpolicy="no-referrer">`) : ''}<div class="msg"><span class="spin"></span></div></div>`;
 
   p.body.innerHTML = `${post.hasVideo ? playerHtml(post.cover) : ''}<h2 class="tn-m-title" data-big-title>${esc(post.title)}</h2><div class="tn-m-pmeta">${esc(shortDate(post.date))}</div><div data-detail>${'<div class="tn-m-grid g3">' + '<span class="tn-m-ph skel"></span>'.repeat(9) + '</div>'}</div>`;
   watchRelayed(p.body);
@@ -3312,7 +3327,8 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     const msg = box.querySelector('.msg') ?? box.appendChild(Object.assign(document.createElement('div'), { className: 'msg' }));
     msg.innerHTML = '<span class="spin"></span>';
     try {
-      const s = await callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref });
+      // kept: the last address looked up while its link is good (the rescue below asks fresh).
+      const s = await callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref, kept: true });
       if (closed || !box.isConnected || token !== playToken) return; // left, or a newer pick won
       dropPreview(box);
       for (const old of box.querySelectorAll('video')) {
@@ -3347,13 +3363,19 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       el.addEventListener('timeupdate', () => save());
       el.addEventListener('pause', () => save(true));
       el.addEventListener('ended', () => save(true));
+      // Starts on the stream's top version; its real size goes to the core (play-quality.ts).
+      quality?.stop();
+      const watch = watchQuality(el, s, { sourceId: source.id, postId: post.id, index, ...(((post.height ?? detail.height) !== undefined) ? { claimed: post.height ?? detail.height } : {}), base: pageUrl, onFacts: (f) => adoptFacts(source.id, post.id, f) });
+      quality = watch;
+      watches.set(el, { watch, stream: s });
       // Recovery chain (video-rescue.ts): the error shows only once every route failed.
       const rescue = rescueVideo({
         v: el,
         sourceId: source.id,
         postId: post.id,
         stream: s,
-        pageUrl,
+        pageUrl: (st) => watch.pick(st),
+        quality: watch,
         fresh: () => callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref }),
         wanted: () => !closed && video === el && el.isConnected,
         spin: () => {
@@ -3367,28 +3389,50 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         },
         native: (st) =>
           upscaleOn()
-            .then((upscale) => playNative({ url: st.url, headers: st.headers ?? {}, startAt: el.currentTime, upscale, ...(st.retag ? { retag: true } : {}) }))
+            .then((upscale) => playNative({ ...nativeSrc(st), headers: st.headers ?? {}, startAt: el.currentTime, upscale, ...(st.retag ? { retag: true } : {}) }, { sourceId: source.id, postId: post.id, index, stream: st }))
             .then(() => undefined),
       });
-      // A starving buffer pauses cleanly with the spinner (never a slow-motion picture), plays on at 3 s ahead.
+      // A starving buffer pauses cleanly with the spinner (never a slow-motion picture), plays on at 3 s ahead; on the
+      // top version, stalls that keep coming switch to the player's own pick.
       guardStarvation(el, {
         wanted: () => !closed && video === el && el.isConnected,
         onHold: () => {
           msg.innerHTML = '<span class="spin"></span>';
           box?.append(msg);
+          watch.noteHold();
         },
         onResume: () => msg.remove(),
       });
-      el.src = pageUrl(s) ?? s.url;
-      box.querySelector('img')?.remove();
+      el.src = playSrc(s, pageUrl) ?? s.url;
+      // The poster stays over the video until its first frame, then fades (no black frame, no jump).
+      const poster = box.querySelector('img');
+      if (poster) {
+        const off = (): void => {
+          poster.classList.add('is-gone');
+          window.setTimeout(() => poster.remove(), 220);
+        };
+        el.addEventListener('playing', off, { once: true });
+        el.addEventListener('seeked', () => el.readyState >= 2 && off(), { once: true });
+      }
+      el.addEventListener('loadedmetadata', () => learnAspect(source.id, post.id, index, el.videoWidth, el.videoHeight));
+      el.addEventListener('resize', () => learnAspect(source.id, post.id, index, el.videoWidth, el.videoHeight));
       box.prepend(el);
       wireControls(box, el);
+      if (!box.dataset.qinfo) {
+        box.dataset.qinfo = '1';
+        longPressInfo(box, () => (video && box?.contains(video) ? quality : null));
+      }
       video = el;
       videoIndex = index;
       videoFrom = start;
       if (autoplay) {
         rescue.arm(8000);
-        void el.play().catch(() => msg.remove());
+        // Sound per the last choice; a system that wants a tap for sound plays it muted (the sound button shows it).
+        void el.play().catch((err: unknown) => {
+          if ((err as { name?: string }).name !== 'NotAllowedError' || el.muted) return void msg.remove();
+          el.muted = true;
+          void el.play().catch(() => msg.remove());
+        });
       } else msg.remove();
     } catch (err) {
       if (closed || token !== playToken) return;
@@ -3431,6 +3475,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
     };
     drawMute();
     drawFull();
+    el.addEventListener('volumechange', drawMute);
     let dragging = false;
     el.addEventListener('timeupdate', () => {
       if (dragging || !Number.isFinite(el.duration) || el.duration <= 0) return;
@@ -3509,7 +3554,8 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         }
         const wasPlaying = !el.paused;
         el.pause();
-        void playNative({ url: el.currentSrc, headers: {}, startAt: el.currentTime, upscale })
+        const wq = watches.get(el);
+        void playNative({ url: el.currentSrc, headers: {}, startAt: el.currentTime, upscale, ...(currentQuality(el) ? { quality: currentQuality(el) } : {}) }, wq ? { sourceId: source.id, postId: post.id, index: Math.max(0, videoIndex), stream: wq.stream } : undefined)
           .then((r) => {
             if (r.position > 0) el.currentTime = r.position;
             if (wasPlaying) void el.play().catch(() => undefined);
@@ -3587,7 +3633,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       // While it plays, the native player reports its position every few seconds (a kill mid-video keeps it).
       const sub = TachiNative.addListener('galleryVideoProgress', record).catch(() => null);
       void upscaleOn()
-        .then((upscale) => playNative({ url: s.url, headers: s.headers ?? {}, startAt: from, upscale, ...(s.retag ? { retag: true } : {}) }))
+        .then((upscale) => playNative({ ...nativeSrc(s), headers: s.headers ?? {}, startAt: from, upscale, ...(s.retag ? { retag: true } : {}) }, { sourceId: source.id, postId: post.id, index, stream: s }))
         .then((r) => {
           from = resumeAt(r.position, r.duration);
           record(r);
@@ -3605,9 +3651,13 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
 
   const draw = (d: PostDetail): void => {
     const host = p.body.querySelector('[data-detail]') as HTMLElement;
-    const chips = d.groups.length
-      ? `<div class="tn-m-chips">${d.groups.map((g) => `<button type="button" class="tn-m-chip${d.following.includes(`${g.kind}|${g.id}`) ? ' on' : ''}" data-group="${esc(g.kind)}|${esc(g.id)}">${esc(g.name)}</button>`).join('')}</div>`
-      : '';
+    // People as chips; genres as picture cards (genre-card.ts), each the genre's newest post on this source.
+    const people = d.groups.filter((g) => g.kind !== 'genre');
+    const genres = d.groups.filter((g) => g.kind === 'genre');
+    const on = (g: MediaGroupRef): boolean => d.following.includes(`${g.kind}|${g.id}`);
+    const chips = `${people.length ? `<div class="tn-m-chips">${people.map((g) => `<button type="button" class="tn-m-chip${on(g) ? ' on' : ''}" data-group="${esc(g.kind)}|${esc(g.id)}">${esc(g.name)}</button>`).join('')}</div>` : ''}${
+      genres.length ? `<div class="tn-m-genrow" data-post-genres>${genres.map((g) => genreCard({ name: g.name, sources: [{ sourceId: source.id, group: g }] }, { attrs: `data-group="${esc(g.kind)}|${esc(g.id)}"`, ...(on(g) ? { sub: 'Following' } : {}) })).join('')}</div>` : ''
+    }`;
     // Several videos: one preview each (tap = watch it in the swipe feed, then swipe through the others).
     const vtile = (v: MediaPostDetail['videos'][number], i: number): string =>
       `<button type="button" class="tn-m-tile" data-vtile="${i}" aria-label="${esc(v.title || `Video ${i + 1}`)}">${img(v.poster ?? d.cover, '', relayOf(source))}${lengthOf(v) !== undefined ? `<span class="tn-m-meta"><span>${formatDuration(lengthOf(v) as number)}</span></span>` : `<span class="tn-m-badge">${icon('play.fill', 11)}</span>`}<span class="tn-m-cap">${esc(v.title || `Video ${i + 1}`)}</span></button>`;
@@ -3623,6 +3673,7 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
         : emptyHtml('Nothing to Show', 'This post has no photos or videos the app can open.');
     // Who and what (people, genres) right under the title, then the clips, then the photos.
     host.innerHTML = `${chips}${vids}${photos}`;
+    genreArt(host);
     const vgrid = host.querySelector<HTMLElement>('[data-vtiles]');
     const vmore = host.querySelector<HTMLElement>('[data-vtiles-more]');
     if (vgrid && vmore) {
@@ -3717,7 +3768,10 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
       drawSave();
       if (!d.videos.length) p.body.querySelector('[data-player]')?.remove();
       draw(d);
-      if (d.videos.length) void playVideo(0, opts.autoplay === true, opts.startAt);
+      // One tap to watch: a post with a video plays it as the page opens (a restored screen waits for a tap).
+      if (d.videos.length) void playVideo(0, opts.autoplay ?? true, opts.startAt);
+      // Photos: the viewer's script loads while the page is read (a tap on a photo opens it at once).
+      if (d.photos.length) eroPlayerScript.prefetch(400);
     } catch (err) {
       if (closed) return;
       p.body.querySelector('[data-player]')?.remove();
@@ -3764,161 +3818,9 @@ export function openPost(source: MediaSourceInfo, post: MediaPost, opts: { autop
 // ---------------------------------------------------------------------------------------------------------------
 // Photo viewer
 
-export const MAX_ZOOM = 4;
-
+/** The photo viewer (one full-width column; ero-player chunk, src/ui/ero-player/viewer.ts): loaded as a post opens. */
 export function openViewer(photos: MediaPhoto[], start: number, relay?: string): void {
-  ensureStyle();
-  const root = document.createElement('div');
-  root.className = 'tn-m-viewer';
-  root.setAttribute('role', 'dialog');
-  root.setAttribute('aria-modal', 'true');
-  root.setAttribute('aria-label', 'Photos');
-  // One full-width column at full quality: scroll down for the next photo (the post's 3-wide grid is the overview).
-  root.innerHTML = `<div class="tn-m-vlist"><div class="tn-m-vcol">${photos
-    .map((ph, i) => {
-      const ar = ph.width && ph.height ? `aspect-ratio:${ph.width}/${ph.height}` : 'min-height:70vh';
-      return `<div class="tn-m-vph" data-i="${i}" style="${ar}"><img data-src="${esc(ph.url)}" alt="Photo ${i + 1}" decoding="async" referrerpolicy="no-referrer"></div>`;
-    })
-    .join('')}</div></div><div class="tn-m-vbar"><button type="button" data-close aria-label="Close">${icon('xmark', 22)}</button><span class="n" aria-live="polite"></span><span style="width:44px"></span></div>`;
-  document.body.append(root);
-  const list = root.querySelector('.tn-m-vlist') as HTMLElement;
-  trackStill(list);
-  const col = root.querySelector('.tn-m-vcol') as HTMLElement;
-  const counter = root.querySelector('.n') as HTMLElement;
-  const boxes = [...col.querySelectorAll<HTMLElement>('.tn-m-vph')];
-  let index = Math.max(0, Math.min(start, photos.length - 1));
-  let zoomed = false;
-  /** Photos more than this far from the one on screen are unloaded again (a 400-photo set stays light). */
-  const KEEP = 8;
-  const loaded = new Set<number>();
-
-  const load = (i: number): void => {
-    const box = boxes[i];
-    const im = box?.querySelector<HTMLImageElement>('img[data-src]');
-    if (!box || !im || loaded.has(i)) return;
-    loaded.add(i);
-    const url = im.dataset.src as string;
-    im.removeAttribute('data-src');
-    im.addEventListener(
-      'load',
-      () => {
-        im.classList.add('is-in');
-        if (!im.naturalWidth || !im.naturalHeight || box.style.aspectRatio) return;
-        // Height known only now: keep the photo on screen where it is when one above it grows. Above the screen it
-        // waits until the list is still (scroll-still.ts: the scrollTop write would stop a fling).
-        whenStill(list, box, () => {
-          if (!root.isConnected || box.style.aspectRatio) return;
-          const before = box.offsetHeight;
-          box.style.minHeight = '';
-          box.style.aspectRatio = `${im.naturalWidth}/${im.naturalHeight}`;
-          if (box.offsetTop + before <= list.scrollTop) list.scrollTop += box.offsetHeight - before;
-        });
-      },
-      { once: true },
-    );
-    setImage(im, url, relay);
-  };
-  const unloadFar = (): void => {
-    for (const i of [...loaded]) {
-      if (Math.abs(i - index) <= KEEP) continue;
-      const im = boxes[i]?.querySelector('img');
-      const ph = photos[i];
-      if (im && ph) {
-        im.removeAttribute('src');
-        im.classList.remove('is-in');
-        im.dataset.src = ph.url;
-      }
-      loaded.delete(i);
-    }
-  };
-  const io = new IntersectionObserver(
-    (entries) => {
-      for (const e of entries) if (e.isIntersecting) load(Number((e.target as HTMLElement).dataset.i));
-    },
-    { root: list, rootMargin: '150% 0px 150% 0px' },
-  );
-  for (const b of boxes) io.observe(b);
-
-  /** The photo crossing the middle of the screen. */
-  const current = (): number => {
-    const mid = list.scrollTop + list.clientHeight / 2;
-    let lo = 0;
-    let hi = boxes.length - 1;
-    while (lo < hi) {
-      const m = (lo + hi + 1) >> 1;
-      if ((boxes[m] as HTMLElement).offsetTop <= mid) lo = m;
-      else hi = m - 1;
-    }
-    return lo;
-  };
-  const update = (): void => {
-    const i = current();
-    if (i !== index) {
-      index = i;
-      unloadFar();
-    }
-    counter.textContent = `${index + 1} / ${photos.length}`;
-  };
-  let raf = 0;
-  list.addEventListener(
-    'scroll',
-    () => {
-      if (!raf)
-        raf = requestAnimationFrame(() => {
-          raf = 0;
-          update();
-        });
-    },
-    { passive: true },
-  );
-  requestAnimationFrame(() => {
-    load(index);
-    list.scrollTop = index === 0 ? 0 : (boxes[index] as HTMLElement).offsetTop - 52;
-    update();
-    root.classList.add('is-open');
-    root.querySelector<HTMLElement>('[data-close]')?.focus({ preventScroll: true });
-  });
-  const onResize = (): void => {
-    list.scrollTop = index === 0 ? 0 : (boxes[index] as HTMLElement).offsetTop - 52;
-  };
-  window.addEventListener('resize', onResize);
-
-  const close = (): void => {
-    io.disconnect();
-    cancelAnimationFrame(raf);
-    root.classList.remove('is-open');
-    root.inert = true;
-    setTimeout(() => root.remove(), 200);
-    document.removeEventListener('keydown', onKey);
-    window.removeEventListener('resize', onResize);
-  };
-  const onKey = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape') close();
-  };
-  document.addEventListener('keydown', onKey);
-  root.querySelector('[data-close]')?.addEventListener('click', close);
-
-  // Tap: show/hide the bar. Double tap: 2x zoom at the tapped point (pan with a finger), again to go back.
-  let lastTap = 0;
-  let tapTimer = 0;
-  root.addEventListener('click', (ev) => {
-    if ((ev.target as Element).closest('.tn-m-vbar')) return;
-    const now = Date.now();
-    if (now - lastTap < 300) {
-      clearTimeout(tapTimer);
-      lastTap = 0;
-      const r = list.getBoundingClientRect();
-      const fx = (list.scrollLeft + ev.clientX - r.left) / Math.max(1, col.offsetWidth);
-      const fy = (list.scrollTop + ev.clientY - r.top) / Math.max(1, col.offsetHeight);
-      zoomed = !zoomed;
-      col.classList.toggle('is-zoomed', zoomed);
-      list.scrollLeft = fx * col.offsetWidth - (ev.clientX - r.left);
-      list.scrollTop = fy * col.offsetHeight - (ev.clientY - r.top);
-      return;
-    }
-    lastTap = now;
-    tapTimer = window.setTimeout(() => root.classList.toggle('chrome-off'), 300);
-  });
+  void eroPlayerScript.load().then((ui) => ui.openViewer(photos, start, relay), (err: unknown) => toast(errText(err), true));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -3943,6 +3845,9 @@ interface GenrePayload {
 let genreCache: Promise<GenrePayload> | null = null;
 /** The last list received (kept across invalidations: its version lets the core answer "unchanged"). */
 let genreHeld: GenrePayload | null = null;
+/** Every genre (the Genres screen's list), for Your Taste's genre cards. */
+export const genreEntries = (): Promise<GenreEntry[]> => genrePayload().then((r) => r.genres);
+
 function genrePayload(refresh = false): Promise<GenrePayload> {
   if (refresh || !genreCache) {
     const since = !refresh && genreHeld?.version ? genreHeld.version : undefined;
@@ -4010,15 +3915,17 @@ export function openGenres(pick?: GenreEntry): Panel {
   window.addEventListener(GENRES_CHANGED, reload);
   p.onClose(() => window.removeEventListener(GENRES_CHANGED, reload));
 
-  const chip = (g: GenreEntry): string =>
-    `<button type="button" class="tn-m-chip" data-genre="${esc(g.key)}"${g.aka?.length ? ` aria-label="${esc(g.name)}, also ${esc(g.aka.join(', '))}"` : ''}>${esc(g.name)}${g.sources.length > 1 ? ` <span style="opacity:.6">· ${g.sources.length}</span>` : ''}</button>`;
+  const chip = (g: GenreEntry): string => {
+    const sub = g.sources.length > 1 ? `${g.sources.length} sources` : undefined;
+    return genreCard(g, { attrs: `data-genre="${esc(g.key)}"`, ...(sub ? { sub } : {}), label: `${g.name}, genre${sub ? `, ${sub}` : ''}${g.aka?.length ? `, also ${g.aka.join(', ')}` : ''}` });
+  };
   /** Each bucket's matching genres (for "Show More") and how many are drawn. */
   const drawn = new Map<string, { rows: GenreRow[]; n: number }>();
   const block = (id: string, title: string, rows: GenreRow[]): string => {
     if (!rows.length) return '';
     const n = Math.min(rows.length, GENRE_CAP);
     drawn.set(id, { rows, n });
-    return `<div class="sec" style="padding-left:0;margin-top:14px">${esc(title)}</div><div class="tn-m-chips tn-m-fchips" data-gb="${id}">${rows
+    return `<div class="sec" style="padding-left:0;margin-top:14px">${esc(title)}</div><div class="tn-m-gens" data-gb="${id}">${rows
       .slice(0, n)
       .map((r) => chip(r.g))
       .join('')}</div>${rows.length > n ? `<button type="button" class="link" data-gmore="${id}" style="margin-top:8px">Show More (${rows.length - n} more)</button>` : ''}`;
@@ -4030,6 +3937,7 @@ export function openGenres(pick?: GenreEntry): Panel {
     if (!d || !box) return;
     const add = d.rows.slice(d.n, d.n + GENRE_CAP);
     box.insertAdjacentHTML('beforeend', add.map((r) => chip(r.g)).join(''));
+    genreArt(box);
     d.n += add.length;
     if (!btn) return;
     if (d.n >= d.rows.length) btn.remove();
@@ -4052,19 +3960,20 @@ export function openGenres(pick?: GenreEntry): Panel {
     // Categories first (about 30 umbrella tags over every source); never offered as a merge target.
     const catShown = pick ? [] : q ? cats.filter((c) => c.name.toLowerCase().includes(q)) : cats;
     const catHtml = catShown.length
-      ? `<div class="sec" style="padding-left:0;margin-top:14px">Categories (${catShown.length})</div><div class="tn-m-cats">${catShown
-          .map((c) => `<button type="button" class="tn-m-cat" data-cat="${esc(c.key)}"><b>${esc(c.name)}</b><span>${c.members?.length ?? 0} genres · ${c.sources.length} ${c.sources.length === 1 ? 'source' : 'sources'}</span></button>`)
+      ? `<div class="sec" style="padding-left:0;margin-top:14px">Categories (${catShown.length})</div><div class="tn-m-gens is-2">${catShown
+          .map((c) => genreCard(c, { attrs: `data-cat="${esc(c.key)}"`, sub: `${c.members?.length ?? 0} genres · ${c.sources.length} ${c.sources.length === 1 ? 'source' : 'sources'}` }))
           .join('')}</div>`
       : '';
     host.innerHTML = anyShown || catShown.length
       ? `${catHtml}${block('every', `On Every Source (${everywhere.length})`, everywhere)}${block('several', `On Several Sources (${several.length})`, several)}${block('one', `On One Source (${single.length})`, single)}`
       : emptyHtml('No Genres', q ? `No genre matches "${query}".` : 'None of your gallery sources list genres yet.');
+    genreArt(host);
     const note = p.body.querySelector('[data-failed]') as HTMLElement;
     note.textContent = failedNames.length ? `Couldn't load genres from ${failedNames.join(', ')}.` : '';
   };
 
   const load = async (refresh: boolean): Promise<void> => {
-    p.body.innerHTML = `<div class="tn-m-search"><div class="search tn-m-sfield" role="search"><div class="search-box">${icon('magnifyingglass', 16, 'search-icon')}<input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search genres" placeholder="Search genres" value="${esc(query)}" data-search></div></div></div><p class="note" style="padding-left:0" data-failed></p><div data-genres><div class="tn-m-chips" style="flex-wrap:wrap">${'<span class="tn-m-chip skel" style="width:90px"></span>'.repeat(12)}</div></div>`;
+    p.body.innerHTML = `<div class="tn-m-search"><div class="search tn-m-sfield" role="search"><div class="search-box">${icon('magnifyingglass', 16, 'search-icon')}<input type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Search genres" placeholder="Search genres" value="${esc(query)}" data-search></div></div></div><p class="note" style="padding-left:0" data-failed></p><div data-genres><div class="tn-m-gens">${genreCardSkels(12)}</div></div>`;
     try {
       if (sources === null) await refreshMediaSources();
       const r = await genrePayload(refresh);
@@ -4198,9 +4107,9 @@ export function openGenre(genre: GenreEntry, start?: PostFilter): Panel {
     // A category: its genres as chips (most sources first), each opening that genre across every source.
     const members = (genre.members ?? []).slice().sort((a, b) => b.sources.length - a.sources.length || a.name.localeCompare(b.name));
     const memberHtml = members.length
-      ? `<div class="tn-m-chips" style="margin-top:10px">${members
+      ? `<div class="tn-m-genrow" data-members>${members
           .slice(0, 40)
-          .map((m) => `<button type="button" class="tn-m-chip" data-member="${esc(m.key)}">${esc(m.name)}${m.sources.length > 1 ? ` <span style="opacity:.6">· ${m.sources.length}</span>` : ''}</button>`)
+          .map((m) => genreCard(m, { attrs: `data-member="${esc(m.key)}"`, ...(m.sources.length > 1 ? { sub: `${m.sources.length} sources` } : {}) }))
           .join('')}</div>`
       : '';
     const gwatch = withIt.length ? `<button type="button" class="tn-m-wbtn" data-gwatch aria-label="Watch videos, swipe feed">${icon('play.fill', 14)}Watch</button>` : '';
@@ -4210,6 +4119,7 @@ export function openGenre(genre: GenreEntry, start?: PostFilter): Panel {
           `<section data-row="${i}"><div class="sec" style="display:flex;justify-content:space-between;align-items:center;padding-left:0;padding-right:0">${esc(x.source.name)}<button type="button" class="link" data-all="${i}">See All</button></div><div class="tn-m-shelf">${'<span class="tn-m-tile skel"></span>'.repeat(4)}</div></section>`,
       )
       .join('')}${without.length ? `<p class="note" style="padding-left:0;margin-top:18px">Not on ${esc(without.map((s) => s.name).join(', '))}.</p>` : ''}`;
+    genreArt(p.body);
     withIt.forEach((x, i) => {
       const section = p.body.querySelector(`[data-row="${i}"]`) as HTMLElement;
       const shelf = section.querySelector('.tn-m-shelf') as HTMLElement;
@@ -4346,7 +4256,7 @@ export function setReelsFit(v: ReelsFit): void {
   refitAll();
 }
 /** Boxes laid out by fitTall, with the shapes known so far (poster, video). */
-const fitBoxes = new Map<HTMLElement, { poster?: [number, number]; video?: [number, number] }>();
+const fitBoxes = new Map<HTMLElement, { poster?: [number, number]; video?: [number, number]; guess?: [number, number] }>();
 let fitWired = false;
 /**
  * A box's fill classes: `fill-vid` (the video fills the screen) only from the video's own size, never the poster's;
@@ -4359,13 +4269,57 @@ function applyFit(box: HTMLElement): void {
   const mode = videoFit();
   const forced = fillForced[orientation()] === true;
   const fits = (wh: [number, number] | undefined): boolean => !!wh && shouldFill(mode, wh[0], wh[1], window.innerWidth, window.innerHeight, forced);
-  box.classList.toggle('fill-vid', s.video ? fits(s.video) : mode === 'fill');
-  box.classList.toggle('fill-img', fits(s.video ?? s.poster));
+  box.classList.toggle('fill-vid', s.video ? fits(s.video) : s.guess ? fits(s.guess) : mode === 'fill');
+  // Locked (on screen, see lockFit): the poster keeps its place; only the video's own fill follows its real size.
+  if (box.dataset.arLock !== '2') box.classList.toggle('fill-img', fits(s.video ?? s.guess ?? s.poster));
+}
+/**
+ * The shape a box takes before anything has loaded: the video's learned shape, its stream's, or its source's usual
+ * (aspect.ts). The poster then fills that frame instead of setting its own shape.
+ */
+function fitGuess(box: HTMLElement, ar: number | undefined): void {
+  if (!ar) return;
+  const s = fitBoxes.get(box) ?? {};
+  fitBoxes.set(box, s);
+  if (s.video) return;
+  s.guess = [ar, 1];
+  box.style.setProperty('--ar', ar.toFixed(5));
+  box.classList.add('has-ar');
+  applyFit(box);
+}
+/**
+ * A reel on screen keeps its frame (owner: "it reformats"): a video whose real shape arrives after this only fits
+ * inside the frame (bars), never resizes it. Its shape is learned, so the next time the frame is right from the start.
+ */
+function lockFit(box: HTMLElement): void {
+  if (!box.dataset.arLock) box.dataset.arLock = '1';
+}
+/**
+ * Whether a held frame (shape `held`) still shows a video of shape `real` at the size its own frame would give: it
+ * fills the slide anyway, or its own frame fits inside the held one. Otherwise (a tall video in a wide frame) the
+ * picture would shrink, so the frame takes the video's shape once.
+ */
+function holdsFrame(box: HTMLElement, held: number, real: number, s: { video?: [number, number] }): boolean {
+  if (s.video && shouldFill(videoFit(), s.video[0], s.video[1], window.innerWidth, window.innerHeight, fillForced[orientation()] === true)) return true;
+  const W = box.clientWidth;
+  const H = box.clientHeight;
+  if (!W || !H) return true;
+  const fit = (ar: number): [number, number] => (ar < W / H ? [H * ar, H] : [W, W / ar]);
+  const [hw, hh] = fit(held);
+  const [rw, rh] = fit(real);
+  return hw + 1 >= rw && hh + 1 >= rh;
 }
 function refitAll(): void {
-  for (const box of [...fitBoxes.keys()]) {
+  for (const [box, s] of [...fitBoxes]) {
     if (!box.isConnected) fitBoxes.delete(box);
-    else applyFit(box);
+    else {
+      // Turned or pinched: everything is laid out again anyway, so a held frame takes the video's real shape now.
+      if (box.dataset.arLock === '2' && s.video) {
+        box.dataset.arLock = '1';
+        box.style.setProperty('--ar', (s.video[0] / s.video[1]).toFixed(5));
+      }
+      applyFit(box);
+    }
   }
 }
 /**
@@ -4375,7 +4329,7 @@ function refitAll(): void {
  * loadedmetadata for some streams and fills it in later with `resize`; a quality switch changes it mid-stream).
  * Fill/fit classes follow (applyFit), recomputed on rotation and resize.
  */
-function fitTall(media: HTMLVideoElement | HTMLImageElement, box: HTMLElement): void {
+function fitTall(media: HTMLVideoElement | HTMLImageElement, box: HTMLElement, learn?: [sourceId: string, postId: string, index: number]): void {
   if (!fitWired) {
     fitWired = true;
     window.addEventListener('resize', refitAll);
@@ -4391,9 +4345,17 @@ function fitTall(media: HTMLVideoElement | HTMLImageElement, box: HTMLElement): 
       if (s.video?.[0] === w && s.video[1] === h) return;
       s.video = [w, h];
       box.dataset.arv = '1';
+      if (learn) learnAspect(learn[0], learn[1], learn[2], w, h);
+      const cur = Number(box.style.getPropertyValue('--ar'));
+      if (box.dataset.arLock && box.classList.contains('has-ar') && Math.abs(cur - w / h) > 0.02 && holdsFrame(box, cur, w / h, s)) {
+        // On screen with another shape that shows whole and full size inside the frame: the frame stays.
+        box.dataset.arLock = '2';
+        applyFit(box);
+        return;
+      }
     } else {
       s.poster = [w, h];
-      if (s.video) {
+      if (s.video || s.guess) {
         applyFit(box);
         return;
       }
@@ -4749,14 +4711,25 @@ export function openHidden(): Panel {
     const prefs = await callCore<{ hidden: typeof list }>('media.prefs').catch(() => ({ hidden: [] as typeof list }));
     list = prefs.hidden;
     const names = new Map((sources ?? []).map((s) => [s.id, s.name]));
+    // Hidden genres as cards (colour only: no picture of what was hidden), then people and series as rows.
+    const gens = list.map((h, i) => [h, i] as const).filter(([h]) => h.kind === 'genre');
+    const rows = list.map((h, i) => [h, i] as const).filter(([h]) => h.kind !== 'genre');
     p.body.innerHTML = list.length
-      ? `<div class="sec" style="padding-left:0">${list.length} hidden</div><div class="card">${list
+      ? `<div class="sec" style="padding-left:0">${list.length} hidden</div>${
+          gens.length
+            ? `<div class="tn-m-gens is-2" data-hidden-genres style="margin-bottom:16px">${gens
+                .map(([h, i]) => genreCard({ name: h.name }, { tag: 'div', label: `${h.name}, genre, hidden on every source`, extra: `<button type="button" class="tn-m-genbtn tap" data-unhide="${i}" aria-label="Unhide ${esc(h.name)}">Unhide</button>` }))
+                .join('')}</div>`
+            : ''
+        }${rows.length ? `<div class="card">${rows
           .map(
-            (h, i) =>
+            ([h, i]) =>
               `<div class="row"><span style="flex:1;min-width:0"><span style="display:block" class="ellipsis">${esc(h.name)}</span><span style="display:block;font-size:var(--fs-footnote,13px);color:var(--label-2)">${h.kind === 'genre' ? 'Genre · every source' : `${h.kind === 'person' ? 'Person' : 'Series'} · ${esc(names.get(h.sourceId ?? '') ?? 'removed source')}`}</span></span><button type="button" class="link" data-unhide="${i}">Unhide</button></div>`,
           )
-          .join('')}</div>`
+          .join('')}</div>` : ''}`
       : emptyHtml('Nothing Hidden', 'Hide a person or genre from its page (the ⋯ button). Their posts are left out of every list.');
+    // The genre's colour only: no picture of what the user chose to hide.
+    genreArt(p.body);
   };
   p.body.addEventListener('click', (ev) => {
     const b = (ev.target as Element).closest<HTMLElement>('[data-unhide]');
@@ -5340,6 +5313,11 @@ export function openWatch(): Panel | null {
   return openWatchAll(sources ?? []);
 }
 
+/** The ERO bar's Watch tab: my For You feed (ero-taste chunk), every source ranked by my likes. */
+export function openForYouWatch(): void {
+  void eroTasteScript.load().then((ui) => ui.openForYouFeed(sources ?? []), (err: unknown) => toast(errText(err)));
+}
+
 /** ERO › Watch › Cosplay: cos videos from every site. */
 export function openCosplay(): Panel | null {
   return openCosFeed(sources ?? []);
@@ -5350,8 +5328,8 @@ export function gallerySources(): readonly MediaSourceInfo[] | null {
   return sources;
 }
 
-function openWatchAll(sources: MediaSourceInfo[]): Panel | null {
-  return openMixedFeed('Watch', sources.map((s) => ({ source: s, load: (page) => callCore<MediaPage<MediaPost>>('media.latest', { sourceId: s.id, page, filter: 'video' }) })));
+function openWatchAll(sources: readonly MediaSourceInfo[], title = 'Watch', opts?: Parameters<typeof openMixedFeed>[2]): Panel | null {
+  return openMixedFeed(title, sources.map((s) => ({ source: s, load: (page) => callCore<MediaPage<MediaPost>>('media.latest', { sourceId: s.id, page, filter: 'video' }) })), opts);
 }
 
 /**
@@ -5362,10 +5340,14 @@ function openCosFeed(sources: MediaSourceInfo[]): Panel | null {
   return openMixedFeed('Cosplay', sources.map((s) => ({ source: s, load: (page) => callCore<MediaPage<MediaPost>>('media.search', { sourceId: s.id, query: 'cos', page, filters: { type: 'video' } }) })));
 }
 
-/** One swipe feed over several sources' lists: their videos interleaved page by page; a failing source is skipped. */
-function openMixedFeed(title: string, parts: { source: MediaSourceInfo; load: FeedLoader }[]): Panel | null {
+/**
+ * One swipe feed over several sources' lists: their videos interleaved page by page; a failing source is skipped.
+ * `head`: videos that go first (For You's best matches, already ranked); `skip`: list videos left out (watched ones).
+ */
+function openMixedFeed(title: string, parts: { source: MediaSourceInfo; load: FeedLoader }[], opts: { head?: Promise<FeedPost[]>; skip?: (x: FeedPost) => boolean } = {}): Panel | null {
   const first = parts[0]?.source;
   if (!first) return null;
+  let head = opts.head;
   const done = new Set<string>();
   const sources = parts.map((x) => x.source);
   const loaders = new Map(parts.map((x) => [x.source.id, x.load]));
@@ -5395,17 +5377,20 @@ function openMixedFeed(title: string, parts: { source: MediaSourceInfo; load: Fe
     if (inflight.size) await Promise.race([Promise.all(inflight.values()), new Promise((res) => setTimeout(res, MIX_GRACE_MS))]);
     const batch = arrived.splice(0);
     if (batch.length && batch.every((x) => !x.r) && done.size >= sources.length && !inflight.size) throw new Error('No gallery source answered. Check your connection and try again.');
-    const lists = batch.map(({ s, r }) => (r?.items ?? []).filter((x) => x.hasVideo).map((x): FeedPost => ({ ...x, src: s })));
+    // The head first (For You reads what was watched before it answers, so `skip` is complete by then).
+    const top = head ? await head.catch(() => []) : [];
+    head = undefined;
+    const lists = batch.map(({ s, r }) => (r?.items ?? []).filter((x) => x.hasVideo).map((x): FeedPost => ({ ...x, src: s })).filter((x) => !opts.skip?.(x)));
     const items: FeedPost[] = [];
     for (let k = 0; lists.some((l) => k < l.length); k++) for (const l of lists) if (l[k]) items.push(l[k] as FeedPost);
     // 3+ likes: each batch leans toward my taste (~75 % best matches, the rest exploration; nothing dropped).
-    return { items: await leanFeed(items, (x) => (x.src ?? first).id), hasNext: done.size < sources.length || inflight.size > 0 || arrived.length > 0 };
-  });
+    return { items: [...top, ...(await leanFeed(items, (x) => (x.src ?? first).id))], hasNext: done.size < sources.length || inflight.size > 0 || arrived.length > 0 };
+  }, undefined, !!opts.head);
 }
 /** A mixed feed waits this long after its first source answers for the others. */
 const MIX_GRACE_MS = 900;
 
-export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoader, start?: { posts: FeedPost[]; index: number; nextPage: number; hasNext: boolean } & FeedReturn): Panel {
+export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoader, start?: { posts: FeedPost[]; index: number; nextPage: number; hasNext: boolean } & FeedReturn, fresh = false): Panel {
   ensureStyle();
   const p = mediaPanel(title, 'media-feed');
   p.root.classList.add('tn-m-feedv');
@@ -5491,7 +5476,8 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   // Where I was in this feed last time (same list = same source + title), for a week; restored as pages load.
   const placeKey = `${source.id}:${title}`;
   let restoreId: string | null = null;
-  if (!start) restoreId = feedPlace(placeKey);
+  // A ranked feed (For You, `fresh`) starts at its best match instead.
+  if (!start && !fresh) restoreId = feedPlace(placeKey);
   // Videos pick up where I stopped (watch history, every screen), and loop or move on when they end (ERO setting).
   const resumeMap = new Map<string, number>();
   let endMode: 'loop' | 'next' | 'shuffle' = 'next';
@@ -5522,14 +5508,16 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   const slideOf = (i: number): HTMLElement | null => mounted.get(i) ?? null;
 
   const slideHtml = (x: FeedPost, i: number): string => {
-    const q = qualityLabel(x.height);
+    const q = x.hasVideo ? qualityBadge(x.height, x.soft) : null;
     const len = lengthOf(x);
-    // The length is in the time label below (it turns into time / length while playing), so not here too.
-    const meta = [q, x.views !== undefined ? `${compact(x.views)} views` : ''].filter(Boolean).join(' · ');
+    // The length is in the time label below (it turns into time / length while playing), so not here too. The quality
+    // follows what the player proves (adoptFacts fills data-squality).
+    const views = x.views !== undefined ? `${compact(x.views)} views` : '';
+    const meta = `<span data-squality${views ? ' data-sep' : ''}>${q ? esc(q) + (views ? ' · ' : '') : ''}</span>${esc(views)}`;
     const g = x.groups?.[0];
     // Only close and sound are buttons while a video plays (owner's rule); the creator is plain text.
     // The poster loads at once (not lazily): the slides around the one on screen are ready before a swipe.
-    return `<section class="tn-m-slide" data-slide="${i}" style="top:${i * 100}%" aria-label="${esc(x.title)}">${img(shots.get(i) ?? x.cover, '', relayOf(srcOf(x))).replace(' loading="lazy"', '')}<div class="tn-m-sstate"><span class="spin"></span></div><div class="tn-m-scap">${g ? `<span class="tn-m-sgroup">${esc(g.name)}</span>` : ''}<p>${esc(x.title)}</p>${meta ? `<span class="tn-m-smeta">${esc(meta)}</span>` : ''}</div><div class="tn-m-scrub" data-scrub aria-hidden="true"><b class="tn-m-scrubt"></b><span class="tn-m-stime">${len !== undefined ? formatDuration(len) : ''}</span><div class="tn-m-sprog"><i></i></div></div></section>`;
+    return `<section class="tn-m-slide" data-slide="${i}" data-slide-post="${esc(`${srcOf(x).id}|${x.id}`)}" style="top:${i * 100}%" aria-label="${esc(x.title)}">${img(shots.get(i) ?? x.cover, '', relayOf(srcOf(x))).replace(' loading="lazy"', '')}<div class="tn-m-sstate"><span class="spin"></span></div><div class="tn-m-scap">${g ? `<span class="tn-m-sgroup">${esc(g.name)}</span>` : ''}<p>${esc(x.title)}</p><span class="tn-m-smeta">${meta}</span></div><div class="tn-m-scrub" data-scrub aria-hidden="true"><b class="tn-m-scrubt"></b><span class="tn-m-stime">${len !== undefined ? formatDuration(len) : ''}</span><div class="tn-m-sprog"><i></i></div></div></section>`;
   };
 
   /** The scroll length: every loaded video (plus the error card after them), though only a few slides exist. */
@@ -5555,8 +5543,10 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     feed.insertAdjacentHTML('beforeend', slideHtml(x, i));
     const el = feed.lastElementChild as HTMLElement;
     mounted.set(i, el);
+    if (x.hasVideo) fitGuess(el, bestAspect(srcOf(x).id, x.base?.id ?? x.id, x.videoIndex ?? 0, 0) || undefined);
     const im = el.querySelector<HTMLImageElement>(':scope > img');
     if (im) fitTall(im, el);
+    if (i === active || (active < 0 && i === (start?.index ?? 0))) lockFit(el);
     fadeIn(el);
   };
   const unmount = (i: number): void => {
@@ -5584,14 +5574,15 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
 
   const addPosts = (list: FeedPost[]): void => {
     if (!list.length) return;
+    // Where the feed is, read before anything changes; then the slides there go in BEFORE the end card moves: WebKit
+    // re-snaps to the only snap point left in a layout pass, so a first page drawn card-first opened the feed on its
+    // "Finding more…" card at the end (the Watch tab started at video 104 of 105).
+    const at = centre >= 0 ? centre : Math.max(0, Math.round(feed.scrollTop / Math.max(1, feed.clientHeight)));
+    centre = -1;
     feed.querySelector(':scope > .tn-m-sempty:not([data-err]):not([data-ftail])')?.remove();
     posts.push(...list);
+    ensureWindow(at);
     sizeFeed();
-    if (centre >= 0) {
-      const c = centre;
-      centre = -1;
-      ensureWindow(c);
-    } else ensureWindow(Math.max(0, Math.round(feed.scrollTop / Math.max(1, feed.clientHeight))));
     // Also when the new videos land under a finger resting on the end card: the one now on screen plays.
     check();
   };
@@ -5665,6 +5656,8 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   };
 
   /** The stream for slide i (resolved once; the next slides' are fetched ahead). */
+  /** Slides whose next lookup must ask the site (rescue, Try Again): a kept address may be the one that just failed. */
+  const askFresh = new Set<number>();
   const streamOf = (i: number): Promise<MediaStream> => {
     let s = streams.get(i);
     const x = posts[i];
@@ -5705,7 +5698,8 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
             fadeIn(el);
           }
         }
-        return callCore<MediaStream>('media.video', { sourceId: sid, ref: v.ref }).then((st) => {
+        // kept: the core may answer with the last address looked up while its link is good (service.ts video).
+        return callCore<MediaStream>('media.video', { sourceId: sid, ref: v.ref, kept: !askFresh.delete(i) }).then((st) => {
           resolvedPut(key, st);
           return st;
         });
@@ -6003,6 +5997,18 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
       const x = posts[i];
       const vv = v;
       const file = x?.local ? x.localFile : undefined;
+      // Starts on the stream's top version; its real size goes to the core (play-quality.ts).
+      const sid = srcOf(x).id;
+      const of = { sourceId: sid, postId: x?.id ?? '', index: x?.videoIndex ?? 0 };
+      const watch = watchQuality(v, s, { ...of, ...(x?.height !== undefined ? { claimed: x.height } : {}), base: pageUrl, onFacts: (f) => adoptFacts(sid, of.postId, f) });
+      watches.set(v, { watch, stream: s });
+      if (!el.dataset.qinfo) {
+        el.dataset.qinfo = '1';
+        longPressInfo(el, () => {
+          const cur = el.querySelector('video');
+          return cur ? (watches.get(cur)?.watch ?? null) : null;
+        });
+      }
       rescues.set(
         v,
         rescueVideo({
@@ -6010,11 +6016,13 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
           sourceId: srcOf(x).id,
           postId: x?.id ?? '',
           stream: s,
-          pageUrl,
+          pageUrl: (st) => watch.pick(st),
+          quality: watch,
           // A downloaded file never goes to the network: the same file once more, then the native player on it.
           ...(x?.local ? { routes: ['reload', 'native'] as VideoRoute[] } : {}),
           fresh: () => {
             streams.delete(i);
+            askFresh.add(i);
             const y = posts[i];
             if (y) resolved.delete(`${srcOf(y).id}|${y.id}|${y.videoIndex ?? 0}`);
             return streamOf(i);
@@ -6030,7 +6038,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
           native: (st) =>
             upscaleOn()
               .then((upscale) =>
-                playNative(file ? { url: `file://${file}`, headers: {}, startAt: vv.currentTime, upscale } : { url: st.url, headers: st.headers ?? {}, startAt: 0, upscale, ...(st.retag ? { retag: true } : {}) }),
+                playNative(file ? { url: `file://${file}`, headers: {}, startAt: vv.currentTime, upscale } : { ...nativeSrc(st), headers: st.headers ?? {}, startAt: 0, upscale, ...(st.retag ? { retag: true } : {}) }, { ...of, stream: st }),
               )
               .then(() => undefined),
         }),
@@ -6045,13 +6053,15 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
             onHold: () => {
               showState(el, '<span class="spin"></span>');
               yieldTo(i);
+              watch.noteHold();
             },
             onResume: () => showState(el, ''),
           }),
         );
       }
-      fitTall(v, el);
-      const playUrl = pageUrl(s) ?? s.url;
+      if (x) fitTall(v, el, [srcOf(x).id, x.base?.id ?? x.id, x.videoIndex ?? 0]);
+      else fitTall(v, el);
+      const playUrl = playSrc(s, pageUrl) ?? s.url;
       corsForLocal(v, playUrl);
       v.src = playUrl;
       el.prepend(v);
@@ -6131,10 +6141,16 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
   let holdUntil = 0;
   const check = (): void => {
     if (closed || performance.now() < holdUntil) return;
+    // Read fresh: a cached height goes stale for a frame when the phone turns (scroll runs before the resize watch).
     const h = feed.clientHeight;
     if (!h || !posts.length) return;
     const pos = feed.scrollTop / h;
     const i = Math.max(0, Math.min(posts.length - 1, Math.round(pos)));
+    // Reels coming into view keep the frame they show from now on.
+    for (const j of [Math.floor(pos), Math.ceil(pos)]) {
+      const sl = mounted.get(j);
+      if (sl) lockFit(sl);
+    }
     ensureWindow(i);
     if (Math.abs(pos - i) <= 0.4) setActive(i);
     // On the "Finding more…" card past the last video: keep pulling.
@@ -6223,6 +6239,7 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     if (retry) {
       const i = Number(retry.dataset.sretry);
       streams.delete(i);
+      askFresh.add(i);
       lookupRetried.delete(i);
       const x = posts[i];
       if (x) resolved.delete(`${srcOf(x).id}|${x.id}|${x.videoIndex ?? 0}`);
@@ -6254,7 +6271,9 @@ export function openFeed(source: MediaSourceInfo, title: string, load: FeedLoade
     const nat = t.closest<HTMLElement>('[data-snative]');
     if (nat) {
       const i = Number(nat.dataset.snative);
-      void Promise.all([streamOf(i), upscaleOn()]).then(([s, upscale]) => playNative({ url: s.url, headers: s.headers ?? {}, startAt: 0, upscale, ...(s.retag ? { retag: true } : {}) })).catch((err: unknown) => toast(errText(err), true));
+      void Promise.all([streamOf(i), upscaleOn()])
+        .then(([s, upscale]) => playNative({ ...nativeSrc(s), headers: s.headers ?? {}, startAt: 0, upscale, ...(s.retag ? { retag: true } : {}) }, { sourceId: srcOf(posts[i]).id, postId: posts[i]?.id ?? '', index: posts[i]?.videoIndex ?? 0, stream: s }))
+        .catch((err: unknown) => toast(errText(err), true));
       return;
     }
     if (t.closest('button, a, [data-scrub]')) return;
@@ -6388,6 +6407,22 @@ function feedPlace(key: string): string | null {
   }
   return null;
 }
+/**
+ * Looks up ahead the reel a feed will open on (where it was left, else `fallback`: the list's newest video), so Play
+ * starts on a kept post page and video address (core media.warmVideo: background work, skipped in Low Data / Low
+ * Power Mode). Once per reel per launch.
+ */
+export function warmFeedStart(source: MediaSourceInfo, title: string, fallback?: { sourceId: string; postId: string }): void {
+  const place = feedPlace(`${source.id}:${title}`);
+  const bar = place?.indexOf('|') ?? -1;
+  const target = place && bar > 0 ? { sourceId: place.slice(0, bar), postId: place.slice(bar + 1) } : fallback;
+  if (!target) return;
+  const k = `${target.sourceId}|${target.postId}`;
+  if (warmed.has(k) || resolvedGet(`${k}|0`)) return;
+  warmed.add(k);
+  void callCore('media.warmVideo', target).catch(() => warmed.delete(k));
+}
+const warmed = new Set<string>();
 function rememberFeedPlace(key: string, id: string): void {
   try {
     const all = feedPlaces();
@@ -6499,11 +6534,41 @@ export function videoCaps(): Promise<{ upscale: boolean }> {
  * The native full-screen player (GalleryVideo.swift) with the app-wide Fill / Fit choice; a pinch there comes back in
  * the answer and is remembered here too.
  */
-function playNative(opts: Parameters<typeof TachiNative.playVideo>[0]): ReturnType<typeof TachiNative.playVideo> {
+function playNative(opts: Parameters<typeof TachiNative.playVideo>[0], of?: { sourceId: string; postId: string; index: number; stream?: MediaStream }): ReturnType<typeof TachiNative.playVideo> {
   return TachiNative.playVideo({ ...opts, fill: videoFit() === 'fill' }).then((r) => {
     adoptNativeFit(r.fill);
+    // The native player's picture when it closed (builds after 434): the top version or a single file is the truth.
+    const st = of?.stream;
+    const proven = opts.quality ? opts.quality.top : st ? st.type === 'mp4' || !st.variants : /^file:/i.test(opts.url);
+    if (of && proven && r.width && r.height && r.width > 0 && r.height > 0) {
+      const q = opts.quality;
+      void reportMeasured({ sourceId: of.sourceId, postId: of.postId, index: of.index, how: 'play', width: r.width, height: r.height, ...(q?.top && q.bitrate ? { bitrate: q.bitrate } : {}), ...(q?.top && q.codecs ? { codecs: q.codecs } : {}) }).then((f) => f && adoptFacts(of.sourceId, of.postId, f));
+    }
     return r;
   });
+}
+
+/** The page players' quality watches, by element (the full-screen button passes the info line to the native player). */
+const watches = new WeakMap<HTMLVideoElement, { watch: QualityWatch; stream: MediaStream }>();
+function currentQuality(el: HTMLVideoElement): Parameters<typeof TachiNative.playVideo>[0]['quality'] | undefined {
+  const w = watches.get(el);
+  if (!w) return undefined;
+  const q = nativeSrc(w.stream).quality;
+  return q ? { ...q, top: w.watch.onTop() } : undefined;
+}
+
+/** A proven size came back from the core: the drawn post and its tiles on screen show it (play-quality.ts). */
+function adoptFacts(sourceId: string, postId: string, f: QualityFacts): void {
+  const p = tilePosts.get(`${sourceId}|${postId}`);
+  if (p) {
+    p.height = f.height;
+    if (f.soft !== undefined) p.soft = f.soft;
+    else delete p.soft;
+  }
+  const text = qualityBadge(f.height, f.soft);
+  if (!text) return;
+  for (const t of document.querySelectorAll<HTMLElement>(`.tn-m-tile[data-post="${window.CSS.escape(postId)}"] .tn-m-meta b`)) t.textContent = text;
+  for (const t of document.querySelectorAll<HTMLElement>(`[data-slide-post="${window.CSS.escape(`${sourceId}|${postId}`)}"] [data-squality]`)) t.textContent = text + (t.hasAttribute('data-sep') ? ' · ' : '');
 }
 
 /** True when full screen should go to the native player to sharpen the video (setting on + phone can). */
@@ -6718,8 +6783,8 @@ export function openGallerySearch(initial = ''): Panel {
     const plural = (n: number, w: string): string => `${n} ${w}${n === 1 ? '' : 's'}`;
     let html = '';
     if (gHits.length) {
-      html += `<div class="sec" style="padding-left:0">Genres</div><div class="tn-m-chips tn-m-fchips">${gHits
-        .map((g) => `<button type="button" class="tn-m-chip" data-gkey="${esc(g.key)}">${esc(g.name)}<span class="tn-m-chipn">${g.members ? plural(g.members.length, 'genre') : plural(g.sources.length, 'source')}</span></button>`)
+      html += `<div class="sec" style="padding-left:0">Genres</div><div class="tn-m-genrow" data-search-genres>${gHits
+        .map((g) => genreCard(g, { attrs: `data-gkey="${esc(g.key)}"`, sub: g.members ? plural(g.members.length, 'genre') : plural(g.sources.length, 'source') }))
         .join('')}</div>`;
     } else {
       const guess = didYouMean(query, [...gidx.list.map((g) => g.name), ...follows.map((x) => x.group.name)], gidx.names.map((n) => n[0] ?? ''));
@@ -6737,6 +6802,7 @@ export function openGallerySearch(initial = ''): Panel {
     }
     box.innerHTML = html;
     if (html) fadeIn(box);
+    genreArt(box);
   };
 
   let debounce = 0;
@@ -6923,7 +6989,7 @@ export function watchSaved(fn: () => void): () => void {
   savedWatchers.add(w);
   return () => savedWatchers.delete(w);
 }
-export { addSource, emptyHtml, errBox, errText, fadeIn, genrePayload, haptic, img, openMixedFeed, openPeek, pager, postTile, relayOf, tapOk };
+export { addSource, emptyHtml, errBox, errText, fadeIn, genrePayload, haptic, img, openMixedFeed, openPeek, openWatchAll, pager, postTile, relayOf, tapOk };
 export { ensureStyle as ensureGalleryStyle };
 /** ERO screens built elsewhere (ERO Home's See All lists, src/ui/ero-home/see-all.ts) slide in like these. */
 export { mediaPanel as galleryPanel };

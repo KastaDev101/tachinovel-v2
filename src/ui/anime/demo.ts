@@ -324,6 +324,11 @@ function page(list: Show[], next: string): AnimePage<AnimeEntry> {
 
 /** The made-up site's network delay; the speed harness (tools/perf-ui.ts, `__TN_PERF__`) times the app without it. */
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, (globalThis as { __TN_PERF__?: { noDemoDelay?: boolean } }).__TN_PERF__?.noDemoDelay ? 0 : ms));
+/** The site's own answer time: tools/time-taps.ts puts a realistic one on each kind of call (`__TN_PERF__.demoDelay`). */
+const siteSleep = (ms: number, what: 'page' | 'stream' = 'page'): Promise<void> => {
+  const perf = (globalThis as { __TN_PERF__?: { demoDelay?: (what: string, ms: number) => number } }).__TN_PERF__;
+  return perf?.demoDelay ? new Promise((r) => setTimeout(r, perf.demoDelay?.(`anime.${what}`, ms) ?? ms)) : sleep(ms);
+};
 
 /**
  * The two made-up sites. The second lists every other show of the first (same AniList ids, so Browse and search
@@ -359,7 +364,7 @@ class DemoSource implements AnimeSource {
   readonly rate = { maxConcurrent: 4, minGapMs: 0 };
 
   async home(): Promise<AnimeShelf[]> {
-    await sleep(60);
+    await siteSleep(60);
     const shows = this.shows.filter((s) => !s.removed);
     return [
       { id: 'trending', name: 'Trending Now', items: shows.filter((s) => !s.seasonOf).slice(0, 8).map(entryOf) },
@@ -369,22 +374,22 @@ class DemoSource implements AnimeSource {
   }
 
   async catalogue(next: string, filters: AnimeFilters): Promise<AnimePage<AnimeEntry>> {
-    await sleep(80);
+    await siteSleep(80);
     return page(filtered(this.shows, '', filters), next);
   }
 
   async search(query: string, next: string, filters: AnimeFilters): Promise<AnimePage<AnimeEntry>> {
-    await sleep(80);
+    await siteSleep(80);
     return page(filtered(this.shows, query, filters), next);
   }
 
   async schedule(): Promise<AnimeAiring[]> {
-    await sleep(40);
+    await siteSleep(40);
     return this.shows.filter((s) => s.status === 'RELEASING').map((s, i) => ({ key: s.key, title: { english: s.name }, cover: coverArt(s.name), episode: s.aired + 1, at: Math.floor(Date.now() / 1000) + (i + 1) * 86400, ids: { mal: s.mal } }));
   }
 
   async recent(): Promise<AnimeAiring[]> {
-    await sleep(40);
+    await siteSleep(40);
     const now = Math.floor(Date.now() / 1000);
     return this.shows.filter((s) => s.status === 'RELEASING').flatMap((s, i) => [
       { key: s.key, title: { english: s.name }, cover: coverArt(s.name), episode: s.aired, at: now - (i + 1) * 3600, audio: 'sub' as const, ids: { mal: s.mal } },
@@ -393,7 +398,7 @@ class DemoSource implements AnimeSource {
   }
 
   async details(key: string): Promise<AnimeDetails> {
-    await sleep(60);
+    await siteSleep(60);
     const s = showOf(key);
     if (s.removed) throw new AnimeSourceError('REMOVED', 'The site removed this title');
     const family = s.cluster
@@ -415,7 +420,7 @@ class DemoSource implements AnimeSource {
   }
 
   async episodes(key: string): Promise<AnimeEpisode[]> {
-    await sleep(60);
+    await siteSleep(60);
     const s = showOf(key);
     if (s.removed) throw new AnimeSourceError('REMOVED', 'The site removed this title');
     return Array.from({ length: s.aired }, (_, i) => ({
@@ -429,7 +434,7 @@ class DemoSource implements AnimeSource {
   }
 
   async sources(key: string, episode: number): Promise<AnimeSources> {
-    await sleep(60);
+    await siteSleep(60, 'stream');
     const s = showOf(key);
     const base = `${DEMO_HOST}/stream/${encodeURIComponent(key)}/${episode}`;
     const subs = [

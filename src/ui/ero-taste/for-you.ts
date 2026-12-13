@@ -7,7 +7,7 @@ import { callCore } from '../capacitor-client.ts';
 import { esc, icon } from '../native/panel.ts';
 import type { HomeType } from '../../core/media/home.ts';
 import type { MediaPost } from '../../core/media/contract.ts';
-import { formatDuration, qualityLabel } from '../media/media-filters.ts';
+import { formatDuration, qualityBadge } from '../media/media-filters.ts';
 import { fadeIn, type FeedPost, img, type MediaSourceInfo, openFeed, openPost, relayOf, tapOk } from '../media/media-ui.ts';
 import { READY_LIKES } from '../media/likes.ts';
 import { ensureTasteStyle } from './style.ts';
@@ -46,7 +46,7 @@ export async function drawForYou(host: HTMLElement, type: HomeType, sources: Med
       .map((p, i) => {
         const s = byId.get(p.sourceId) as MediaSourceInfo;
         const len = p.hasVideo && p.durationSec ? formatDuration(p.durationSec) : '';
-        const q = p.hasVideo ? qualityLabel(p.height) : null;
+        const q = p.hasVideo ? qualityBadge(p.height, p.soft) : null;
         const title = p.title || `Post ${p.id} · ${s.name}`;
         const why = p.why ? `Because: ${p.why}` : s.name;
         return `<button type="button" class="tn-eh-cw tn-ty-pick tap" data-tyfy="${i}" data-testid="ero-home-foryou-pick" aria-label="${esc(title)}${p.hasVideo ? ', video' : ', photos'}, ${esc(why)}"><span class="art">${img(p.cover, '', relayOf(s))}${q ? `<span class="tn-eh-q">${q}</span>` : ''}${len ? `<span class="tn-eh-dur">${len}</span>` : ''}</span><b>${esc(title)}</b><span class="why">${esc(why)}</span></button>`;

@@ -793,8 +793,14 @@ interface NativeExtra {
     files: { url: string; headers: Record<string, string>; name: string; retag?: boolean; hls?: boolean }[];
     /** false: Wi-Fi only (requests never use cellular). */
     cellular?: boolean;
-    /** HLS pieces fetched at once inside this post's lane (1-4). */
+    /** HLS pieces fetched at once inside this post's lane (builds up to 435; 1-4). */
     parallel?: number;
+    /** The site this post belongs to: its downloads share `connections` and `gapMs` (counted natively). */
+    site?: string;
+    /** Requests open at once for all of the site's downloads together (src/core/download-plan.ts siteBudget). */
+    connections?: number;
+    /** The least time between two requests to the site. */
+    gapMs?: number;
   }): Promise<{ dir: string; files: { name: string; path: string; bytes: number; problem?: string }[]; skipped?: NativeSkip[] }>;
   cancelDownload(opts: { id: string; keep?: boolean }): Promise<void>;
   deleteDownload(opts: { id: string }): Promise<void>;
@@ -828,6 +834,7 @@ let sourcesCache: { at: number; list: DlSource[] } | null = null;
 /** Post pages already loaded when the post was tapped (used once, never stored). */
 const details = new Map<string, MediaPostDetail>();
 const finishedListeners = new Set<(id: string, r: DlResult) => void>();
+const measuredListeners = new Set<(id: string) => void>();
 
 function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -894,7 +901,7 @@ async function adopt(id: string, ctl: RunControl): Promise<void> {
 }
 
 /** downloadFiles; a BUSY id (still running natively) is adopted, then asked again (finished files return at once). */
-async function nativeDownload(id: string, files: FileSpec[], ctl: RunControl, parallel: number): ReturnType<NativeExtra['downloadFiles']> {
+async function nativeDownload(id: string, files: FileSpec[], ctl: RunControl, site: { site: string; connections: number; gapMs: number }): ReturnType<NativeExtra['downloadFiles']> {
   const sub = nx
     .addListener('galleryDownloadProgress', (e) => {
       if (e.id === id && typeof e.fraction === 'number') ctl.progress(e.fraction, typeof e.bytes === 'number' ? e.bytes : undefined);
@@ -905,7 +912,7 @@ async function nativeDownload(id: string, files: FileSpec[], ctl: RunControl, pa
       if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
       try {
         const list = files.map(({ url, headers, name, retag, hls }) => ({ url, headers, name, ...(retag ? { retag } : {}), ...(hls ? { hls } : {}) }));
-        return await nx.downloadFiles({ id, files: list, cellular: !wifiOnly(), parallel });
+        return await nx.downloadFiles({ id, files: list, cellular: !wifiOnly(), parallel: Math.min(4, site.connections), ...site });
       } catch (err) {
         if (codeOf(err) !== 'BUSY') throw err;
         await adopt(id, ctl);
@@ -956,8 +963,10 @@ async function runNativeSteps(item: DlItem, ctl: RunControl, at: (step: string) 
   if (!files.length) throw new DlError('Nothing to download in this post.', 'EMPTY', true);
   ctl.progress(0);
   at('native download');
-  // HLS pieces at once inside this lane: 4, or 2 for a source that takes one download at a time.
-  const res = await nativeDownload(item.id, files, ctl, (await hostCapOf(item.sourceId)) <= 1 ? 2 : 4);
+  // The site's allowance: its posts downloading at once share it natively, request by request (GalleryDownloader).
+  const pace = await callCore<{ connections?: number; gapMs?: number } | null>('media.downloadPace', { sourceId: item.sourceId }).catch(() => null);
+  const site = { site: `media:${item.sourceId}`, connections: pace?.connections ?? 2, gapMs: pace?.gapMs ?? 0 };
+  const res = await nativeDownload(item.id, files, ctl, site);
   if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
   const skipped = res.skipped ?? [];
   // Every video and photo was left out (at most the cover saved): keep nothing and say why.
@@ -979,15 +988,15 @@ async function runNativeSteps(item: DlItem, ctl: RunControl, at: (step: string) 
   const keep: MediaPost = { ...item.post, ...(len !== undefined ? { durationSec: len } : {}), ...(item.post.cover || !d.cover ? {} : { cover: d.cover }), ...(d.photos.length ? { photoCount: d.photos.length } : {}) };
   await callCore('media.downloadAdd', { sourceId: item.sourceId, post: keep, id: item.id, files: res.files.map((f) => ({ name: f.name, bytes: f.bytes, kind: kinds.get(f.name) ?? 'photo' })) });
   details.delete(item.id);
-  // Measure each video (size, frame rate) for the Downloads quality pill.
-  await withTimeout(
-    afterDownload(
-      item.id,
-      res.files.map((f) => ({ name: f.name, kind: kinds.get(f.name) ?? 'photo' })),
-    ),
-    45_000,
-    'measuring took too long',
-  ).catch(() => undefined);
+  // Measure each video (size, frame rate) for the Downloads quality pill, beside the queue: the lane is free for the
+  // next post at once (measuring reads the saved files, never the network; it used to hold the lane up to 45 s).
+  const measured = res.files.map((f) => ({ name: f.name, kind: kinds.get(f.name) ?? 'photo' }));
+  if (measured.some((f) => f.kind === 'video'))
+    void withTimeout(afterDownload(item.id, measured), 45_000, 'measuring took too long')
+      .catch(() => undefined)
+      .then(() => {
+        for (const fn of measuredListeners) fn(item.id);
+      });
   const reason = skipped[0]?.message;
   return { skipped: skipped.length, ...(reason ? { reason } : {}), ...(note ? { note } : {}) };
 }
@@ -1192,6 +1201,12 @@ export function downloadQueued(id: string): boolean {
 export function onDownloadFinished(fn: (id: string, r: DlResult) => void): () => void {
   finishedListeners.add(fn);
   return () => finishedListeners.delete(fn);
+}
+
+/** Called when a landed post's videos were measured (its quality pill can show), a moment after it finished. */
+export function onDownloadMeasured(fn: (id: string) => void): () => void {
+  measuredListeners.add(fn);
+  return () => measuredListeners.delete(fn);
 }
 
 /** Follows the current post's progress (0-1) while `id` is the one downloading. */

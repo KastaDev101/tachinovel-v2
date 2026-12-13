@@ -1,0 +1,1081 @@
+{
+  "when": "2026-12-13T01:06:37.202Z",
+  "runs": 5,
+  "latency": {
+    "page": [
+      300,
+      900
+    ],
+    "stream": [
+      1000,
+      3000
+    ],
+    "image": [
+      200,
+      600
+    ]
+  },
+  "rows": [
+    {
+      "id": "launch-novels",
+      "label": "Cold launch → Web Novels Library",
+      "first": [
+        121,
+        110,
+        98,
+        109,
+        131
+      ],
+      "warm": [],
+      "relaunch": [
+        154,
+        109,
+        135,
+        165,
+        132
+      ],
+      "calls": [
+        "v2.storage",
+        "media.prefs",
+        "app.boot",
+        "net.policy",
+        "ota.status",
+        "backup.v2Prefs",
+        "backup.v2Prefs",
+        "media.sources",
+        "updates.list",
+        "native.symbols",
+        "updates.list",
+        "media.syncAccountSaves",
+        "updates.list",
+        "native.symbols"
+      ],
+      "med": {
+        "first": 110,
+        "warm": null,
+        "relaunch": 135
+      },
+      "p90": {
+        "first": 131,
+        "warm": null,
+        "relaunch": 165
+      }
+    },
+    {
+      "id": "launch-ero",
+      "label": "Cold launch → ERO Home (grid of newest posts)",
+      "first": [
+        1595,
+        1248,
+        1239,
+        1188,
+        1303
+      ],
+      "warm": [],
+      "relaunch": [
+        913,
+        968,
+        817,
+        791,
+        808
+      ],
+      "calls": [
+        "v2.storage",
+        "media.prefs",
+        "app.boot",
+        "net.policy",
+        "ota.status",
+        "backup.v2Prefs",
+        "backup.v2Prefs",
+        "media.sources",
+        "updates.list",
+        "native.symbols",
+        "updates.list",
+        "media.syncAccountSaves",
+        "updates.list",
+        "native.symbols",
+        "media.savedKeys",
+        "media.downloads",
+        "media.home",
+        "native.symbols",
+        "app.log",
+        "media.forYou",
+        "media.genres",
+        "media.homeFeed",
+        "media.homeFeed",
+        "media.followNew",
+        "media.groupCover",
+        "media.groupCover",
+        "media.groupCover"
+      ],
+      "med": {
+        "first": 1248,
+        "warm": null,
+        "relaunch": 817
+      },
+      "p90": {
+        "first": 1595,
+        "warm": null,
+        "relaunch": 968
+      }
+    },
+    {
+      "id": "launch-manhwa",
+      "label": "Cold launch → Manhwa Library",
+      "first": [
+        221,
+        228,
+        186,
+        245,
+        252
+      ],
+      "warm": [],
+      "relaunch": [
+        193,
+        198,
+        200,
+        255,
+        218
+      ],
+      "calls": [
+        "v2.storage",
+        "media.prefs",
+        "app.boot",
+        "net.policy",
+        "ota.status",
+        "backup.v2Prefs",
+        "backup.v2Prefs",
+        "media.sources",
+        "updates.list",
+        "native.symbols",
+        "updates.list",
+        "media.syncAccountSaves",
+        "updates.list",
+        "native.symbols",
+        "app.log"
+      ],
+      "med": {
+        "first": 228,
+        "warm": null,
+        "relaunch": 200
+      },
+      "p90": {
+        "first": 252,
+        "warm": null,
+        "relaunch": 255
+      }
+    },
+    {
+      "id": "switch-manhwa",
+      "label": "Section switch novels → manhwa",
+      "first": [
+        121
+      ],
+      "warm": [
+        27
+      ],
+      "relaunch": [],
+      "calls": [],
+      "error": "TimeoutError: locator.waitFor: Timeout 20000ms exceeded.",
+      "med": {
+        "first": 121,
+        "warm": 27,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 121,
+        "warm": 27,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "switch-anime",
+      "label": "Section switch manhwa → anime",
+      "first": [
+        116
+      ],
+      "warm": [
+        13
+      ],
+      "relaunch": [],
+      "calls": [],
+      "error": "TimeoutError: locator.waitFor: Timeout 20000ms exceeded.",
+      "med": {
+        "first": 116,
+        "warm": 13,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 116,
+        "warm": 13,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "switch-ero",
+      "label": "Section switch anime → ero",
+      "first": [
+        1040
+      ],
+      "warm": [
+        14
+      ],
+      "relaunch": [],
+      "calls": [
+        "native.symbols",
+        "media.savedKeys",
+        "media.downloads",
+        "media.home",
+        "media.forYou",
+        "media.genres",
+        "media.homeFeed",
+        "media.homeFeed"
+      ],
+      "error": "TimeoutError: locator.waitFor: Timeout 20000ms exceeded.",
+      "med": {
+        "first": 1040,
+        "warm": 14,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 1040,
+        "warm": 14,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "switch-settings",
+      "label": "Section switch ero → settings",
+      "first": [
+        19,
+        133
+      ],
+      "warm": [
+        11,
+        14
+      ],
+      "relaunch": [],
+      "calls": [],
+      "error": "TimeoutError: locator.waitFor: Timeout 20000ms exceeded.",
+      "med": {
+        "first": 19,
+        "warm": 11,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 133,
+        "warm": 14,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "switch-novels",
+      "label": "Section switch settings → novels",
+      "first": [
+        21
+      ],
+      "warm": [
+        13
+      ],
+      "relaunch": [],
+      "calls": [
+        "updates.list"
+      ],
+      "error": "TimeoutError: locator.waitFor: Timeout 20000ms exceeded.",
+      "med": {
+        "first": 21,
+        "warm": 13,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 21,
+        "warm": 13,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "ero-home-tab",
+      "label": "ERO: Saved tab → Home tab",
+      "first": [
+        15,
+        12,
+        14,
+        19,
+        11
+      ],
+      "warm": [
+        11,
+        11,
+        10,
+        10,
+        9
+      ],
+      "relaunch": [],
+      "calls": [
+        "media.prefetch"
+      ],
+      "med": {
+        "first": 14,
+        "warm": 10,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 19,
+        "warm": 11,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "ero-source",
+      "label": "ERO: Home › source page (grid)",
+      "first": [
+        536,
+        520,
+        544,
+        538,
+        523
+      ],
+      "warm": [
+        511,
+        509,
+        508,
+        521,
+        522
+      ],
+      "relaunch": [
+        607,
+        540,
+        618,
+        593,
+        585
+      ],
+      "calls": [
+        "media.syncAccountSaves",
+        "media.markSeen",
+        "media.history",
+        "media.follows",
+        "media.latest"
+      ],
+      "med": {
+        "first": 536,
+        "warm": 511,
+        "relaunch": 593
+      },
+      "p90": {
+        "first": 544,
+        "warm": 522,
+        "relaunch": 618
+      }
+    },
+    {
+      "id": "ero-post",
+      "label": "ERO: source page › photo post (photos)",
+      "first": [
+        1180,
+        1238,
+        1189,
+        1204,
+        1198
+      ],
+      "warm": [
+        955,
+        937,
+        960,
+        949,
+        922
+      ],
+      "relaunch": [
+        1246,
+        1257,
+        1300,
+        1307,
+        1311
+      ],
+      "calls": [
+        "media.likedHas",
+        "media.liked",
+        "media.downloads",
+        "media.post"
+      ],
+      "med": {
+        "first": 1198,
+        "warm": 949,
+        "relaunch": 1300
+      },
+      "p90": {
+        "first": 1238,
+        "warm": 960,
+        "relaunch": 1311
+      }
+    },
+    {
+      "id": "ero-photo-viewer",
+      "label": "ERO: post page › photo viewer",
+      "first": [
+        182,
+        165,
+        177,
+        179,
+        227
+      ],
+      "warm": [
+        164,
+        196,
+        150,
+        182,
+        180
+      ],
+      "relaunch": [],
+      "calls": [],
+      "med": {
+        "first": 179,
+        "warm": 180,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 227,
+        "warm": 196,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "ero-feed",
+      "label": "ERO: Home › Play (Watch feed, first video ready)",
+      "first": [
+        5017,
+        4702,
+        4778,
+        5049,
+        4839
+      ],
+      "warm": [
+        150,
+        184,
+        166,
+        168,
+        226
+      ],
+      "relaunch": [
+        4742,
+        4771,
+        4757,
+        4745,
+        4754
+      ],
+      "calls": [
+        "media.history",
+        "media.prefs",
+        "media.homeFeed",
+        "media.homeFeed",
+        "media.liked",
+        "media.homeFeed",
+        "media.homeFeed",
+        "media.homeFeed",
+        "media.homeFeed",
+        "media.homeFeed",
+        "media.homeFeed",
+        "media.likedHas",
+        "media.post",
+        "media.post",
+        "media.post",
+        "media.post",
+        "media.post",
+        "media.video",
+        "media.post",
+        "media.video",
+        "media.video"
+      ],
+      "med": {
+        "first": 4839,
+        "warm": 168,
+        "relaunch": 4754
+      },
+      "p90": {
+        "first": 5049,
+        "warm": 226,
+        "relaunch": 4771
+      }
+    },
+    {
+      "id": "ero-feed-next",
+      "label": "ERO: Watch feed › swipe to the next video (ready)",
+      "first": [
+        823,
+        892,
+        857,
+        857,
+        868
+      ],
+      "warm": [
+        434,
+        402,
+        528,
+        385,
+        545
+      ],
+      "relaunch": [],
+      "calls": [
+        "media.post",
+        "media.video",
+        "media.post"
+      ],
+      "med": {
+        "first": 857,
+        "warm": 434,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 892,
+        "warm": 545,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "ero-search",
+      "label": "ERO: Search All \"night\" (results)",
+      "first": [
+        541,
+        509,
+        446,
+        666,
+        703
+      ],
+      "warm": [
+        118,
+        106,
+        90,
+        133,
+        132
+      ],
+      "relaunch": [],
+      "calls": [
+        "media.follows",
+        "media.history",
+        "media.search",
+        "media.search"
+      ],
+      "med": {
+        "first": 541,
+        "warm": 118,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 703,
+        "warm": 133,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "ero-genre",
+      "label": "ERO: Home › genre page (grid)",
+      "first": [
+        190,
+        252,
+        742,
+        114,
+        249
+      ],
+      "warm": [
+        105,
+        138,
+        102,
+        162,
+        102
+      ],
+      "relaunch": [
+        738,
+        1014,
+        765,
+        748,
+        746
+      ],
+      "calls": [
+        "media.groupPosts",
+        "media.groupPosts"
+      ],
+      "med": {
+        "first": 249,
+        "warm": 105,
+        "relaunch": 748
+      },
+      "p90": {
+        "first": 742,
+        "warm": 162,
+        "relaunch": 1014
+      }
+    },
+    {
+      "id": "ero-saved",
+      "label": "ERO: Home → saved tab (grid)",
+      "first": [
+        57,
+        76,
+        47,
+        93,
+        101
+      ],
+      "warm": [
+        11,
+        10,
+        9,
+        9,
+        13
+      ],
+      "relaunch": [],
+      "calls": [
+        "media.saved",
+        "media.follows",
+        "media.savedKeys",
+        "media.saved"
+      ],
+      "med": {
+        "first": 76,
+        "warm": 10,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 101,
+        "warm": 13,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "ero-history",
+      "label": "ERO: Home → recent tab (grid)",
+      "first": [
+        116
+      ],
+      "warm": [
+        12
+      ],
+      "relaunch": [],
+      "calls": [
+        "media.history"
+      ],
+      "error": "Error: content never showed",
+      "med": {
+        "first": 116,
+        "warm": 12,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 116,
+        "warm": 12,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "ero-liked",
+      "label": "ERO: Saved › Liked (grid)",
+      "first": [
+        19,
+        15,
+        15,
+        14,
+        16
+      ],
+      "warm": [
+        12,
+        11,
+        11,
+        11,
+        10
+      ],
+      "relaunch": [],
+      "calls": [
+        "media.liked"
+      ],
+      "med": {
+        "first": 15,
+        "warm": 11,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 19,
+        "warm": 12,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "ero-back",
+      "label": "ERO: source page → back to Home",
+      "first": [],
+      "warm": [],
+      "relaunch": [],
+      "calls": [],
+      "error": "Error: content never showed",
+      "med": {
+        "first": null,
+        "warm": null,
+        "relaunch": null
+      },
+      "p90": {
+        "first": null,
+        "warm": null,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "novel-series",
+      "label": "Web Novels: Library tile → series page (chapters)",
+      "first": [
+        352,
+        395,
+        340,
+        304,
+        294
+      ],
+      "warm": [
+        306,
+        382,
+        457,
+        305,
+        334
+      ],
+      "relaunch": [
+        411,
+        335,
+        365,
+        365,
+        306
+      ],
+      "calls": [
+        "novel.get",
+        "native.symbols"
+      ],
+      "med": {
+        "first": 340,
+        "warm": 334,
+        "relaunch": 365
+      },
+      "p90": {
+        "first": 395,
+        "warm": 457,
+        "relaunch": 411
+      }
+    },
+    {
+      "id": "novel-chapter",
+      "label": "Web Novels: series page → chapter (text)",
+      "first": [
+        998,
+        957,
+        1342,
+        962,
+        1143
+      ],
+      "warm": [
+        84,
+        114,
+        188,
+        99,
+        98
+      ],
+      "relaunch": [
+        128,
+        205,
+        295,
+        100,
+        122
+      ],
+      "calls": [
+        "native.device",
+        "chapter.get"
+      ],
+      "med": {
+        "first": 998,
+        "warm": 99,
+        "relaunch": 128
+      },
+      "p90": {
+        "first": 1342,
+        "warm": 188,
+        "relaunch": 295
+      }
+    },
+    {
+      "id": "novel-next",
+      "label": "Web Novels: reader → next chapter (button)",
+      "first": [],
+      "warm": [],
+      "relaunch": [],
+      "calls": [],
+      "error": "Error: content never showed",
+      "med": {
+        "first": null,
+        "warm": null,
+        "relaunch": null
+      },
+      "p90": {
+        "first": null,
+        "warm": null,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "novel-search",
+      "label": "Web Novels: Browse › search all sources (results)",
+      "first": [],
+      "warm": [],
+      "relaunch": [],
+      "calls": [],
+      "error": "Error: content never showed",
+      "med": {
+        "first": null,
+        "warm": null,
+        "relaunch": null
+      },
+      "p90": {
+        "first": null,
+        "warm": null,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "novel-source",
+      "label": "Web Novels: Browse › source page (grid)",
+      "first": [
+        572,
+        625,
+        603,
+        582,
+        568
+      ],
+      "warm": [
+        28,
+        27,
+        29,
+        36,
+        49
+      ],
+      "relaunch": [
+        574,
+        572,
+        572,
+        570,
+        569
+      ],
+      "calls": [
+        "sources.filters",
+        "browse.list"
+      ],
+      "med": {
+        "first": 582,
+        "warm": 29,
+        "relaunch": 572
+      },
+      "p90": {
+        "first": 625,
+        "warm": 49,
+        "relaunch": 574
+      }
+    },
+    {
+      "id": "novel-back",
+      "label": "Web Novels: series page → back to Library",
+      "first": [
+        14,
+        14,
+        12,
+        9,
+        14
+      ],
+      "warm": [
+        13,
+        14,
+        14,
+        12,
+        14
+      ],
+      "relaunch": [],
+      "calls": [
+        "updates.list"
+      ],
+      "med": {
+        "first": 14,
+        "warm": 14,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 14,
+        "warm": 14,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "manga-series",
+      "label": "Manhwa: Library tile → series page (chapters)",
+      "first": [
+        912,
+        1021,
+        862,
+        867,
+        871
+      ],
+      "warm": [
+        956,
+        992,
+        974,
+        954,
+        963
+      ],
+      "relaunch": [],
+      "calls": [],
+      "med": {
+        "first": 871,
+        "warm": 963,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 1021,
+        "warm": 992,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "manga-chapter",
+      "label": "Manhwa: series → reader (first page image)",
+      "first": [
+        1813,
+        1802,
+        1810,
+        1464,
+        1797
+      ],
+      "warm": [
+        1314,
+        1331,
+        1366,
+        1349,
+        1357
+      ],
+      "relaunch": [],
+      "calls": [
+        "native.device"
+      ],
+      "med": {
+        "first": 1802,
+        "warm": 1349,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 1813,
+        "warm": 1366,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "manga-next",
+      "label": "Manhwa: reader → next chapter (first page image)",
+      "first": [
+        1300,
+        1161,
+        1316,
+        1329,
+        1324
+      ],
+      "warm": [
+        1815,
+        1573,
+        1062,
+        1065,
+        1795
+      ],
+      "relaunch": [],
+      "calls": [
+        "native.device"
+      ],
+      "med": {
+        "first": 1316,
+        "warm": 1573,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 1329,
+        "warm": 1815,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "manga-back",
+      "label": "Manhwa: series page → back to Library",
+      "first": [
+        24,
+        18,
+        19,
+        24,
+        19
+      ],
+      "warm": [
+        490,
+        16,
+        345,
+        21,
+        26
+      ],
+      "relaunch": [],
+      "calls": [],
+      "med": {
+        "first": 19,
+        "warm": 26,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 24,
+        "warm": 490,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "anime-series",
+      "label": "Anime: Browse tile → series page (episodes)",
+      "first": [
+        979,
+        1051,
+        1007,
+        943,
+        991
+      ],
+      "warm": [
+        886,
+        863,
+        868,
+        860,
+        870
+      ],
+      "relaunch": [],
+      "calls": [],
+      "med": {
+        "first": 991,
+        "warm": 868,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 1051,
+        "warm": 886,
+        "relaunch": null
+      }
+    },
+    {
+      "id": "anime-episode",
+      "label": "Anime: series page › Play (player with stream)",
+      "first": [
+        1224
+      ],
+      "warm": [],
+      "relaunch": [],
+      "calls": [],
+      "error": "TimeoutError: locator.click: Timeout 30000ms exceeded.",
+      "med": {
+        "first": 1224,
+        "warm": null,
+        "relaunch": null
+      },
+      "p90": {
+        "first": 1224,
+        "warm": null,
+        "relaunch": null
+      }
+    }
+  ]
+}

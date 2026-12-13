@@ -694,7 +694,7 @@ export interface AnimeMethods {
   'anime.prefetch': { args: { sourceId: string; scope?: string; kind: 'series'; keys: string[] }; result: { queued: number } };
   'anime.episodes': { args: { sourceId: string; key: string }; result: AnimeEpisodeWithState[] };
   /** An episode's streams, subtitles and skip times (AniSkip by MAL id when the site has none). */
-  'anime.streams': { args: { sourceId: string; key: string; episode: number; mal?: number; length?: number }; result: AnimeSources };
+  'anime.streams': { args: { sourceId: string; key: string; episode: number; mal?: number; length?: number; kept?: boolean }; result: AnimeSources };
   /** A subtitle file fetched through the core (its headers), sniffed and converted: cues + a WebVTT copy. */
   'anime.subtitle': { args: { sourceId: string; url: string; headers?: Record<string, string> }; result: { cues: AnimeCue[]; vtt: string; from: 'vtt' | 'srt' | 'ass' } };
   /** A seek-preview sprite map (WebVTT), parsed. */

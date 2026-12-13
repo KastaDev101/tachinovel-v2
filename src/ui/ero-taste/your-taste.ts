@@ -9,7 +9,7 @@ import { showToast } from '@v1/ui/state/toast.ts';
 import { callCore } from '../capacitor-client.ts';
 import { confirmStep, esc, icon, type Panel, toast } from '../native/panel.ts';
 import type { MediaPost } from '../../core/media/contract.ts';
-import { emptyHtml, errBox, errText, type FeedPost, galleryPanel, gallerySources, haptic, type MediaSourceInfo, openFeed, openPost, pager, postTile, tapOk } from '../media/media-ui.ts';
+import { emptyHtml, errBox, errText, type FeedPost, galleryPanel, gallerySources, genreArt, genreCard, genreEntries, type GenreEntry, haptic, type MediaSourceInfo, openFeed, openPost, pager, postTile, tapOk } from '../media/media-ui.ts';
 import { likesChanged, onLikes, READY_LIKES } from '../media/likes.ts';
 import { ensureTasteStyle } from './style.ts';
 
@@ -42,23 +42,33 @@ export function openYourTaste(): Panel {
   p.body.classList.add('tn-ty');
   let t: Taste | null = null;
   const draw = async (): Promise<void> => {
+    let genres: GenreEntry[];
     try {
-      t = await callCore<Taste>('media.taste');
+      [t, genres] = await Promise.all([callCore<Taste>('media.taste'), genreEntries().catch((): GenreEntry[] => [])]);
     } catch (err) {
       p.body.innerHTML = errBox(err, '', true);
       return;
     }
     const n = t.likes;
     const likes = `<div class="card"><button type="button" class="row tap tap-row likes" data-tyliked data-testid="taste-liked"><span class="ic" aria-hidden="true">${icon('heart.fill', 16)}</span><span class="main"><span>Liked</span><span class="sub">${n < READY_LIKES ? `${READY_LIKES - n} more ${READY_LIKES - n === 1 ? 'like turns' : 'likes turn'} on For You` : 'For You is on'}</span></span><span class="row-value" data-testid="taste-like-count">${n}</span>${icon('chevron.right', 13, 'row-chevron')}</button></div><p class="note">Likes, saves, videos watched to the end and downloads teach For You what to show. Skipping a video in Watch within a few seconds counts a little against it. Older activity counts less over time.</p>`;
+    const meter = (f: Feature): string =>
+      `<span class="bar" role="meter" aria-label="${esc(f.label)} strength" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(f.strength * 100)}"><i style="width:${Math.max(4, Math.round(f.strength * 100))}%"></i></span>`;
+    const remove = (f: Feature, cls = 'rm tap'): string =>
+      `<button type="button" class="${cls}" data-tymute="${esc(f.key)}" data-label="${esc(f.label)}" aria-label="Remove ${esc(f.label)} from your taste">${icon('minus.circle.fill', 22)}</button>`;
+    // Genres as picture cards (the genre's newest post), each with its strength bar and remove button.
+    const byKey = new Map(genres.map((g) => [g.key, g]));
     const groups = t.groups
       .map(
         (g) =>
-          `<div class="sec" style="padding-left:0">${esc(GROUP_NAMES[g.type] ?? g.type)}</div><div class="card" data-testid="taste-group-${esc(g.type)}">${g.items
-            .map(
-              (f) =>
-                `<div class="row" data-testid="taste-feature"><span class="main"><span class="ellipsis">${esc(f.label)}</span><span class="bar" role="meter" aria-label="${esc(f.label)} strength" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(f.strength * 100)}"><i style="width:${Math.max(4, Math.round(f.strength * 100))}%"></i></span></span><button type="button" class="rm tap" data-tymute="${esc(f.key)}" data-label="${esc(f.label)}" aria-label="Remove ${esc(f.label)} from your taste">${icon('minus.circle.fill', 22)}</button></div>`,
-            )
-            .join('')}</div>`,
+          `<div class="sec" style="padding-left:0">${esc(GROUP_NAMES[g.type] ?? g.type)}</div>${
+            g.type === 'genre'
+              ? `<div class="tn-m-gens is-2" data-testid="taste-group-genre">${g.items
+                  .map((f) => genreCard({ name: f.label, sources: byKey.get(f.key.slice(6))?.sources }, { tag: 'div', attrs: 'data-testid="taste-feature"', extra: `${meter(f)}${remove(f, 'tn-ty-gx tap')}` }))
+                  .join('')}</div>`
+              : `<div class="card" data-testid="taste-group-${esc(g.type)}">${g.items
+                  .map((f) => `<div class="row" data-testid="taste-feature"><span class="main"><span class="ellipsis">${esc(f.label)}</span>${meter(f)}</span>${remove(f)}</div>`)
+                  .join('')}</div>`
+          }`,
       )
       .join('');
     const none = !t.groups.length ? `<p class="note" data-testid="taste-empty">Nothing learned yet. Like a few posts to get started.</p>` : '';
@@ -69,6 +79,7 @@ export function openYourTaste(): Panel {
       : '';
     const reset = n || t.signals || t.groups.length || t.muted.length ? `<div class="card" style="margin-top:28px"><button type="button" class="row tap tap-row reset" data-tyreset data-testid="taste-reset">Reset Taste</button></div>` : '';
     p.body.innerHTML = `${likes}${groups}${none}${muted}${reset}<div style="height:32px"></div>`;
+    genreArt(p.body);
   };
   const mute = (key: string, label: string, on: boolean, undo: boolean): void => {
     void callCore('media.tasteMute', { key, on })
@@ -87,7 +98,7 @@ export function openYourTaste(): Panel {
     const rm = el.closest<HTMLElement>('[data-tymute]');
     if (rm) {
       haptic();
-      rm.closest('.row')?.remove();
+      rm.closest('.row, [data-genre-card]')?.remove();
       mute(rm.dataset.tymute ?? '', rm.dataset.label ?? '', true, true);
       return;
     }
@@ -106,7 +117,7 @@ export function openYourTaste(): Panel {
       });
     }
   });
-  p.onClose(onLikes(() => void draw()));
+  p.onClose(onLikes((_k, learned) => void (learned || draw())));
   void draw();
   return p;
 }
@@ -155,7 +166,8 @@ export function openLiked(): Panel {
   // A post unliked (or liked) elsewhere: the grid is read again when it changes.
   let again = 0;
   p.onClose(
-    onLikes(() => {
+    onLikes((_k, learned) => {
+      if (learned) return;
       window.clearTimeout(again);
       again = window.setTimeout(draw, 300);
     }),

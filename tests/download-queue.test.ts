@@ -5,6 +5,8 @@
  * records and measures every post and re-encodes nothing (the offline Enhance feature was removed).
  * The native bridge (TachiNative) and the core (callCore) are fakes; no site is ever contacted.
  */
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Listener = (e: Record<string, unknown>) => void;
@@ -30,11 +32,12 @@ const native = {
   }),
 };
 function coreAnswer(method: string, args?: Record<string, unknown>): unknown {
-  if (method === 'media.sources') return [{ id: 's1' }];
+  if (method === 'media.sources') return [{ id: 's1' }, { id: 's2' }];
   if (method === 'media.post') return { id: args?.postId, title: 'T', hasVideo: true, photos: [], videos: [{ ref: 'r1' }], groups: [] };
   if (method === 'media.video') return { url: 'https://cdn.example.test/v.mp4', type: 'mp4' };
   if (method === 'media.downloads') return [];
   if (method === 'media.prefs') return { hideAi: true, upscale: true };
+  if (method === 'media.downloadPace') return args?.sourceId === 's2' ? { connections: 2, gapMs: 500 } : { connections: 6, gapMs: 100 };
   return undefined;
 }
 const core = vi.fn((method: string, args?: Record<string, unknown>): Promise<unknown> => Promise.resolve(coreAnswer(method, args)));
@@ -513,10 +516,29 @@ describe('the app queue (native bridge faked)', () => {
     expect(native.downloadFiles).toHaveBeenCalledTimes(3);
     // Each post was recorded and its video measured (videoInfo -> media.downloadUpdate); nothing else runs on it.
     expect(core.mock.calls.filter(([m]) => m === 'media.downloadAdd')).toHaveLength(3);
+    // Measuring runs beside the queue now (the lane is free at once): it still happens, a moment later.
+    await vi.waitFor(() => expect(core.mock.calls.filter(([m]) => m === 'media.downloadUpdate')).toHaveLength(3));
     expect(native.videoInfo).toHaveBeenCalledTimes(3);
-    expect(core.mock.calls.filter(([m]) => m === 'media.downloadUpdate')).toHaveLength(3);
     expect(Object.keys(native)).not.toContain('enhanceVideo');
     expect(core.mock.calls.some(([m]) => /enhance/i.test(m))).toBe(false);
+  });
+
+  it('every post names its site with the site’s allowance (the native side shares it between the site’s posts)', async () => {
+    const { downloadQueue, enqueueDownload } = await import('../src/ui/media/download-queue.ts');
+    const sent: Record<string, unknown>[] = [];
+    native.downloadFiles.mockImplementation((o: Record<string, unknown>) => {
+      sent.push(o);
+      return Promise.resolve({ dir: `/d/${String(o.id)}`, files: [{ name: 'v01.mp4', path: '/x', bytes: 1 }] });
+    });
+    downloadQueue.start();
+    await Promise.all([enqueueDownload({ source: { id: 's1' }, post: post('a'), id: 's1_a' }).done, enqueueDownload({ source: { id: 's2' }, post: post('c'), id: 's2_c' }).done]);
+    expect(sent.find((o) => o.id === 's1_a')).toMatchObject({ site: 'media:s1', connections: 6, gapMs: 100, parallel: 4 });
+    expect(sent.find((o) => o.id === 's2_c')).toMatchObject({ site: 'media:s2', connections: 2, gapMs: 500, parallel: 2 });
+    // Swift: the site's downloads together stay under its budget, counted request by request.
+    const swift = readFileSync(path.join(process.cwd(), 'ios/App/App/Native/Shell/GalleryDownloader.swift'), 'utf8');
+    expect(swift).toContain('while members.reduce(0, { $0 + $1.used }) < site.budget {');
+    expect(swift).toContain('.min(by: { ($0.used, $0.order) < ($1.used, $1.order) })');
+    expect(readFileSync(path.join(process.cwd(), 'ios/App/App/Native/Shell/CorePlugin.swift'), 'utf8')).toContain('call.getString("site")');
   });
 
   it('a download still running natively after a reload is adopted, not failed', async () => {

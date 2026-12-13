@@ -173,7 +173,7 @@ describe('AnimeDownloads: Swift and downloads.ts agree', () => {
 
   it('a saved episode is opened by the player only from its own folder, and the background session is routed', () => {
     expect(read(`${NATIVE}/Anime/AnimePlayerModels.swift`)).toMatch(/AnimeJS\.https\(raw\) \?\? AnimeDownloadStore\.localURL\(raw\)/);
-    expect(read(`${NATIVE}/Shell/GalleryDownloader.swift`)).toMatch(/case AnimeAssetDownloads\.sessionId:/);
+    expect(read(`${NATIVE}/Shell/GalleryDownloadJob.swift`)).toMatch(/case AnimeAssetDownloads\.sessionId:/); // GalleryBackgroundEvents
     expect(read(`${NATIVE}/Shell/MainViewController.swift`)).toContain('registerPluginInstance(AnimeDownloadsPlugin())');
     expect(swift).toContain('values.isExcludedFromBackup = true');
   });

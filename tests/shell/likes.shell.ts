@@ -255,7 +255,7 @@ describe('ERO Likes (PC shell, demo galleries)', () => {
     const scr = top();
     await scr.getByTestId('taste-group-genre').waitFor({ timeout: 10_000 });
     expect(await scr.getByTestId('taste-like-count').textContent()).toBe('3');
-    const genres = await scr.getByTestId('taste-group-genre').locator('.main > span:first-child').allTextContents();
+    const genres = await scr.getByTestId('taste-group-genre').locator('[data-genre-card]').evaluateAll((els) => els.map((e) => e.getAttribute('data-genre-name') ?? ''));
     expect(genres.slice(0, 2).sort()).toEqual(['Beach', 'Night']);
     const people = await scr.getByTestId('taste-group-person').locator('.main > span:first-child').allTextContents();
     // p3 = Dee Hollow, p6 = Gia Holt, p9 = Bea Lorne (person n % 8).
@@ -265,10 +265,10 @@ describe('ERO Likes (PC shell, demo galleries)', () => {
     const night = scr.getByTestId('taste-feature').filter({ hasText: 'Night' });
     await night.locator('[data-tymute]').click();
     await expect.poll(async () => (await env.core.call<{ muted: { label: string }[] }>('media.taste')).muted.map((m) => m.label)).toEqual(['Night']);
-    await expect.poll(() => scr.getByTestId('taste-group-genre').locator('.main > span:first-child').allTextContents()).not.toContain('Night');
+    await expect.poll(() => scr.getByTestId('taste-group-genre').locator('[data-genre-card]').evaluateAll((els) => els.map((e) => e.getAttribute('data-genre-name') ?? ''))).not.toContain('Night');
     await page().getByTestId('toast-undo').click();
     await expect.poll(async () => (await env.core.call<{ muted: unknown[] }>('media.taste')).muted.length).toBe(0);
-    await expect.poll(() => scr.getByTestId('taste-group-genre').locator('.main > span:first-child').allTextContents()).toContain('Night');
+    await expect.poll(() => scr.getByTestId('taste-group-genre').locator('[data-genre-card]').evaluateAll((els) => els.map((e) => e.getAttribute('data-genre-name') ?? ''))).toContain('Night');
     // Reset Taste (confirmed in the native alert).
     env.answers.push(0);
     await scr.getByTestId('taste-reset').click();

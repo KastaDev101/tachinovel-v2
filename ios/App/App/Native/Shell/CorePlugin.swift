@@ -141,6 +141,7 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         let upscale = call.getBool("upscale", true)
         let retag = !url.isFileURL && call.getBool("retag", false)
         let fill = call.getBool("fill")
+        let quality = GalleryQualityInfo(call.getObject("quality").map { obj in obj as [String: Any] })
         let bridge = self.bridge
         let sentHeaders = headers
         let events = PluginEvents(self)
@@ -162,11 +163,13 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
                     events.send("galleryVideoProgress", ["position": position, "duration": duration])
                 }
                 // fill: the Fill / Fit choice when it closed (a pinch in the player may have changed it).
-                let onClose: (Double, Double) -> Void = { position, duration in
-                    call.resolve(["position": position, "duration": duration, "fill": VideoFit.fill])
+                // width/height: the picture when it closed (the page keeps it as the post's proven size).
+                let onClose: (Double, Double, CGSize) -> Void = { position, duration, size in
+                    call.resolve(["position": position, "duration": duration, "fill": VideoFit.fill,
+                                  "width": Double(size.width), "height": Double(size.height)])
                 }
                 GalleryVideo.present(from: presenter, url: url, headers: sentHeaders, startAt: startAt, upscale: upscale,
-                                     retag: retag, fill: fill, onProgress: onProgress, onClose: onClose)
+                                     retag: retag, fill: fill, quality: quality, onProgress: onProgress, onClose: onClose)
             }
         }
     }
@@ -194,10 +197,12 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         return .success(url)
     }
 
-    /// Browse › Galleries: saves photos/videos inside the app only (GalleryDownloader.swift), one after another, into
+    /// Browse › Galleries: saves photos/videos inside the app only (GalleryDownloader.swift), several at once, into
     /// Library/Application Support/GalleryDownloads/<id>/. Files already saved whole there are kept and skipped, so
     /// calling it again resumes. Several ids may run at once (the page's queue picks how many). `cellular: false`:
-    /// Wi-Fi only; `parallel`: HLS pieces fetched at once (1-4). Emits "galleryDownloadProgress"
+    /// Wi-Fi only; `site`: the downloads sharing `connections` (requests open at once for all of them together, 1-8)
+    /// and `gapMs` (the least time between two requests to the site); without them (pages up to build 435) a download
+    /// is its own site with one request at a time, and `parallel` HLS pieces. Emits "galleryDownloadProgress"
     /// { id, done, total, fraction, bytes (received by this call so far) } at most ~4 times a
     /// second; resolves { dir, files: [{ name, path, bytes, problem? }], skipped: [{ name, code, message }] }.
     /// `hls: true`: an .m3u8 stream saved as one MP4 (GalleryHLS.swift, else GalleryHLSFallback.swift); a protected,
@@ -213,7 +218,8 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         let cellular = call.getBool("cellular", true)
-        let parallel = min(4, max(1, call.getInt("parallel") ?? 4))
+        let given = call.getInt("connections")
+        let parallel = given.map { GalleryDownloadPlan.connections($0) } ?? min(4, max(1, call.getInt("parallel") ?? 4))
         var specs: [GalleryDownloadSpec] = []
         var names = Set<String>()
         for item in list {
@@ -236,7 +242,9 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
                                              cellular: cellular, parallel: parallel))
         }
         let events = PluginEvents(self)
-        GalleryDownloader.shared.start(id: id, specs: specs, progress: { done, total, fraction, bytes in
+        let site = call.getString("site").map { "site:" + $0 } ?? "download:" + id
+        let gapMs = call.getInt("gapMs") ?? 0
+        GalleryDownloader.shared.start(id: id, specs: specs, site: site, connections: given ?? 1, gapMs: gapMs, progress: { done, total, fraction, bytes in
             events.send("galleryDownloadProgress", ["id": id, "done": done, "total": total, "fraction": fraction, "bytes": Double(bytes)])
         }, completion: { result in
             switch result {

@@ -119,12 +119,39 @@ export function mergeNewest(pages: { source: MediaSourceInfo; items: MediaPost[]
 
 /** The genres for the 2×2: most sources first, then most posts; Cosplay keeps only cosplay genres. */
 export function pickGenres(all: readonly GenreEntry[], type: HomeType, n = 4): GenreEntry[] {
-  const total = (g: GenreEntry): number => g.sources.reduce((s, x) => s + (x.count ?? 0), 0);
-  return all
-    .filter((g) => !g.key.startsWith('cat:') && (type !== 'cos' || isCosPost({ title: g.name })))
-    .slice()
-    .sort((a, b) => b.sources.length - a.sources.length || total(b) - total(a) || a.name.localeCompare(b.name))
-    .slice(0, n);
+  if (n <= 0) return [];
+  // Kept per list and pill: the merged list can hold 15,000 genres, and the Home asks again on every redraw.
+  let byType = picked.get(all);
+  if (!byType) picked.set(all, (byType = new Map<string, GenreEntry[]>()));
+  const memo = byType.get(`${type}:${n}`);
+  if (memo) return memo.slice();
+  // Each genre's total once (not per comparison), then the best n kept as the list is walked (no full sort).
+  const rows: { g: GenreEntry; n: number; t: number }[] = [];
+  const before = (a: { g: GenreEntry; n: number; t: number }, b: { g: GenreEntry; n: number; t: number }): number => b.n - a.n || b.t - a.t || a.g.name.localeCompare(b.g.name);
+  for (const g of all) {
+    if (g.key.startsWith('cat:') || (type === 'cos' && !isCosPost({ title: g.name }))) continue;
+    const row = { g, n: g.sources.length, t: g.sources.reduce((s, x) => s + (x.count ?? 0), 0) };
+    if (rows.length === n && before(row, rows[n - 1] as (typeof rows)[number]) >= 0) continue;
+    rows.push(row);
+    rows.sort(before);
+    if (rows.length > n) rows.pop();
+  }
+  const out = rows.map((r) => r.g);
+  byType.set(`${type}:${n}`, out);
+  return out.slice();
+}
+const picked = new WeakMap<readonly GenreEntry[], Map<string, GenreEntry[]>>();
+
+/**
+ * For You redraws only on a real change of the likes (2026-12-12): what a like event means for it, or null = skip.
+ * `learned` (the app only learned more of the likes: checkLiked as the Watch feed swipes, a post page) never redraws;
+ * a post's event with the same liked state and the same side of the 3-like line as the last one (the core's count
+ * answer after a toggle) neither; an event for anything (`key` undefined: a restore, Reset) always does.
+ */
+export function likeRedrawSig(key: string | undefined, learned: boolean | undefined, ready: boolean, liked: boolean, last: string, now: number): string | null {
+  if (learned) return null;
+  const sig = key === undefined ? `*${now}` : `${ready}|${key}|${liked}`;
+  return sig === last ? null : sig;
 }
 
 /** A genre's post count, only when every source with it says (and only under All: counts aren't per type). */

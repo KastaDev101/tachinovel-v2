@@ -81,6 +81,15 @@ export interface EnvOptions {
   startSection?: string;
   /** Another screen than DEVICE's portrait iPhone 16 Pro (e.g. landscape: 852×393, insets 0 / 21 / 59 / 59). */
   device?: { viewport: { width: number; height: number }; safe: { top: number; bottom: number; left: number; right: number } };
+  /** Simulated site latency (ms) per URL, for the core's requests and the page's remote pictures (tools/time-taps.ts). */
+  latency?: (url: string) => number;
+  /** Seed the galleries so every site call is a request (fake-gallery.ts siteHttp), which `latency` then delays. */
+  siteHttp?: boolean;
+  /**
+   * A picture already shown once comes without `latency` after that (also after coldStart), like the phone's picture
+   * caches (WebKit's disk cache, the tile relay's disk cache): Playwright's routing turns the page's own cache off.
+   */
+  imageCache?: boolean;
 }
 
 /** In-page Date/Math.random determinism (also used in the core's vm context). */
@@ -210,6 +219,8 @@ export class CrawlEnv {
   }
   private snapshotDir = '';
   private listeners = new Map<string, string>();
+  /** Pictures served once (opts.imageCache). */
+  private readonly imagesSeen = new Set<string>();
   /** Calls the UI made to the core since the last `takeCalls()`. */
   coreCalls: string[] = [];
   inFlight = 0;
@@ -288,6 +299,7 @@ export class CrawlEnv {
     const core = startCoreInVm({
       wwwDir: this.opts.wwwDir,
       router: (req) => this.web.route(req),
+      ...(this.opts.latency ? { network: { latencyFor: (req: { url: string }) => this.opts.latency?.(req.url) ?? 0 } } : {}),
       deferEvaluate: true,
       ui: this.nativeUiOverrides(),
       onEmit: (event, payload) => {
@@ -316,7 +328,7 @@ export class CrawlEnv {
     core.evaluate();
     // Seeding confirms the native prompts it triggers (the install confirmation).
     this.answers.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    await seedStore(core, this.web);
+    await seedStore(core, this.web, { siteHttp: this.opts.siteHttp === true });
     this.answers.length = 0;
     this.nativeUi.length = 0;
     this.snapshotDir = mkdtempSync(path.join(tmpdir(), 'tn2-crawl-seed-'));
@@ -380,9 +392,13 @@ export class CrawlEnv {
     });
     // The page never fetches data, but <img> loads remote covers directly (img-src https:): serve them
     // from the synthetic web; everything else is refused.
-    await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (r) => {
+    await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, async (r) => {
       const req = r.request();
       if (req.method() === 'GET' && req.resourceType() === 'image') {
+        const seen = this.opts.imageCache === true && this.imagesSeen.has(req.url());
+        const wait = seen ? 0 : (this.opts.latency?.(req.url()) ?? 0);
+        if (wait > 0) await new Promise((done) => setTimeout(done, wait));
+        this.imagesSeen.add(req.url());
         const res = this.web.route({ url: req.url(), method: 'GET' });
         if (res.bytes) return r.fulfill({ status: res.status ?? 200, body: Buffer.from(res.bytes), headers: res.headers ?? {} });
       }
@@ -686,15 +702,24 @@ export class CrawlEnv {
    * like the phone killing and reopening the app: a fresh core from the snapshot (its first app.boot reads the files),
    * then the page loads. Doesn't wait for any screen: the perf harness (tools/perf-ui.ts) times what follows.
    */
-  async coldStart(): Promise<void> {
+  async coldStart(opts?: { keepStore?: boolean; advanceMs?: number }): Promise<void> {
     const old = this.core as CoreHarness | undefined;
     this.listeners.clear();
     this.answers.length = 0;
+    // keepStore: the phone killed and reopened the app: memory is gone, what the core wrote to its files stays.
+    const keep = opts?.keepStore === true && old ? mkdtempSync(path.join(tmpdir(), 'tn2-crawl-keep-')) : null;
+    if (keep && old) for (const name of readdirSync(old.dir)) cpSync(path.join(old.dir, name), path.join(keep, name), { recursive: true });
+    const from = keep ?? this.snapshotDir;
+    // A fresh install has no pictures kept; a reopened app keeps them (opts.imageCache).
+    if (!keep) this.imagesSeen.clear();
     const core = this.newCore();
-    for (const name of readdirSync(this.snapshotDir)) {
+    for (const name of readdirSync(from)) {
       rmSync(path.join(core.dir, name), { recursive: true, force: true });
-      cpSync(path.join(this.snapshotDir, name), path.join(core.dir, name), { recursive: true });
+      cpSync(path.join(from, name), path.join(core.dir, name), { recursive: true });
     }
+    if (keep) rmSync(keep, { recursive: true, force: true });
+    // Reopened later: the core's clock continues from the old one's (its kept files' times stay in the past).
+    if (keep && old) vm.runInContext(`__qaSetClock(${Number(vm.runInContext('Date.now()', old.context)) + (opts?.advanceMs ?? 0)})`, core.context);
     core.evaluate();
     this.core = core;
     old?.dispose();

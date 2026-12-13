@@ -9,7 +9,8 @@
 import { Capacitor } from '@capacitor/core';
 import type { MediaStream } from '../../core/media/contract.ts';
 
-export type VideoRoute = 'direct' | 'reload' | 'fresh' | 'relay' | 'retag' | 'native';
+/** auto: from the top version's own playlist to the player's own pick (play-quality.ts). */
+export type VideoRoute = 'direct' | 'auto' | 'reload' | 'fresh' | 'relay' | 'retag' | 'native';
 const ALL_ROUTES: VideoRoute[] = ['reload', 'fresh', 'relay', 'retag', 'native'];
 
 export interface VideoDiag {
@@ -41,6 +42,10 @@ export function clearVideoDiagnostics(): void {
   } catch {
     // storage blocked: nothing kept anyway
   }
+}
+/** Notes a playback event in the Video Problems ring (also play-quality.ts's fallbacks). */
+export function noteVideoDiag(d: VideoDiag): void {
+  note(d);
 }
 function note(d: VideoDiag): void {
   try {
@@ -101,6 +106,11 @@ export function rescueVideo(o: {
   native?: (s: MediaStream) => Promise<void>;
   /** The routes to try (default all). A downloaded file: reload once, then the native player (never the network). */
   routes?: VideoRoute[];
+  /**
+   * Playing the top version's own playlist (play-quality.ts): the first step of the chain is the player's own pick over
+   * the full stream (keeps the position), before any reload.
+   */
+  quality?: { onTop(): boolean; toAuto(reason: string): boolean };
 }): Rescue {
   const { v } = o;
   const ROUTES = o.routes ?? ALL_ROUTES;
@@ -140,6 +150,14 @@ export function rescueVideo(o: {
     disarm();
     tried.push({ route, reason });
     o.spin();
+    if (o.quality?.onTop() && o.quality.toAuto(reason)) {
+      // toAuto noted it in Video Problems itself.
+      route = 'auto';
+      tried = [];
+      busy = false;
+      arm(6000);
+      return;
+    }
     try {
       while (step < ROUTES.length) {
         const r = ROUTES[step] as VideoRoute;

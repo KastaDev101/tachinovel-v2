@@ -21,6 +21,11 @@ const demux = read(`${SHELL}/GalleryTSDemux.swift`);
 const normalize = read(`${SHELL}/GalleryNormalize.swift`);
 const fallback = read(`${SHELL}/GalleryHLSFallback.swift`);
 const downloader = read(`${SHELL}/GalleryDownloader.swift`);
+// The downloader's URLSession side (fallback to Apple's downloader, chunk replies) and its job state, split out of
+// GalleryDownloader.swift for SwiftLint's limits (owner 2026-12-12, downloads speed round).
+const downloaderTasks = read(`${SHELL}/GalleryDownloaderTasks.swift`);
+const downloadJob = read(`${SHELL}/GalleryDownloadJob.swift`);
+const downloaderAll = [downloader, downloaderTasks, downloadJob].join('\n');
 
 /** Attribute list of an #EXT-X tag, like HLSPlaylist.attributes. */
 function attrs(line: string): Record<string, string> {
@@ -155,7 +160,7 @@ describe('the Swift route (ships in the next CI build)', () => {
     expect(fallback).toContain("Apple's downloader couldn't fetch it");
     expect(fallback).toContain("Apple's downloader fetched it, but it couldn't be copied to a file (MP4, MOV and re-encode refused).");
     // GalleryDownloader keeps both reasons (the app's own downloader's and Apple's) in the error, and logs it.
-    expect(downloader).toContain('let both = failure.code == "UNAVAILABLE" ? first.message : "\\(first.message) \\(failure.message)"');
+    expect(downloaderAll).toContain('let both = failure.code == "UNAVAILABLE" ? first.message : "\\(first.message) \\(failure.message)"');
     expect(downloader).toMatch(/Logger\(subsystem: "app\.tachinovel", category: "gallery-downloads"\)/);
     expect(downloader).toContain('let what = "\\(job.id) failed [\\(failure.code)]"');
     expect(downloader).toMatch(/Self\.log\.error\("download \\\(what/);
@@ -198,8 +203,8 @@ describe('the Swift route (ships in the next CI build)', () => {
     expect(fallback).toContain('detail["mov." + key] = value');
     expect(fallback).toContain('detail["hevc." + key] = value');
     // both routes' details travel together; the plugin hands them to the page as data.detail / skipped[].detail
-    expect(downloader).toContain('for (key, value) in first.detail { detail["inApp." + key] = value }');
-    expect(downloader).toContain('GalleryDownloadSkip(name: spec.name, code: failure.code, message: failure.message, detail: failure.detail)');
+    expect(downloaderAll).toContain('for (key, value) in first.detail { detail["inApp." + key] = value }');
+    expect(downloaderAll).toContain('GalleryDownloadSkip(name: file.spec.name, code: failure.code, message: failure.message, detail: failure.detail)');
     const plugin = read(`${SHELL}/CorePlugin.swift`);
     expect(plugin).toContain('let data: [String: Any]? = problem.detail.isEmpty ? nil : ["detail": problem.detail]');
     expect(plugin).toContain('call.reject(problem.message, problem.code, nil, data)');
@@ -207,7 +212,7 @@ describe('the Swift route (ships in the next CI build)', () => {
   });
 
   it('stays inside the CI SwiftLint limits (type body, file length, line length)', () => {
-    for (const [name, src] of Object.entries({ hls, playlist, demux, normalize, fallback, downloader })) {
+    for (const [name, src] of Object.entries({ hls, playlist, demux, normalize, fallback, downloader, downloaderTasks, downloadJob })) {
       for (const t of typeBodies(src)) expect(t.lines, `${name} ${t.name}`).toBeLessThanOrEqual(TYPE_BODY_LIMIT);
       expect(src.split('\n').length, name).toBeLessThanOrEqual(600);
       expect(maskSwift(src).split('\n').filter((l) => l.length > 160), name).toEqual([]);

@@ -187,7 +187,7 @@ export function v1PatchPlugin(patches: Patch[]): esbuild.Plugin {
     setup(b) {
       if (patches.length === 0) return;
       const files = new Set(patches.map((p) => path.join(src, p.file)));
-      b.onLoad({ filter: /\.tsx?$/ }, (a) => {
+      b.onLoad({ filter: /\.(tsx?|css)$/ }, (a) => {
         if (!files.has(path.resolve(a.path))) return undefined;
         let text = readFileSync(a.path, 'utf8').replace(/\r\n/g, '\n');
         for (const p of patches) {
@@ -197,7 +197,7 @@ export function v1PatchPlugin(patches: Patch[]): esbuild.Plugin {
           text = text.replace(p.find, p.replace);
           applied.add(p);
         }
-        return { contents: text, loader: a.path.endsWith('.tsx') ? 'tsx' : 'ts' };
+        return { contents: text, loader: a.path.endsWith('.css') ? 'css' : a.path.endsWith('.tsx') ? 'tsx' : 'ts' };
       });
       b.onEnd((result) => {
         if (result.errors.length > 0) return;

@@ -218,6 +218,27 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'media.lengths': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
   /** Video resolutions (shorter side) a list showed none for: the tile's "1080p" badge. */
   'media.heights': { args: { sourceId: string; ids: string[] }; result: Record<string, number> };
+  /**
+   * What a video really is (media/truth.ts): the player's decoded size, the stream's best version or a saved file.
+   * It replaces the site's claimed resolution on every tile; bitrate (bits/s) runs the "1440p in name only" check.
+   */
+  'media.measured': {
+    args: {
+      sourceId: string;
+      postId: string;
+      how: 'stream' | 'play' | 'file';
+      width: number;
+      height: number;
+      index?: number;
+      bitrate?: number;
+      fps?: number;
+      codecs?: string;
+      /** A single file played in the page: its address (+ headers) and length, to read its size once for the bitrate. */
+      probe?: { url: string; headers?: Record<string, string> };
+      duration?: number;
+    };
+    result: { height: number; soft?: number; changed: boolean };
+  };
   'media.downloads': { args: void; result: DownloadEntry[] };
   'media.downloadAdd': { args: { sourceId: string; post: MediaPost; id: string; files: { name: string; kind: 'photo' | 'video'; bytes: number }[] }; result: DownloadEntry };
   'media.downloadRemove': { args: { id: string }; result: { removed: boolean } };
@@ -228,6 +249,8 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   /** One time: drops what the removed offline Enhance feature left (queue, file marks, settings); downloads stay.
    *  REMOVE AFTER 2027-03-01 (added 2026-12-10) (see MediaService.clearEnhanceState). */
   'media.clearEnhanceState': { args: void; result: EnhanceCleanup };
+  /** A source's download allowance: connections shared by its downloads, the gap between requests, a pushback wait. */
+  'media.downloadPace': { args: { sourceId: string }; result: { connections: number; gapMs: number; waitMs?: number } };
   /** The source's declared request pacing (its adapter's `rate`), for the download queue's per-host lanes. */
   'media.sourceRate': { args: { sourceId: string }; result: { maxConcurrent?: number; minGapMs?: number } };
   /** count = Saved's size after it, key = the post's "sourceId|postId" (no need to re-read media.saved). */
@@ -251,7 +274,7 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'media.tasteLean': { args: { items: { sourceId: string; post: MediaPost }[] }; result: { ready: boolean; order: number[]; why: string[] } };
   'media.accountBookmark': { args: { sourceId: string; postId: string; on: boolean }; result: { saved: boolean } };
   'media.syncAccountSaves': { args: { force?: boolean }; result: { added: number } };
-  'media.video': { args: { sourceId: string; ref: string }; result: MediaStream };
+  'media.video': { args: { sourceId: string; ref: string; kept?: boolean }; result: MediaStream };
   /** A video position; written batched. quiet: true = no other screen changed (don't broadcast a state refresh). */
   'media.progress': { args: { sourceId: string; postId: string; position: number; duration?: number }; result: { quiet: true } };
   'media.history': { args: void; result: HistoryEntry[] };
@@ -260,6 +283,7 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'media.verify': { args: { sourceId: string }; result: { passed: boolean } };
   /** Idle prefetch of the post pages of the tiles on screen (at most 4; net/prefetch.ts, lowest priority). */
   'media.prefetch': { args: { sourceId: string; scope?: string; kind: 'posts'; ids: string[] }; result: { queued: number } };
+  'media.warmVideo': { args: { sourceId: string; postId: string; index?: number }; result: { warmed: boolean } };
   'media.image': { args: { sourceId: string; url: string }; result: { type: string; base64: string } };
   'media.prefs': { args: void; result: MediaPrefs };
   'media.hide': { args: { sourceId: string; group: MediaGroupRef; on: boolean }; result: HiddenEntry[] };
@@ -273,7 +297,7 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   /** ERO › Home (media/home.ts): Continue Watching + Following across every source, filtered by the type pill. */
   'media.home': { args: { type?: string; all?: boolean } | undefined; result: { watching: HomeWatch[]; following: HomeFollow[] } };
   /** ERO › Home: a source's newest posts behind the pill; page 1 carries its "new since the last visit" count. */
-  'media.homeFeed': { args: { sourceId: string; type?: string; page?: number; lane?: string; refresh?: boolean; grid?: boolean }; result: HomeFeedPage };
+  'media.homeFeed': { args: { sourceId: string; type?: string; page?: number; lane?: string; refresh?: boolean; grid?: boolean; counts?: boolean }; result: HomeFeedPage };
   /** ERO › Home › Following: new posts of one followed group since it was last opened (null = no dates). */
   'media.followNew': { args: { sourceId: string; group: MediaGroupRef; type?: string }; result: { count: number | null; more: boolean; cover?: string } };
   /** A source (no group) or a followed group was opened: its posts stop counting as new on ERO Home. */
@@ -540,8 +564,9 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
           log: (level, message) => platform.log(level, message),
           chapter: (sourceId, m, chapterKey) => manga.currentChapter(sourceId, m, chapterKey),
           pages: (sourceId, m, chapter) => manga.pages(sourceId, m, chapter),
-          image: (sourceId, url, headers) => manga.imageBytes(sourceId, url, headers),
+          image: (sourceId, url, headers) => manga.downloadImage(sourceId, url, headers),
           cap: (sourceId) => manga.downloadCap(sourceId),
+          pace: (sourceId) => manga.downloadPace(sourceId),
         }),
       )
       .catch((err: unknown) => {
@@ -727,6 +752,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       const prefs = await backupPrefs();
       // Batched gallery writes first; reading Saved splits an older single state file, so the parts are what's copied.
       if (prefs.ero) await media.flush().then(() => media.savedKeys()).catch(() => undefined);
+      // The reader's last place (Manhwa progress is written batched) goes in too.
+      await manga.flush().catch(() => undefined);
       const data = await (await mangaLib()).collectBackup(stores, prefs);
       return withExtras(text, { schemaVersion: 1, sourcesOff: { anime: await animeOff.disabled(), manga: await mangaOff.disabled() }, mangaDownloads: await dlSettings(), data });
     } catch (err) {
@@ -746,6 +773,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     }
     if (extras.data) {
       await media.flush().then(() => media.savedKeys()).catch(() => undefined);
+      // A batched Manhwa progress write must land before the restore rewrites the files, never after.
+      await manga.flush().catch(() => undefined);
       const r = await (await mangaLib()).restoreBackup(stores, extras.data, mode);
       await Promise.all([manga.reloadState(), media.reloadState(), animeService ? (await animeService).reloadState() : null, mangaTrial.reset(), mangaTabs.reset()]);
       // Always: the page writes the screen settings back (when there are any) and reloads what its open screens show.
@@ -965,6 +994,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'app.background': async () => {
       net.prefetch.cancel();
       await app.flush();
+      // Manhwa's batched progress / library / history writes (the reader saves its place every pause).
+      await manga.flush().catch((err: unknown) => platform.log('warn', `manga: state not saved: ${errorMessage(err)}`));
       // Gallery sources write their batched state (rate budgets, caches); at most 2 s.
       await Promise.race([media.background(), platform.sleep(2000)]).catch(() => undefined);
       await platform.flushLogs();
@@ -1041,9 +1072,12 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     },
     'media.groupCover': (args) => media.groupCover(sid(args), args.group),
     'media.prefetch': (args) => media.prefetch(args),
+    // ERO Home: the feed's first reel looked up in the background (post page + kept video address).
+    'media.warmVideo': (args) => media.warmVideo(sid(args), text(args.postId, 'postId'), typeof args.index === 'number' ? args.index : 0),
     'media.post': (args) => media.post(sid(args), text(args.postId, 'postId'), args.peek === true),
     'media.feed': (args) => media.feed(sid(args), text(args.feedId, 'feedId'), args.page, args.filter, args.filters, args.lane),
-    'media.video': (args) => media.video(sid(args), text(args.ref, 'ref')),
+    // kept: the players may start on the last address looked up while its link is good (service.ts video).
+    'media.video': (args) => media.video(sid(args), text(args.ref, 'ref'), { kept: (args as { kept?: unknown }).kept === true }),
     'media.progress': (args) => media.progress(sid(args), text(args.postId, 'postId'), args.position, args.duration),
     'media.history': () => (personal(), media.history()),
     'media.history.clear': (args) => (personal(), media.clearHistory(typeof args?.sourceId === 'string' ? args.sourceId : undefined, typeof args?.postId === 'string' ? args.postId : undefined)),
@@ -1051,11 +1085,13 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.saved': (args) => (personal(), media.saved(args ?? undefined)),
     'media.lengths': (args) => (personal(), media.lengths(sid(args), args.ids)),
     'media.heights': (args) => (personal(), media.heights(sid(args), args.ids)),
+    'media.measured': (args) => (personal(), media.measured(sid(args), text(args.postId, 'postId'), args)),
     'media.downloads': () => (personal(), media.downloads()),
     'media.downloadAdd': (args) => (personal(), media.downloadAdd(sid(args), args.post, args.id, args.files)),
     'media.downloadRemove': (args) => (personal(), media.downloadRemove(args.id)),
     'media.downloadUpdate': (args) => (personal(), media.downloadUpdate(args.id, args.name, args)),
     'media.clearEnhanceState': () => (personal(), media.clearEnhanceState()),
+    'media.downloadPace': (args) => (personal(), media.downloadPace(sid(args))),
     'media.sourceRate': (args) => (personal(), media.sourceRate(sid(args))),
     'media.save': (args) => (personal(), media.save(sid(args), args.post, args.on)),
     'media.like': (args) => (personal(), media.like(sid(args), args.post, args.on)),
@@ -1091,7 +1127,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     },
     'media.follow': (args) => media.follow(sid(args), args.group, args.on),
     'media.home': (args) => (personal(), media.home(args?.type, args?.all === true)),
-    'media.homeFeed': (args) => (personal(), media.homeFeed(sid(args), args.type, args.page, { lane: args.lane, refresh: args.refresh, grid: args.grid })),
+    'media.homeFeed': (args) => (personal(), media.homeFeed(sid(args), args.type, args.page, { lane: args.lane, refresh: args.refresh, grid: args.grid, counts: args.counts })),
     'media.followNew': (args) => (personal(), media.followNew(sid(args), args.group, args.type)),
     'media.markSeen': (args) => (personal(), media.markSeen(sid(args), args.group)),
     'manga.sources': () => mw(() => (personal(), manga.sources())),

@@ -191,7 +191,7 @@ export class PlayerSession {
     const local = await savedEpisode(this.sourceId, this.key, episode);
     const sources =
       local ??
-      (await animeCall<AnimeSources>('anime.streams', { sourceId: this.sourceId, key: this.key, episode, ...(this.mal ? { mal: this.mal } : {}), ...(ep?.duration ? { length: ep.duration } : {}) }));
+      (await animeCall<AnimeSources>('anime.streams', { sourceId: this.sourceId, key: this.key, episode, kept: true, ...(this.mal ? { mal: this.mal } : {}), ...(ep?.duration ? { length: ep.duration } : {}) }));
     // Providers whose playlists must be rewritten on the way need a later app (the relay for them isn't built):
     // used only when nothing else plays.
     const plain = sources.variants.filter((v) => playable(v) && !v.rewrite);

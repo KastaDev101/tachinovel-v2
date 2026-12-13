@@ -21,8 +21,8 @@ import { callCore } from '../capacitor-client.ts';
 import { esc, icon } from '../native/panel.ts';
 import { isCosPost, startOfDay, type HomeType } from '../../core/media/home.ts';
 import type { MediaGroupRef, PostFilter } from '../../core/media/contract.ts';
-import { formatDuration, qualityLabel } from '../media/media-filters.ts';
-import { compactCount, FANOUT, type FetchPage, genreCount, type HomeFeedPage, type HomeFollow, type HomeWatch, homeFeedOff, homeGridSources, type Item, limiter, newLabel, pickGenres, Rounds, shuffle, subtitleText, timeLeft } from './model.ts';
+import { formatDuration, qualityBadge, qualityLabel } from '../media/media-filters.ts';
+import { compactCount, FANOUT, type FetchPage, likeRedrawSig, genreCount, type HomeFeedPage, type HomeFollow, type HomeWatch, homeFeedOff, homeGridSources, type Item, limiter, newLabel, pickGenres, Rounds, shuffle, subtitleText, timeLeft } from './model.ts';
 import {
   addSource,
   ensureGalleryStyle,
@@ -56,12 +56,14 @@ import {
   relayOf,
   setTileView,
   tapOk,
+  warmFeedStart,
   watchSaved,
 } from '../media/media-ui.ts';
-import { openFollowingList, openSourcesList } from './see-all.ts';
-import { openHomeFeed } from './home-feed.ts';
+// See All lists and Home Feed settings: their own script (src/ui/ero-lists), so this one keeps its budget.
+import { eroListsScript } from '../ero-lists/lazy.ts';
 import { eroTasteScript } from '../ero-taste/lazy.ts';
-import { leanFeed, onLikes } from '../media/likes.ts';
+import { isLiked, leanFeed, onLikes, tasteReady } from '../media/likes.ts';
+import { onNetRefreshed } from '../net-refreshed.ts';
 
 export const HOME_TYPES: { id: HomeType; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -72,7 +74,8 @@ export const HOME_TYPES: { id: HomeType; label: string }[] = [
 /** Followed people whose "new" count is asked (the row shows them first; the rest show without a count). */
 const FOLLOW_COUNTS = 16;
 
-const fetchPage: FetchPage = (args) => callCore<HomeFeedPage>('media.homeFeed', args);
+/** The Watch feed's pages: no "new" counts (they would read up to 2 more pages of each source before the first). */
+const fetchPage: FetchPage = (args) => callCore<HomeFeedPage>('media.homeFeed', { ...args, counts: false });
 /** The merged grid's pages: only the kinds Settings › Home Feed lets in (the Watch feed asks fetchPage, every post). */
 const gridPage: FetchPage = (args) => callCore<HomeFeedPage>('media.homeFeed', { ...args, grid: true });
 
@@ -222,7 +225,7 @@ function tile(it: Item, index: number, tagged: boolean, sourceIndex: Map<string,
   const len = p.durationSec !== undefined && p.durationSec > 0 ? p.durationSec : undefined;
   // Resolution top left, as on every gallery tile (media-ui postTile); a length or resolution the list didn't carry is
   // asked for once the tile is on screen (media-ui's tile fill-in: data-lsid / data-hsid + data-fid, setTileView).
-  const q = p.hasVideo ? qualityLabel(p.height) : null;
+  const q = p.hasVideo ? qualityBadge(p.height, p.soft) : null;
   const sid = esc(it.source.id);
   const fill = p.hasVideo ? `${len === undefined ? ` data-lsid="${sid}"` : ''}${q === null ? ` data-hsid="${sid}"` : ''}` : '';
   const pill = p.hasVideo
@@ -240,6 +243,12 @@ function tile(it: Item, index: number, tagged: boolean, sourceIndex: Map<string,
 interface HomeHandle {
   /** The tab came back into view: redraw what changed while it was away (cheap: the core caches lists). */
   shown(): void;
+  /**
+   * Another tab or section is in front: the Home's content (the grid's thousands of nodes, its pictures and their
+   * watchers) leaves the page, kept whole in memory with its scroll place; `unpark` puts it back in the same frame.
+   */
+  park(): void;
+  unpark(): void;
 }
 
 const handles = new WeakMap<HTMLElement, HomeHandle>();
@@ -253,7 +262,19 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
   const scroller = el.querySelector('.screen-scroll') as HTMLElement;
   const body = el.querySelector('[data-eh="body"]') as HTMLElement;
   const sub = el.querySelector('[data-testid="ero-home-subtitle"]') as HTMLElement;
-  scroller.addEventListener('scroll', () => bar.classList.toggle('is-collapsed', scroller.scrollTop > 44), { passive: true });
+  // The large title collapses: one read per frame at most, not one per scroll event.
+  let barFrame = 0;
+  scroller.addEventListener(
+    'scroll',
+    () => {
+      if (barFrame) return;
+      barFrame = requestAnimationFrame(() => {
+        barFrame = 0;
+        bar.classList.toggle('is-collapsed', scroller.scrollTop > 44);
+      });
+    },
+    { passive: true },
+  );
   el.querySelector('[data-ehtitle]')?.addEventListener('click', () => scroller.scrollTo({ top: 0, behavior: 'smooth' }));
 
   let type: HomeType = 'all';
@@ -385,6 +406,10 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
       })
       .join('')}</div>`;
     fadeIn(fo);
+    countFollows(mine, fo, following);
+  };
+  /** The "N new" line of each followed person (the core keeps their pages: a recount after a refresh is instant). */
+  const countFollows = (mine: number, fo: HTMLElement, following: HomeFollow[]): void => {
     const run = limiter(FANOUT);
     following.slice(0, FOLLOW_COUNTS).forEach((f, i) => {
       void run(() => callCore<{ count: number | null; more: boolean; cover?: string }>('media.followNew', { sourceId: f.sourceId, group: f.group, type }))
@@ -422,7 +447,13 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     );
   };
   let likeRedraw = 0;
-  onLikes(() => {
+  let likeSig = '';
+  onLikes((key, learned) => {
+    // Only a real change of the likes redraws For You: the app learning more of them (checkLiked) and the core's count
+    // answer after a toggle (same post, same state; For You only cares when it crosses the 3-like line) are skipped.
+    const sig = likeRedrawSig(key, learned, tasteReady(), key !== undefined && isLiked(key), likeSig, Date.now());
+    if (sig === null) return;
+    likeSig = sig;
     window.clearTimeout(likeRedraw);
     likeRedraw = window.setTimeout(() => el.isConnected && drawForYou(gen), 300);
   });
@@ -524,6 +555,8 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
       art.innerHTML = img(a.post.cover, '', relayOf(a.source));
       fadeIn(art);
     }
+    // Play's first reel looked up ahead (its post page and video address), so the feed starts without the site's wait.
+    if (a && sources[0] && type !== 'photo') warmFeedStart(sources[0], type === 'cos' ? 'Cosplay' : 'Watch', { sourceId: a.source.id, postId: a.post.id });
     if (deck && a && deck.dataset.key !== `${a.key}~${b?.key ?? ''}`) {
       deck.dataset.key = `${a.key}~${b?.key ?? ''}`;
       const len = a.post.durationSec !== undefined && a.post.durationSec > 0 ? `<span class="tn-eh-dur">${formatDuration(a.post.durationSec)}</span>` : '';
@@ -565,13 +598,17 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
       drawHero();
       return;
     }
-    const rounds = new Rounds(gridPage, gridSources, type, `ehgrid:${type}`, (sourceId, page, res, err) => {
+    const onPage = (sourceId: string, page: number, res: HomeFeedPage | null, err?: unknown): void => {
       if (!live(mine) || page !== 1) return;
       if (err !== undefined) failed.set(sourceId, err);
-      else fresh.set(sourceId, (res as HomeFeedPage).fresh ?? null);
+      else {
+        failed.delete(sourceId);
+        fresh.set(sourceId, (res as HomeFeedPage).fresh ?? null);
+      }
       drawSourceCount(sourceId);
       drawSubtitle();
-    });
+    };
+    let rounds = new Rounds(gridPage, gridSources, type, `ehgrid:${type}`, onPage);
     let dividerPlaced = false;
     let busy = false;
     let ended = false;
@@ -633,19 +670,49 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
       }
       if (!ended && live(mine)) checkNear();
     };
+    // The next round is read when the end marker comes within 900 px of the bottom: an IntersectionObserver tells
+    // (no layout reads on scroll); after a round lands, a marker still in range reads on at once.
+    let near = false;
+    let watched: Element | null = null;
+    const io = new IntersectionObserver(
+      (es) => {
+        for (const e of es) if (e.target === watched) near = e.isIntersecting;
+        if (near) void more();
+      },
+      { root: scroller, rootMargin: '0px 0px 900px 0px' },
+    );
     const checkNear = (): void => {
       const s = grid.querySelector('[data-ehmore]');
-      if (!s) return;
-      const r = s.getBoundingClientRect();
-      if (r.top < scroller.getBoundingClientRect().bottom + 900) void more();
+      if (s !== watched) {
+        if (watched) io.unobserve(watched);
+        watched = s;
+        near = false;
+        if (s) io.observe(s);
+        return;
+      }
+      if (near) void more();
     };
-    const onScroll = (): void => checkNear();
-    scroller.addEventListener('scroll', onScroll, { passive: true });
     stopGrid = () => {
-      scroller.removeEventListener('scroll', onScroll);
+      io.disconnect();
       rounds.stop();
     };
     void more();
+    // A launch shows the last kept pages at once; when the site's fresh ones differ (net.refreshed), the grid is redrawn
+    // in place only while he is still at the top and nothing is loading (no jump, no lost place); deeper in, the
+    // counts update and the grid he is reading stays until the next redraw (pill, pull to refresh, sources changed).
+    regrid = async () => {
+      if (!live(mine) || busy) return;
+      const next = new Rounds(gridPage, gridSources, type, `ehgrid:${type}`, onPage);
+      const r = await next.next();
+      if (!live(mine) || busy || firstRound) return next.stop();
+      const same = r.all.every((x, i) => x.key === items[i]?.key);
+      if (same || (parkedAt >= 0 ? parkedAt : scroller.scrollTop) > 40) return next.stop();
+      rounds.stop();
+      rounds = next;
+      ended = !r.hasNext;
+      draw(r.all, true);
+      checkNear();
+    };
     gridFeed = (fromIndex: number) => {
       const vids = items.filter((x) => x.post.hasVideo && !(x.post.photoCount && x.post.photoCount > 0));
       const at = vids.findIndex((x) => items.indexOf(x) === fromIndex);
@@ -662,6 +729,20 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     };
   };
   let gridFeed: ((fromIndex: number) => void) | null = null;
+  let regrid: (() => Promise<void>) | null = null;
+  // The core answered Home from its kept copy and the site's fresh page differs: quietly bring the screen up to date.
+  let refreshTimer = 0;
+  onNetRefreshed((e) => {
+    if (e.section !== 'media' || e.call !== 'home' || !sourceIndex.has(e.sourceId)) return;
+    window.clearTimeout(refreshTimer);
+    refreshTimer = window.setTimeout(() => {
+      if (!el.isConnected) return;
+      const mine = gen;
+      void regrid?.();
+      const fo = body.querySelector<HTMLElement>('[data-eh="following"]');
+      if (fo && foList.length) countFollows(mine, fo, foList);
+    }, 250);
+  });
 
   // ---- taps -------------------------------------------------------------------------------------------------------
   const pills = el.querySelector('[data-testid="ero-home-pills"]') as HTMLElement;
@@ -699,23 +780,23 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     }
     if (t.closest('[data-media-add]')) return void addSource();
     if (t.closest('[data-ehhomefeed]')) {
-      if (tapOk()) openHomeFeed();
+      if (tapOk()) void eroListsScript.load().then((ui) => ui.openHomeFeed(), () => undefined);
       return;
     }
     // See All (§4 section headers): every followed person / every source, with the same "new" counts.
     if (t.closest('[data-ehfoall]')) {
-      if (tapOk()) openFollowingList(type);
+      if (tapOk()) void eroListsScript.load().then((ui) => ui.openFollowingList(type), () => undefined);
       return;
     }
     if (t.closest('[data-ehsrcall]')) {
       if (tapOk())
-        openSourcesList((id) => {
+        void eroListsScript.load().then((ui) => ui.openSourcesList((id) => {
           const s = gallerySources()?.find((x) => x.id === id);
           if (s && homeFeedOff(s)) return { label: NOT_IN_HOME, isNew: false, failed: false };
           if (failed.has(id)) return { label: navigator.onLine ? 'Couldn’t load' : 'Offline', isNew: false, failed: true };
           const f = fresh.get(id);
           return { label: f === undefined ? '' : (newLabel(f) ?? ''), isNew: !!f && f.count > 0, failed: false };
-        });
+        }), () => undefined);
       return;
     }
     const src = t.closest<HTMLElement>('[data-media-src]');
@@ -758,7 +839,7 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
       if (!it || !tapOk()) return;
       const both = it.post.hasVideo && (it.post.photoCount ?? 0) > 0;
       if (it.post.hasVideo && !both && gridFeed) gridFeed(i);
-      else openPost(it.source, it.post, { autoplay: it.post.hasVideo && !both });
+      else openPost(it.source, it.post); // a photo+video post plays its video at once too (one tap)
     }
   });
 
@@ -859,8 +940,26 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     }
   });
 
+  // Parked: the content's place holder and the scroll place it had (-1: on the page).
+  const parkMark = document.createComment('ero-home parked');
+  let parkedAt = -1;
+  const unpark = (): void => {
+    if (parkedAt < 0) return;
+    parkMark.replaceWith(body);
+    const at = parkedAt;
+    parkedAt = -1;
+    // Its place back (a section switch then puts it at the top by design: app.tsx sectionHome).
+    scroller.scrollTop = at;
+  };
   handles.set(el, {
+    park() {
+      if (parkedAt >= 0 || !body.isConnected) return;
+      parkedAt = scroller.scrollTop;
+      body.replaceWith(parkMark);
+    },
+    unpark,
     shown() {
+      unpark();
       const list = gallerySources();
       // A Home Feed switch (or any source change) made while the Home was away redraws it.
       if (!body.childElementCount || !sources.length || (list && sourcesKey(list) !== lastKey)) return render();
@@ -876,4 +975,11 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
 /** The Home tab came back into view (ero-host.tsx). */
 export function eroHomeShown(el: HTMLElement | null | undefined): void {
   if (el) handles.get(el)?.shown();
+}
+
+/** The Home leaves the screen (`on` false: another tab or section in front) or is about to show (a swipe toward it). */
+export function eroHomeParked(el: HTMLElement | null | undefined, on: boolean): void {
+  const h = el ? handles.get(el) : undefined;
+  if (on) h?.park();
+  else h?.unpark();
 }

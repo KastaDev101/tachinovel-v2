@@ -33,7 +33,20 @@ interface TachiNativePlugin {
    * fill: the app-wide Fill / Fit choice (native/video-fit.ts; omitted = the player's own last one); the answer's
    * fill is the choice when it closed (a pinch there changes it; older builds leave it out).
    */
-  playVideo(opts: { url: string; headers: Record<string, string>; startAt?: number; upscale?: boolean; retag?: boolean; fill?: boolean }): Promise<{ position: number; duration: number; fill?: boolean }>;
+  /**
+   * quality (builds after 434): what the page knows of the stream for the long-press info line (GalleryVideoQuality.swift):
+   * its versions, whether `url` is the top one, the top one's size, bitrate and codecs. The result's width/height: the
+   * picture's presentation size when it closed (0 or absent when unknown or in older builds).
+   */
+  playVideo(opts: {
+    url: string;
+    headers: Record<string, string>;
+    startAt?: number;
+    upscale?: boolean;
+    retag?: boolean;
+    fill?: boolean;
+    quality?: { rungs: number; top: boolean; width?: number; height?: number; bitrate?: number; codecs?: string };
+  }): Promise<{ position: number; duration: number; fill?: boolean; width?: number; height?: number }>;
   /**
    * Browse › Galleries: saves files inside the app only (Library/Application Support/GalleryDownloads/<id>/; never in
    * Photos, Files, Spotlight or backups), one after another (GalleryDownloads.swift). id is reduced to [A-Za-z0-9_-]

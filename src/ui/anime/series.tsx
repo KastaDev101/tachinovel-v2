@@ -21,7 +21,8 @@ import { errorToast, showToast } from '@v1/ui/state/toast.ts';
 import { type AnimeDetailsResult, type AnimeEntry, type AnimeEpisodeWithState, type AnimeFranchise, type AnimeFranchiseItem, type AnimeQuality, type AnimeSeriesPrefs, type AnimeSettings } from '../../core/anime/contract.ts';
 import { resumeEpisode } from '../../core/anime/playback.ts';
 import { pushV2 } from '../shell/routes.tsx';
-import { AnimeTile, entryLine, FORMAT_LABEL, isRemovedTitle, minutes, nameOf, Poster, ProgressBar, relSeconds, STATUS_LABEL, useAsync } from './common.tsx';
+import { GenreCards } from '../genre-cards/lazy.tsx';
+import { animeImage, AnimeTile, entryLine, FORMAT_LABEL, isRemovedTitle, minutes, nameOf, Poster, ProgressBar, relSeconds, STATUS_LABEL, useAsync } from './common.tsx';
 import { animeCall, animeChanged, animeLibrary, animeLibraryKeys, animeListName, animeLists, animeSources, animeVersion, currentAnimeLists, lastAnimeList, loadAnimeLibrary, markAnimeRemoved, rememberAnimeList } from './data.ts';
 import { AnimeListPick, animeMoreScript } from './more.tsx';
 import { editShowDownloadRules } from './download-rules.ts';
@@ -581,15 +582,7 @@ export function AnimeSeriesScreen(props: { sourceId: string; animeKey: string; p
           </span>
         </button>
       )}
-      {d.genres && d.genres.length > 0 && (
-        <div class={`genre-row${expanded ? ' is-wrapped' : ' hscroll'}`}>
-          {d.genres.map((g) => (
-            <button type="button" class="chip pressable" key={g} onClick={() => pushV2({ name: 'anime', to: { screen: 'genre', genre: g } })} data-testid="anime-series-genre">
-              {g}
-            </button>
-          ))}
-        </div>
-      )}
+      {d.genres && <GenreCards view="SeriesGenres" props={{ genres: d.genres, section: 'anime', id: `${props.sourceId}:${props.animeKey}`, cover: d.cover && animeImage(props.sourceId, d.cover), onPick: (g) => pushV2({ name: 'anime', to: { screen: 'genre', genre: g } }), cardTestId: 'anime-series-genre' }} />}
       <div class="an-eps-head">
         {parts ? (
           <label class="an-season tap tap-dim" data-testid="anime-season-picker">

@@ -7,6 +7,9 @@
  * list (so tiles fetch the missing ones; Gallery Two never states a length, so it is read from the video), several qualities
  * (Gallery Two leaves the 4K one off its list, so tiles ask media.heights and its post page says 2160), views and ratings (most-popular-first), people
  * and genres, an AI-tagged post (hidden by default), long titles, multi-video posts and paging.
+ * Variant 2 (tests/shell/reels.shell.ts adds it, the seed doesn't) is a slow site like the owner's "source 2": its lists
+ * give no size or length, half its videos are photo+video posts, its post page takes 1.1 s and a video lookup 2.5 s,
+ * and its videos (/v2/) are landscape under portrait covers (a post's second and third clips are portrait).
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -52,15 +55,28 @@ export function galleryRoute(url: URL): Route | null {
     if (n === 1 && hits <= 2) return { status: 429, body: '{"error":"slow down"}', headers: { 'content-type': 'application/json', 'retry-after': '3' } };
     return { status: 200, body: JSON.stringify({ page: n }), headers: { 'content-type': 'application/json' } };
   }
+  // tools/time-taps.ts's sites (galleryAdapter siteHttp): every site call is one request here, answered after the
+  // harness's simulated latency; no-cache like a live list (nothing to keep without asking again).
+  if (/^\/api\/(list|post|resolve)\/[^/]+\.json$/.test(url.pathname)) return { status: 200, body: '{"ok":true}', headers: { 'content-type': 'application/json', 'cache-control': 'no-cache' } };
   return null;
 }
 const rlHits = new Map<number, number>();
 
-/** CommonJS gallery adapter source (what media.add installs). `variant` changes names and data a little. */
-export function galleryAdapter(id: string, name: string, variant: number): string {
+/**
+ * CommonJS gallery adapter source (what media.add installs). `variant` changes names and data a little.
+ * `siteHttp`: every site call (list, post, video lookup) first asks the synthetic web (/api/<kind>/<key>.json), so a
+ * harness can put a site's latency on it (tools/time-taps.ts); off = answered at once (shell tests, sweep).
+ */
+export function galleryAdapter(id: string, name: string, variant: number, opts?: { siteHttp?: boolean }): string {
   return `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) {
   const SITE = '${GALLERY_SITE}';
   const V = ${variant};
+  const SITE_HTTP = ${opts?.siteHttp === true};
+  const hit = async (kind, key) => {
+    if (!SITE_HTTP) return;
+    const r = await ctx.http.get(SITE + '/api/' + kind + '/' + encodeURIComponent(String(key)).replace(/[^A-Za-z0-9_.-]/g, '_') + '.json');
+    if (r.status !== 200) throw new Error('The site answered ' + r.status);
+  };
   const titles = ['Golden hour on the dunes', 'Studio set in deep red', 'Night city walk', 'Garden shoot with a very long title that wraps onto a second line and keeps going', 'Rooftop clips', 'Morning cafe', 'Lake house weekend', 'Neon arcade'];
   const people = ['Ari Vale', 'Bea Lorne', 'Cy Marsh', 'Dee Hollow', 'Eli Strand', 'Fen Rowe', 'Gia Holt', 'Hal Quill'];
   const genres = ['Beach', 'Studio', 'Outdoor', 'Night', 'Portrait', 'Cosplay'];
@@ -73,7 +89,8 @@ export function galleryAdapter(id: string, name: string, variant: number): strin
       date: new Date(NOW - i * DAY * 2).toISOString(), views: ((i * 7919 + V * 31) % 997) * 113, rating: 40 + ((i * 37 + V) % 60),
       groups: [{ kind: 'person', id: 'a' + (i % 8), name: people[i % 8] }, { kind: 'genre', id: 'g' + (i % 6), name: genres[i % 6] }] };
     if (V === 0 && i % 5 === 2) p.accountSaved = true;
-    if (video) { if (V === 0 && i % 4 !== 1) p.durationSec = 45 + ((i * 53) % 1500); if (V === 0 || i % 4 !== 3) p.height = [480, 720, 1080, 2160][i % 4]; }
+    if (video && V === 2) { if (i % 2) p.photoCount = 5; }
+    else if (video) { if (V === 0 && i % 4 !== 1) p.durationSec = 45 + ((i * 53) % 1500); if (V === 0 || i % 4 !== 3) p.height = [480, 720, 1080, 2160][i % 4]; }
     else p.photoCount = 8 + (i % 20);
     return p;
   };
@@ -136,25 +153,30 @@ export function galleryAdapter(id: string, name: string, variant: number): strin
     kinds: ['person', 'genre'], groupLabels: { person: 'People', genre: 'Genres' },
     // Gallery One sorts by length only on a person's/genre's page: on Latest and in search the app sorts (media.list).
     filters: { sorts: ['newest', 'views', 'rating', 'longest'], ...(V === 0 ? { sortsOn: { latest: ['newest', 'views', 'rating'], search: ['newest', 'views', 'rating'] } } : {}), duration: true, quality: true, type: true },
-    async latest(page, filter, filters) { return pageOf(sorted(byLength(byFilter(all, filter), filters), filters), page); },
-    async search(q, page, filters) { const t = String(q).toLowerCase(); if (t === 'endless') return endless(page, filters); if (t === 'throttled') return throttled(page); if (RESCUE[t]) return rescueList(RESCUE[t], page); return pageOf(sorted(byLength(all.filter((p) => p.title.toLowerCase().includes(t) || p.groups.some((g) => g.name.toLowerCase().includes(t))), filters), filters), page); },
+    async latest(page, filter, filters) { await hit('list', 'latest-' + page + '-' + filter + '-' + JSON.stringify(filters || {})); return pageOf(sorted(byLength(byFilter(all, filter), filters), filters), page); },
+    async search(q, page, filters) { await hit('list', 'search-' + q + '-' + page); const t = String(q).toLowerCase(); if (t === 'endless') return endless(page, filters); if (t === 'throttled') return throttled(page); if (RESCUE[t]) return rescueList(RESCUE[t], page); return pageOf(sorted(byLength(all.filter((p) => p.title.toLowerCase().includes(t) || p.groups.some((g) => g.name.toLowerCase().includes(t))), filters), filters), page); },
     async groups(kind, page, query) {
+      await hit('list', 'groups-' + kind + '-' + page + '-' + (query || ''));
       const list = kind === 'genre' ? genres.map((n, i) => ({ kind: 'genre', id: 'g' + i, name: n, count: 10 })) : people.map((n, i) => ({ kind: 'person', id: 'a' + i, name: n, count: 7 + (i % 2), cover: SITE + '/c/' + i + '.png' }));
       const t = query ? String(query).toLowerCase() : '';
       return { items: list.filter((g) => !t || g.name.toLowerCase().includes(t)), hasNext: false };
     },
-    async groupPosts(g, page, filter, filters) { return pageOf(sorted(byLength(byFilter(all.filter((p) => p.groups.some((x) => x.kind === g.kind && x.id === g.id)), filter), filters), filters), page); },
+    async groupPosts(g, page, filter, filters) { await hit('list', 'group-' + g.kind + g.id + '-' + page + '-' + filter); return pageOf(sorted(byLength(byFilter(all.filter((p) => p.groups.some((x) => x.kind === g.kind && x.id === g.id)), filter), filters), filters), page); },
     async post(pid) {
+      await hit('post', pid);
+      if (V === 2 && ctx.sleep) await ctx.sleep(1100);
       const p = all.find((x) => x.id === pid);
       if (!p && /^[efqswt]\\d+$/.test(String(pid))) return synthPost(String(pid));
       if (!p) throw new Error('No such post');
       const n = Number(pid.slice(1));
       const photos = p.hasVideo ? (n % 2 ? Array.from({ length: 5 }, (_, k) => ({ url: SITE + '/p/' + (n * 10 + k) + '.png', width: 180, height: 270 })) : []) : Array.from({ length: p.photoCount }, (_, k) => ({ url: SITE + '/p/' + (n * 10 + k) + '.png', width: 180, height: 270 }));
       const videos = p.hasVideo ? Array.from({ length: n % 2 ? 3 : 1 }, (_, k) => ({ ref: 'v' + n + '-' + k, title: 'Clip ' + (k + 1), durationSec: 30 + k * 47 })) : [];
+      if (V === 2) return { ...p, photos: p.photoCount ? photos.slice(0, p.photoCount) : photos, videos, url: SITE + '/post/' + pid };
       return { ...p, durationSec: p.hasVideo && V === 0 ? 45 + ((n * 53) % 1500) : undefined, ...(p.hasVideo ? { height: [480, 720, 1080, 2160][n % 4] } : {}), photos, videos, url: SITE + '/post/' + pid };
     },
     ...(V === 0 ? { async bookmark(pid, on) { bookmarkCalls.push(pid + ':' + (on ? 'on' : 'off')); const p = all.find((x) => x.id === pid); if (p) p.accountSaved = !!on; } } : {}),
     async resolveVideo(ref) {
+      await hit('resolve', ref);
       const r = String(ref);
       const kind = r[0];
       const id = r.split('-')[0];
@@ -165,6 +187,7 @@ export function galleryAdapter(id: string, name: string, variant: number): strin
         const how = kind === 'f' ? (n === 1 ? '403' : 'ok') : kind === 'q' ? '403' : kind === 's' ? (n === 1 ? 'stall' : 'ok') : 'ok';
         return { url: SITE + '/vx/' + how + '/' + id + '.mp4?try=' + n, type: 'mp4' };
       }
+      if (V === 2) { if (ctx.sleep) await ctx.sleep(2500); const [n, k] = r.slice(1).split('-'); return { url: SITE + '/v2/' + n + (k && k !== '0' ? 'p' : '') + '.mp4', type: 'mp4' }; }
       return { url: SITE + '/v/' + (Number(String(ref).slice(1).split('-')[0]) % 3) + '.mp4', type: 'mp4' }; },
   }; } };`;
 }

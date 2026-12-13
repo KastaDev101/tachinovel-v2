@@ -137,7 +137,7 @@ describe('wiring leftovers (PC shell, demo sources)', () => {
     await s.waitFor({ timeout: 5000 });
     const chip = s.getByTestId('manga-series-genre').first();
     await chip.waitFor({ timeout: 5000 });
-    const genre = ((await chip.textContent()) ?? '').trim();
+    const genre = (await chip.getAttribute('data-genre-name')) ?? '';
     await chip.click();
     const g = top().getByTestId('screen-manga-genre');
     await g.waitFor({ timeout: 5000 });

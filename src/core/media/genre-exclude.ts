@@ -56,26 +56,71 @@ export function excludeRules(entries: readonly unknown[]): string[][] {
   return out;
 }
 
-const BUILT_IN_RULES = excludeRules(BUILT_IN);
+/** Rules by their first word: a name's words are each looked up once instead of tried against every rule. */
+type RuleIndex = Map<string, string[][]>;
+function indexRules(rules: readonly string[][]): RuleIndex {
+  const m: RuleIndex = new Map();
+  for (const r of rules) {
+    const first = r[0] as string;
+    const list = m.get(first);
+    if (list) list.push(r);
+    else m.set(first, [r]);
+  }
+  return m;
+}
 
-function matches(words: string[], rule: string[]): boolean {
-  for (let i = 0; i + rule.length <= words.length; i++) {
-    let ok = true;
-    for (let j = 0; j < rule.length; j++)
-      if (words[i + j] !== rule[j]) {
-        ok = false;
-        break;
-      }
-    if (ok) return true;
+const BUILT_IN_INDEX = indexRules(excludeRules(BUILT_IN));
+const extraIndexes = new WeakMap<readonly string[][], RuleIndex>();
+
+function matchesAny(words: string[], index: RuleIndex): boolean {
+  for (let i = 0; i < words.length; i++) {
+    const rules = index.get(words[i] as string);
+    if (!rules) continue;
+    for (const rule of rules) {
+      if (i + rule.length > words.length) continue;
+      let ok = true;
+      for (let j = 1; j < rule.length; j++)
+        if (words[i + j] !== rule[j]) {
+          ok = false;
+          break;
+        }
+      if (ok) return true;
+    }
   }
   return false;
 }
 
+/**
+ * Answers per name (and per `extra` list): every listed post's tags, every source's genre list (up to thousands of
+ * names) and every For You pass ask about the same few hundred names again, and normalising them is slow without a JIT.
+ */
+const answersBuiltIn = new Map<string, boolean>();
+const answersExtra = new WeakMap<readonly string[][], Map<string, boolean>>();
+const MAX_ANSWERS = 50_000;
+
 /** Whether a genre/tag name (or a search query) is one the app never shows; `extra` = the bundled map's entries. */
 export function isExcludedGenre(name: string, extra: readonly string[][] = []): boolean {
+  let answers = answersBuiltIn;
+  if (extra.length) {
+    let a = answersExtra.get(extra);
+    if (!a) answersExtra.set(extra, (a = new Map<string, boolean>()));
+    answers = a;
+  }
+  const had = answers.get(name);
+  if (had !== undefined) return had;
   const words = genreWords(name);
-  if (!words.length) return false;
-  return BUILT_IN_RULES.some((r) => matches(words, r)) || extra.some((r) => matches(words, r));
+  let v = false;
+  if (words.length) {
+    v = matchesAny(words, BUILT_IN_INDEX);
+    if (!v && extra.length) {
+      let ix = extraIndexes.get(extra);
+      if (!ix) extraIndexes.set(extra, (ix = indexRules(extra.filter((r) => r.length > 0))));
+      v = matchesAny(words, ix);
+    }
+  }
+  if (answers.size >= MAX_ANSWERS) answers.clear();
+  answers.set(name, v);
+  return v;
 }
 
 /** Whether a post carries an excluded genre tag. */

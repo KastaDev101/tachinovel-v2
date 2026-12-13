@@ -57,6 +57,11 @@ export interface UiChunk {
   provides?: string;
   /** A sub-chunk: a sibling with `provides` whose modules it imports (`__tnShared` lookups); its loader runs that one first. */
   uses?: UiChunk;
+  /**
+   * CSS files the chunk's modules import that the main UI imports too (its loader imports them, so they are always on
+   * the page): left out of the script instead of being a build error (2026-12-12, Insights: v1's extras.css).
+   */
+  mainCss?: readonly string[];
 }
 
 /** The discovery home's pieces (src/ui/discover: hero, rows, taste profile, merging), compiled into both scripts. */
@@ -97,6 +102,20 @@ export const ERO_HOME_CHUNK: UiChunk = {
   dir: eroHomeDir,
   mainSide: new Set(['lazy.ts']),
   also: [path.join(root, 'src', 'core', 'media', 'home.ts')],
+};
+
+/**
+ * ERO › Home's See All lists and Settings › ERO › Home Feed (2026-12-12, src/ui/ero-lists): loaded on the first tap, so
+ * ui-ero-home.js keeps its budget. lazy.ts stays in the main bundle.
+ */
+const eroListsDir = path.join(root, 'src', 'ui', 'ero-lists');
+export const ERO_LISTS_CHUNK: UiChunk = {
+  name: 'ero-lists',
+  entry: path.join(eroListsDir, 'entry.ts'),
+  script: 'ui-ero-lists.js',
+  dir: eroListsDir,
+  mainSide: new Set(['lazy.ts']),
+  also: [],
 };
 
 /**
@@ -174,7 +193,7 @@ export const MANGA_BROWSE_CHUNK = sub(MANGA_CHUNK, 'manga-browse', 'browse-entry
   '../discover/discover.css',
   '../discover/taste.ts',
   '../discover/cover-hash.ts',
-  '../discover/genre-match.ts',
+  // genre-match.ts stays in ui-manga.js since 2026-12-12: the series page's genre cards (genre-art.ts) use it too.
   'count-controls.tsx',
   '../discover/count-bar.tsx',
   '../discover/count-bar.css',
@@ -236,10 +255,43 @@ export const ERO_PLAYER_CHUNK: UiChunk = {
   script: 'ui-ero-player.js',
   dir: eroPlayerDir,
   mainSide: new Set(['lazy.ts']),
-  also: [path.join(root, 'src', 'ui', 'media', 'sharpen.ts')],
+  // + the players' long-press quality line and its bits-per-pixel check (2026-12-12).
+  also: [path.join(root, 'src', 'ui', 'media', 'sharpen.ts'), path.join(root, 'src', 'ui', 'media', 'quality-info.ts'), path.join(root, 'src', 'core', 'media', 'detail.ts')],
 };
 
-export const UI_CHUNKS: readonly UiChunk[] = [MANGA_CHUNK, ANIME_CHUNK, ERO_HOME_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, VOICE_LAB_CHUNK, ...SUB_CHUNKS];
+/**
+ * Genre picture cards (2026-12-12, src/ui/genre-cards; both flavors): Web Novels' Browse row, novel page and Genres
+ * sheet, the series pages' card rows and the ERO cards' look and pictures, so index.html keeps its budget. The card
+ * itself (discover/genre-browse.tsx) and the cover memory are compiled in too. lazy.tsx and ero-card.ts stay in the
+ * main bundle.
+ */
+const genreCardsDir = path.join(root, 'src', 'ui', 'genre-cards');
+export const GENRE_CARDS_CHUNK: UiChunk = {
+  name: 'genre-cards',
+  entry: path.join(genreCardsDir, 'entry.ts'),
+  script: 'ui-genre-cards.js',
+  dir: genreCardsDir,
+  mainSide: new Set(['lazy.tsx', 'lazy.css', 'ero-card.ts']),
+  also: ['genre-browse.tsx', 'genre-browse.css', 'genre-art.ts', 'genre-tones.ts', 'genre-match.ts'].map((f) => path.join(discoverDir, f)),
+};
+
+/**
+ * More › Insights (2026-12-12, src/ui/insights; both flavors): v1's reading stats screen and its share card, loaded
+ * when Insights opens, so index.html keeps its budget. lazy.tsx stays in the main bundle.
+ */
+const insightsDir = path.join(root, 'src', 'ui', 'insights');
+const v1Ui = path.join(root, 'vendor', 'v1', 'src', 'ui');
+export const INSIGHTS_CHUNK: UiChunk = {
+  name: 'insights',
+  entry: path.join(insightsDir, 'entry.ts'),
+  script: 'ui-insights.js',
+  dir: insightsDir,
+  mainSide: new Set(['lazy.tsx']),
+  also: [path.join(v1Ui, 'screens', 'stats.tsx'), path.join(v1Ui, 'lib', 'stats-card.ts')],
+  mainCss: [path.join(v1Ui, 'styles', 'extras.css')],
+};
+
+export const UI_CHUNKS: readonly UiChunk[] = [INSIGHTS_CHUNK, MANGA_CHUNK, ANIME_CHUNK, ERO_HOME_CHUNK, ERO_LISTS_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, VOICE_LAB_CHUNK, GENRE_CARDS_CHUNK, ...SUB_CHUNKS];
 
 const posix = (p: string): string => p.replace(/\\/g, '/');
 const inside = (dir: string, file: string): string | null => {
@@ -276,6 +328,7 @@ export function shareOutPlugin(shared: Set<string>, target: string[], chunk: UiC
         // A sibling this one `uses`: its script registered all its modules (`provides`) and runs first (its loader).
         if (other && other === chunk.uses && other.provides) return { path: `${posix(path.relative(root, r.path))}?cjs`, namespace: 'tn-shared' };
         if (other) return { errors: [{ text: `The ${chunk.name} script imports ${r.path}, which is in ${other.script}; load it through its lazy loader (src/ui/shell/lazy-script.tsx)` }] };
+        if (r.path.endsWith('.css') && chunk.mainCss?.some((f) => path.relative(f, r.path) === '')) return { path: r.path, namespace: 'tn-main-css' };
         if (r.path.endsWith('.css')) return { errors: [{ text: `The ${chunk.name} script imports outside CSS (${r.path}); import it from the main UI instead` }] };
         if (never?.some((d) => inside(d, r.path) !== null)) return { errors: [{ text: `The ${chunk.name} script may not import ${r.path}` }] };
         const id = posix(path.relative(root, r.path));
@@ -286,6 +339,7 @@ export function shareOutPlugin(shared: Set<string>, target: string[], chunk: UiC
         // "?cjs": an id ending in .mjs would make esbuild treat the shim as ESM (no `module`).
         return { path: `${id}?cjs`, namespace: 'tn-shared' };
       });
+      b.onLoad({ filter: /.*/, namespace: 'tn-main-css' }, () => ({ contents: '', loader: 'js' }));
       b.onLoad({ filter: /.*/, namespace: 'tn-shared' }, (a) => ({ contents: `module.exports = globalThis.__tnShared[${JSON.stringify(a.path.replace(/\?cjs$/, ''))}];`, loader: 'js' }));
       // A sub-chunk others `use`: its placeholder registers every module of its files (all are imported, so all stay).
       const provides = chunk.provides;

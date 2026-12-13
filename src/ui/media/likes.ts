@@ -14,7 +14,13 @@ export const READY_LIKES = 3;
 const liked = new Set<string>();
 const asked = new Set<string>();
 let count = -1;
-const watchers = new Set<(key?: string) => void>();
+/**
+ * A watcher gets the post's key when one post changed (undefined: anything may have) and `learned` = true when nothing
+ * changed in the likes themselves, the app only learned more of them (checkLiked, a post page saying it is liked):
+ * hearts on screen redraw, but For You, Your Taste and the Liked grid need not ask the core again.
+ */
+type LikeWatcher = (key?: string, learned?: boolean) => void;
+const watchers = new Set<LikeWatcher>();
 
 export const likeKey = (sourceId: string, postId: string): string => `${sourceId}|${postId}`;
 export const isLiked = (key: string): boolean => liked.has(key);
@@ -22,7 +28,7 @@ export const isLiked = (key: string): boolean => liked.has(key);
 export const likeCount = (): number => count;
 export const tasteReady = (): boolean => count >= READY_LIKES;
 
-export function onLikes(fn: (key?: string) => void): () => void {
+export function onLikes(fn: LikeWatcher): () => void {
   watchers.add(fn);
   return () => watchers.delete(fn);
 }
@@ -66,7 +72,7 @@ export async function checkLiked(keys: string[]): Promise<void> {
   });
   if (!have.length) return;
   for (const k of have) liked.add(k);
-  for (const w of watchers) w();
+  for (const w of watchers) w(undefined, true);
 }
 
 /** The core said whether a post is liked (its post page): the copy follows. */
@@ -75,7 +81,7 @@ export function noteLiked(key: string, on: boolean): void {
   if (liked.has(key) === on) return;
   if (on) liked.add(key);
   else liked.delete(key);
-  for (const w of watchers) w(key);
+  for (const w of watchers) w(key, true);
 }
 
 /** ♥ toggle: shown at once, undone with an error toast when the core refuses. Returns the new state. */

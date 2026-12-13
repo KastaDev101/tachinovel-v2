@@ -12,7 +12,8 @@
  *   www/ui-{manga,anime}-{more,demo}.js  lazy UI below those: rarely used screens, Demo Sources (tools/ui-chunk.ts)
  *   www/ui-ero-home.js  lazy UI: ERO › Home, Direction A (personal flavor ONLY, tools/ui-chunk.ts)
  *   www/ui-ero-taste.js lazy UI: ERO › Likes: For You row, Your Taste, Liked (personal flavor ONLY)
- *   www/ui-ero-player.js lazy UI: the ERO player's low-res sharpener (personal flavor ONLY)
+ *   www/ui-genre-cards.js lazy UI: genre picture cards (Web Novels, series pages, ERO cards' look and pictures)
+ *   www/ui-ero-player.js lazy UI: the ERO player's low-res sharpener + the photo viewer (personal flavor ONLY)
  *   www/core/app/plugins/*.js          built-in plugins (personal flavor ONLY) + app/manifest.json
  *   www/build-info.json
  *
@@ -26,13 +27,15 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import path from 'node:path';
 import { packagesFromInputs, readNotices, reflow } from './third-party.ts';
 import { appShellPlugin, corePatches, licensesPatch, PC_NARRATOR_PATCHES, phoneClientPlugin, root, v1AliasPlugin, v1PatchPlugin, v1Root, v1Src } from './v1.ts';
-import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_DEMO_ENGINE_CHUNK, ERO_HOME_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_PLAYER_CHUNK, ANIME_SCRIPT, MANGA_BROWSE_CHUNK, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_READER_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, VOICE_LAB_CHUNK, inChunk, type UiChunk } from './ui-chunk.ts';
+import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_DEMO_ENGINE_CHUNK, ERO_HOME_CHUNK, ERO_LISTS_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, GENRE_CARDS_CHUNK, INSIGHTS_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_PLAYER_CHUNK, ANIME_SCRIPT, MANGA_BROWSE_CHUNK, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_READER_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, VOICE_LAB_CHUNK, inChunk, type UiChunk } from './ui-chunk.ts';
 import { audioPatches } from './v1-audio.ts';
 import { tabPatches } from './v1-tabs.ts';
 import { chapterViewPatches } from './v1-chapter-view.ts';
+import { genreCardPatches } from './v1-genre-cards.ts';
 import { a11yPatches } from './v1-a11y.ts';
 import { addToCorePatches, addToPatches } from './v1-add-to.ts';
 import { novelDownloadsPatches } from './v1-novel-downloads.ts';
+import { novelDownloadPoolPatches, novelSiteRequestPatches } from './v1-novel-download-pool.ts';
 import { otaPatches } from './v1-ota.ts';
 import { backupPatches } from './v1-backup.ts';
 import { qaPatches } from './v1-qa.ts';
@@ -133,10 +136,17 @@ const BUDGETS_KB: Record<string, number> = {
   [ERO_HOME_CHUNK.script]: 45,
   // ERO › Likes (2026-12-12, src/ui/ero-taste): For You row, Your Taste, Liked; its own script.
   [ERO_TASTE_CHUNK.script]: 16,
-  // The ERO player's low-res sharpener (2026-12-12, src/ui/ero-player): out of index.html (9.9 KB).
-  [ERO_PLAYER_CHUNK.script]: 16,
+  // ERO › Home's See All lists + Settings › ERO › Home Feed (2026-12-12, src/ui/ero-lists): out of ui-ero-home.js.
+  [ERO_LISTS_CHUNK.script]: 12,
+  // The ERO player's low-res sharpener (2026-12-12, src/ui/ero-player): out of index.html (9.9 KB); + the photo viewer
+  // (viewer.ts, 4.6 KB out of index.html, 2026-12-12).
+  [ERO_PLAYER_CHUNK.script]: 20,
   // More › Developer and its voice screens (2026-12-11, src/ui/voice-lab, both flavors): out of index.html.
   [VOICE_LAB_CHUNK.script]: 90,
+  // Genre picture cards (2026-12-12, src/ui/genre-cards, both flavors): out of index.html.
+  [GENRE_CARDS_CHUNK.script]: 20,
+  // More › Insights (2026-12-12, src/ui/insights, both flavors): out of index.html (~18 KB).
+  [INSIGHTS_CHUNK.script]: 28,
   'core/core.js': 900,
   'core/lib/declarative-host.js': 700,
   'core/lib/plugin-host.js': 1200,
@@ -252,11 +262,14 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   const animeChunk = personal ? await buildUiChunk(ANIME_CHUNK, info, opts, packages, provide(ANIME_CHUNK)) : undefined;
   const eroHomeChunk = personal ? await buildUiChunk(ERO_HOME_CHUNK, info, opts, packages) : undefined;
   const eroTasteChunk = personal ? await buildUiChunk(ERO_TASTE_CHUNK, info, opts, packages) : undefined;
+  const eroListsChunk = personal ? await buildUiChunk(ERO_LISTS_CHUNK, info, opts, packages) : undefined;
   const eroPlayerChunk = personal ? await buildUiChunk(ERO_PLAYER_CHUNK, info, opts, packages) : undefined;
   // Both flavors: the Developer screens (the store flavor has them too).
   const voiceLabChunk = await buildUiChunk(VOICE_LAB_CHUNK, info, opts, packages);
+  const genreCardsChunk = await buildUiChunk(GENRE_CARDS_CHUNK, info, opts, packages);
+  const insightsChunk = await buildUiChunk(INSIGHTS_CHUNK, info, opts, packages);
   // One registry serves every script: the main-bundle modules any of them uses.
-  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? []), ...(eroHomeChunk?.shared ?? []), ...(eroTasteChunk?.shared ?? []), ...(eroPlayerChunk?.shared ?? []), ...voiceLabChunk.shared, ...subs.flatMap((s) => s.built.shared)])].sort();
+  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? []), ...(eroHomeChunk?.shared ?? []), ...(eroTasteChunk?.shared ?? []), ...(eroListsChunk?.shared ?? []), ...(eroPlayerChunk?.shared ?? []), ...voiceLabChunk.shared, ...genreCardsChunk.shared, ...insightsChunk.shared, ...subs.flatMap((s) => s.built.shared)])].sort();
   const template = readFileSync(path.join(v1Src(), 'ui', 'index.html'), 'utf8');
   const licenses = readNotices().map(({ name, license, text }) => ({ name, license, text: reflow(text) }));
   const result = await esbuild.build({
@@ -277,7 +290,7 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
       phoneClientPlugin(),
       appShellPlugin(),
       shareInPlugin(sharedAll),
-      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...immersivePatches(), ...audioPatches(), ...tabPatches(), ...chapterViewPatches(), ...a11yPatches(), ...addToPatches(), ...novelDownloadsPatches(), ...designPatches(), ...tileCoverPatches(), ...novelBrowsePatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
+      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...immersivePatches(), ...audioPatches(), ...tabPatches(), ...chapterViewPatches(), ...a11yPatches(), ...addToPatches(), ...novelDownloadsPatches(), ...designPatches(), ...genreCardPatches(), ...tileCoverPatches(), ...novelBrowsePatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
     ],
     jsx: 'automatic',
     jsxImportSource: 'preact',
@@ -293,6 +306,10 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   // A file compiled into the voice-lab script must not also end up in index.html (a second copy, no size saved).
   const twice = Object.keys(result.metafile.inputs).filter((f) => inChunk(path.resolve(root, f), VOICE_LAB_CHUNK));
   if (twice.length) throw new Error(`index.html imports files of ${VOICE_LAB_CHUNK.script} (open them through src/ui/voice-lab/lazy.ts): ${twice.join(', ')}`);
+  const twiceGenre = Object.keys(result.metafile.inputs).filter((f) => inChunk(path.resolve(root, f), GENRE_CARDS_CHUNK));
+  if (twiceGenre.length) throw new Error(`index.html imports files of ${GENRE_CARDS_CHUNK.script} (draw them through src/ui/genre-cards/lazy.tsx): ${twiceGenre.join(', ')}`);
+  const twiceInsights = Object.keys(result.metafile.inputs).filter((f) => inChunk(path.resolve(root, f), INSIGHTS_CHUNK));
+  if (twiceInsights.length) throw new Error(`index.html imports files of ${INSIGHTS_CHUNK.script} (open them through src/ui/insights/lazy.tsx): ${twiceInsights.join(', ')}`);
   const js = result.outputFiles.find((f) => f.path.endsWith('.js'))?.text ?? '';
   const css = result.outputFiles.find((f) => f.path.endsWith('.css'))?.text ?? '';
   const safeJs = js.replace(/<\/script/gi, '<\\/script');
@@ -328,8 +345,11 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   if (animeChunk) scripts[ANIME_SCRIPT] = animeChunk.js;
   if (eroHomeChunk) scripts[ERO_HOME_CHUNK.script] = eroHomeChunk.js;
   if (eroTasteChunk) scripts[ERO_TASTE_CHUNK.script] = eroTasteChunk.js;
+  if (eroListsChunk) scripts[ERO_LISTS_CHUNK.script] = eroListsChunk.js;
   if (eroPlayerChunk) scripts[ERO_PLAYER_CHUNK.script] = eroPlayerChunk.js;
   scripts[VOICE_LAB_CHUNK.script] = voiceLabChunk.js;
+  scripts[GENRE_CARDS_CHUNK.script] = genreCardsChunk.js;
+  scripts[INSIGHTS_CHUNK.script] = insightsChunk.js;
   for (const s of subs) scripts[s.c.script] = s.built.js;
   return { html, scripts };
 }
@@ -353,7 +373,7 @@ export async function buildCore(info: BuildInfo, opts: BuildOptions, packages?: 
     keepNames: true,
     legalComments: 'eof',
     define: defines(info, opts.dev),
-    plugins: [v1AliasPlugin(), v1PatchPlugin([...corePatches(opts.flavor), ...designCorePatches(), ...addToCorePatches(), ...novelBrowseCorePatches()])],
+    plugins: [v1AliasPlugin(), v1PatchPlugin([...corePatches(opts.flavor), ...designCorePatches(), ...addToCorePatches(), ...novelBrowseCorePatches(), ...novelDownloadPoolPatches(), ...novelSiteRequestPatches()])],
     logLevel: 'silent',
   });
   track(result, packages);

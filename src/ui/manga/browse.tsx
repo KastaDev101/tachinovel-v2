@@ -29,7 +29,9 @@ import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen, useScroller } from '@v1/ui/components/screen.tsx';
 import { VirtualList } from '@v1/ui/components/virtual-list.tsx';
 import { actionSheet } from '@v1/ui/state/actions.ts';
-import { DiscoverHero, DiscoverRow, GenreChips, type HeroSlide } from '../discover/home.tsx';
+import { DiscoverHero, DiscoverRow, type HeroSlide } from '../discover/home.tsx';
+import { genreArtCards } from '../discover/genre-art.ts';
+import { GenreCardRow } from '../discover/genre-browse.tsx';
 import { createFanout } from '../discover/fanout.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { COLS, everythingNote, gridRowHeight, headerStep, pillSwipe, type HeaderState } from './browse-header.ts';
@@ -284,6 +286,17 @@ function GroupFeed(props: FeedProps): VNode {
       })
     : null;
 
+  // Genre cards: covers of the rows' titles whose own genres name the genre, else titles seen with it (genre-art.ts).
+  const genreCards = useMemo(
+    () =>
+      home.genres &&
+      genreArtCards(
+        'manga',
+        home.genres.slice(0, 24),
+        { pool: [home.recommended, home.popular, home.latest].flatMap((r) => r ?? []).map((t) => ({ id: idOf(t.shown), cover: t.shown.cover, genres: t.shown.tags })) },
+      ),
+    [home.genres, home.recommended, home.popular, home.latest],
+  );
   const loaded = home.hero !== null && home.recommended !== null && home.popular !== null && home.latest !== null;
   const homeEmpty = loaded && (cr?.length ?? 0) === 0 && [home.hero, home.recommended, home.popular, home.latest].every((l) => l?.length === 0);
   const gridEmpty = grid.tiles !== null && grid.tiles.length === 0 && !grid.loading;
@@ -314,7 +327,7 @@ function GroupFeed(props: FeedProps): VNode {
             {general && <DiscoverRow title="Recommended for You" items={home.recommended} testId="manga-row-recommended" note="Action fantasy, regression, academy and dark thrillers first." render={(g) => <MangaTile key={g.key} g={g} />} />}
             <DiscoverRow title={general ? 'Popular' : `Popular in ${label}`} items={home.popular} testId="manga-row-popular" onMore={() => props.onSeeAll('popular')} render={(g) => <MangaTile key={g.key} g={g} />} />
             <DiscoverRow title="Latest Updates" items={home.latest} testId="manga-row-latest" onMore={() => props.onSeeAll('latest')} render={(g) => <MangaTile key={g.key} g={g} />} />
-            <GenreChips genres={home.genres} onPick={(g) => pushV2({ name: 'mangaGenre', genre: g })} testId="manga-genres" />
+            <GenreCardRow genres={genreCards} onPick={(g) => pushV2({ name: 'mangaGenre', genre: g })} testId="manga-genres" />
           </div>
         )}
         {/* Like ERO › Home: this tab's sources as cards (tap = that source on its own), See All = every source. */}

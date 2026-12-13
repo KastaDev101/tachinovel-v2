@@ -49,3 +49,11 @@ export function prefetchLevel(): PrefetchLevel {
   if (state?.networkKnown === true && state.cellular === true) return 'light';
   return 'full';
 }
+
+/**
+ * The phone is on a metered or saving network: cellular, or Low Data Mode (video quality 'wifi' then lets the player
+ * pick its own version; play-quality.ts). Unknown (the PC/demo page, older builds): false.
+ */
+export function expensiveNetwork(): boolean {
+  return state?.constrained === true || (state?.networkKnown === true && state.cellular === true);
+}

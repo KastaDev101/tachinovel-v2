@@ -1,0 +1,95 @@
+{
+ "--jitless": {
+  "taste.firstLoad (likedCount)": {
+   "ms": 22.19,
+   "runs": 1
+  },
+  "likedHas (60 tiles)": {
+   "ms": 0.56,
+   "runs": 9
+  },
+  "likedHas (2000 keys)": {
+   "ms": 0.81,
+   "runs": 5
+  },
+  "liked page (Liked grid, 60)": {
+   "ms": 0.14,
+   "runs": 9
+  },
+  "forYou (Home row, 2000 pool)": {
+   "ms": 173.28,
+   "runs": 5
+  },
+  "tasteLean (Watch batch, 200)": {
+   "ms": 88.93,
+   "runs": 5
+  },
+  "tasteSummary (Your Taste)": {
+   "ms": 116.71,
+   "runs": 5
+  },
+  "like toggle": {
+   "ms": 7.05,
+   "runs": 9,
+   "note": "9 writes, 2702 KB each"
+  },
+  "skip signal (Watch swipe)": {
+   "ms": 6.67,
+   "runs": 9,
+   "note": "9 writes, 2701 KB each"
+  },
+  "save toggle (Saved 5000)": {
+   "ms": 9.45,
+   "runs": 9,
+   "note": "18 writes, 1754 KB each"
+  },
+  "savedHas (60 tiles)": {
+   "ms": 0.48,
+   "runs": 9
+  },
+  "saved page (60)": {
+   "ms": 0.15,
+   "runs": 9
+  },
+  "flush (app to background)": {
+   "ms": 0.11,
+   "runs": 1,
+   "note": "0 writes, 0 KB"
+  },
+  "genres (3 × 15,000, first build)": {
+   "ms": 359.78,
+   "runs": 1
+  },
+  "genres (reopen, unchanged)": {
+   "ms": 0.02,
+   "runs": 5
+  },
+  "genres (rebuild after a merge)": {
+   "ms": 346,
+   "runs": 3
+  },
+  "latest page (500 posts, filtered)": {
+   "ms": 35.69,
+   "runs": 3
+  },
+  "For You sort (3000 buffer)": {
+   "ms": 1.34,
+   "runs": 3
+  },
+  "manhwa: open series (3000 ch, library)": {
+   "ms": 24.46,
+   "runs": 5,
+   "note": "10 writes, 54209 KB"
+  },
+  "manhwa: reader saves progress": {
+   "ms": 14.87,
+   "runs": 9,
+   "note": "27 writes, 35248 KB"
+  },
+  "manhwa: flush (app to background)": {
+   "ms": 0.04,
+   "runs": 1,
+   "note": "0 writes, 0 KB"
+  }
+ }
+}
