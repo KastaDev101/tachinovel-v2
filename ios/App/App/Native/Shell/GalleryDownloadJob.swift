@@ -72,7 +72,7 @@ final class GalleryDownloadJob: @unchecked Sendable {
     let progress: GalleryDownloader.Progress
     let completion: GalleryDownloader.Completion
     /// When it started (its site's downloads take turns by fewest open, then oldest).
-    let order: Int
+    var order = 0
     /// The next file (by index) not yet started or found saved.
     var nextIndex = 0
     var active: [Int: GalleryActiveFile] = [:]
@@ -91,14 +91,13 @@ final class GalleryDownloadJob: @unchecked Sendable {
     /// Bytes of the files finished by this call (the page's throughput controller adds the running ones).
     var doneBytes: Int64 = 0
 
-    init(id: String, dir: URL, specs: [GalleryDownloadSpec], site: GallerySite, order: Int,
+    init(id: String, dir: URL, specs: [GalleryDownloadSpec], site: GallerySite,
          progress: @escaping GalleryDownloader.Progress,
          completion: @escaping GalleryDownloader.Completion) {
         self.id = id
         self.dir = dir
         self.specs = specs
         self.site = site
-        self.order = order
         self.progress = progress
         self.completion = completion
     }

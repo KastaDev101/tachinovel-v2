@@ -165,8 +165,10 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
                 // fill: the Fill / Fit choice when it closed (a pinch in the player may have changed it).
                 // width/height: the picture when it closed (the page keeps it as the post's proven size).
                 let onClose: (Double, Double, CGSize) -> Void = { position, duration, size in
-                    call.resolve(["position": position, "duration": duration, "fill": VideoFit.fill,
-                                  "width": Double(size.width), "height": Double(size.height)])
+                    call.resolve([
+                        "position": position, "duration": duration, "fill": VideoFit.fill,
+                        "width": Double(size.width), "height": Double(size.height),
+                    ])
                 }
                 GalleryVideo.present(from: presenter, url: url, headers: sentHeaders, startAt: startAt, upscale: upscale,
                                      retag: retag, fill: fill, quality: quality, onProgress: onProgress, onClose: onClose)
@@ -244,7 +246,8 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         let events = PluginEvents(self)
         let site = call.getString("site").map { "site:" + $0 } ?? "download:" + id
         let gapMs = call.getInt("gapMs") ?? 0
-        GalleryDownloader.shared.start(id: id, specs: specs, site: site, connections: given ?? 1, gapMs: gapMs, progress: { done, total, fraction, bytes in
+        let rule = GallerySiteRule(key: site, connections: given ?? 1, gapMs: gapMs)
+        GalleryDownloader.shared.start(id: id, specs: specs, site: rule, progress: { done, total, fraction, bytes in
             events.send("galleryDownloadProgress", ["id": id, "done": done, "total": total, "fraction": fraction, "bytes": Double(bytes)])
         }, completion: { result in
             switch result {

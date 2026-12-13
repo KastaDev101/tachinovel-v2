@@ -81,8 +81,9 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     /// Starts (or resumes) a download into GalleryDownloads/<id>/. One per id: a second call for a running id fails
     /// with BUSY (the page then follows it with downloadStatus). `site`: the downloads sharing `connections` (requests
     /// open at once, 1-8, for all of them together) and `gapMs` (the least time between two requests to the site).
-    func start(id: String, specs: [GalleryDownloadSpec], site key: String, connections: Int, gapMs: Int,
+    func start(id: String, specs: [GalleryDownloadSpec], site rule: GallerySiteRule,
                progress: @escaping Progress, completion: @escaping Completion) {
+        let key = rule.key, connections = rule.connections, gapMs = rule.gapMs
         queue.async { [self] in
             if jobs[id] != nil {
                 completion(.failure(GalleryDownloadFailure(message: "BUSY", code: "BUSY")))
@@ -105,7 +106,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
             site.budget = GalleryDownloadPlan.connections(connections) // the latest reading of the site's allowance
             site.gapMs = GalleryDownloadPlan.gap(gapMs)
             started += 1
-            let job = GalleryDownloadJob(id: id, dir: dir, specs: specs, site: site, order: started, progress: progress, completion: completion)
+            let job = GalleryDownloadJob(id: id, dir: dir, specs: specs, site: site, progress: progress, completion: completion)
+            job.order = started
             jobs[id] = job
             GalleryDownloadHold.set(true)
             emit(job, force: true)
@@ -455,4 +457,12 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         guard let date = format.date(from: text) else { return "" }
         return " (retry after \(Int(max(0, date.timeIntervalSinceNow))) s)"
     }
+}
+
+/// A site's download allowance as the page reads it: `connections` open at once (1-8, shared by all its downloads)
+/// and `gapMs`, the least time between two requests to it.
+struct GallerySiteRule {
+    let key: String
+    let connections: Int
+    let gapMs: Int
 }

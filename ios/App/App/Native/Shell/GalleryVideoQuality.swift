@@ -11,6 +11,7 @@
 //
 
 import AVFoundation
+import AVKit
 import UIKit
 
 /// What the page knows of the stream (playVideo's `quality`); every field optional.
