@@ -69,11 +69,16 @@ final class VoiceSettings: @unchecked Sendable {
 
     /// The voice used when Kokoro can't deliver: the user's explicit system voice (Narration.setOptions
     /// voiceId), else the best installed English voice matching the Kokoro voice's gender and accent.
+    /// Only AppleVoiceList's read (never a call to the system's voice service: this runs on the main thread, also for
+    /// every Listen state update); nil = the system's default voice (also while the service hasn't answered yet).
     static func appleVoice(explicit identifier: String?, kokoroVoice: String) -> AVSpeechSynthesisVoice? {
-        if let identifier, let v = AVSpeechSynthesisVoice(identifier: identifier) { return v }
-        if let pick = AppleVoiceRanking.pick(appleCandidates(), for: VoiceCatalog.baseVoice(kokoroVoice)),
-           let v = AVSpeechSynthesisVoice(identifier: pick.voice.identifier) { return v }
-        return AVSpeechSynthesisVoice(language: "en-US")
+        let list = AppleVoiceList.shared
+        guard let voices = list.current() else { return nil }
+        if let identifier, let v = list.voice(identifier) { return v }
+        if let pick = AppleVoiceRanking.pick(english(voices), for: VoiceCatalog.baseVoice(kokoroVoice)), let v = list.voice(pick.voice.identifier) {
+            return v
+        }
+        return list.englishDefault()
     }
 
     /// Map the Listen speed 0.5…2.5 onto AVSpeech's 0…1 scale around the default rate.
@@ -108,6 +113,8 @@ final class AppleVoiceList: @unchecked Sendable { // @unchecked: every field is 
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "app.tachinovel.apple-voices", qos: .utility)
     private var voices: [AppleVoiceCandidate]?
+    private var objects: [String: AVSpeechSynthesisVoice] = [:] // by identifier, from the same read
+    private var english: AVSpeechSynthesisVoice? // AVSpeechSynthesisVoice(language: "en-US"), resolved with the read
     private var reading = false
     private var stale = false
     private var waiters: [@Sendable ([AppleVoiceCandidate]) -> Void] = []
@@ -129,9 +136,14 @@ final class AppleVoiceList: @unchecked Sendable { // @unchecked: every field is 
         lock.unlock()
         guard start else { return }
         queue.async { [self] in
-            let list = AVSpeechSynthesisVoice.speechVoices().map(VoiceSettings.candidate)
+            let read = AVSpeechSynthesisVoice.speechVoices()
+            let list = read.map(VoiceSettings.candidate)
+            let byId = Dictionary(read.map { ($0.identifier, $0) }, uniquingKeysWith: { first, _ in first })
+            let enUS = AVSpeechSynthesisVoice(language: "en-US") // also asks the voice service: here, never on main
             lock.lock()
             voices = list
+            objects = byId
+            english = enUS
             reading = false
             let ready = waiters
             waiters = []
@@ -154,6 +166,20 @@ final class AppleVoiceList: @unchecked Sendable { // @unchecked: every field is 
         lock.lock()
         defer { lock.unlock() }
         return voices
+    }
+
+    /// The voice object for `identifier` from the last read (nil: not installed, or not read yet). Never waits.
+    func voice(_ identifier: String) -> AVSpeechSynthesisVoice? {
+        lock.lock()
+        defer { lock.unlock() }
+        return objects[identifier]
+    }
+
+    /// The system's US English voice from the last read (what Listen used before a ranked pick existed). Never waits.
+    func englishDefault() -> AVSpeechSynthesisVoice? {
+        lock.lock()
+        defer { lock.unlock() }
+        return english
     }
 
     /// `done` once, on any thread: the voices, or nil when the first read takes longer than `timeout` seconds.
