@@ -95,7 +95,24 @@ extension GalleryDownloadFailure {
 }
 
 enum GalleryDownloadStore {
-    static let maxFileBytes: Int64 = 2 * 1024 * 1024 * 1024
+    /// A sanity cap on one file (long X videos pass 2 GB); the real limit is the iPhone's free space (spaceCheck).
+    static let maxFileBytes: Int64 = 16 * 1024 * 1024 * 1024
+
+    static func tooLarge(_ name: String) -> GalleryDownloadFailure {
+        GalleryDownloadFailure(message: "\(name): larger than 16 GB", code: "TOO_LARGE")
+    }
+
+    /// NO_SPACE (the core waits for space without using a try) when `needed` bytes won't fit with 1 GB to spare;
+    /// nil when it fits or the free space can't be read.
+    static func spaceCheck(_ name: String, needed: Int64, in dir: URL) -> GalleryDownloadFailure? {
+        let key = URLResourceKey.volumeAvailableCapacityForImportantUsageKey
+        guard let free = try? dir.resourceValues(forKeys: [key]).volumeAvailableCapacityForImportantUsage else { return nil }
+        let spare: Int64 = 1024 * 1024 * 1024
+        guard needed + spare > free else { return nil }
+        let gb = String(format: "%.1f", Double(needed) / 1_073_741_824)
+        return GalleryDownloadFailure(message: "Waiting for free space on the iPhone (\(name) needs \(gb) GB)", code: "NO_SPACE",
+                                      detail: ["needed": String(needed), "free": String(free)])
+    }
     static var protection: [FileAttributeKey: Any] { [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication] }
 
     /// Library/Application Support/GalleryDownloads, created when missing and always excluded from backup.
@@ -195,7 +212,7 @@ enum GalleryDownloadStore {
         }
         let size = ((try? fm.attributesOfItem(atPath: location.path))?[.size] as? NSNumber)?.int64Value ?? 0
         if size <= 0 { throw GalleryDownloadFailure(message: "\(spec.name): the server sent an empty file", code: "EMPTY") }
-        if size > maxFileBytes { throw GalleryDownloadFailure(message: "\(spec.name): larger than 2 GB", code: "TOO_LARGE") }
+        if size > maxFileBytes { throw tooLarge(spec.name) }
         if http.mimeType?.lowercased() == "text/html" || looksLikeHTML(location) {
             throw GalleryDownloadFailure(message: "\(spec.name): the server sent a web page instead of the file", code: "HTML")
         }

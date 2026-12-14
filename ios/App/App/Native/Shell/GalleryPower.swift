@@ -52,9 +52,10 @@ final class GalleryPower {
         ]
     }
 
-    /// Starts the change events (once; later calls only swap the plugin that sends them).
-    func start(_ events: PluginEvents) {
-        self.events = events
+    /// Starts the change events (once; later calls only swap the plugin that sends them). Without a plugin (the
+    /// core's download queues, NativeHostAPI+Transfers.swift) the page's sender stays as it is.
+    func start(_ events: PluginEvents? = nil) {
+        if let events { self.events = events }
         guard !watching else { return }
         watching = true
         let nc = NotificationCenter.default
@@ -89,6 +90,8 @@ final class GalleryPower {
     }
 
     private func send() {
-        events?.send("galleryPowerState", snapshot())
+        let now = snapshot()
+        events?.send("galleryPowerState", now)
+        CoreTransferEvents.send("power", now) // the core's download queues (Wi-Fi only, lanes)
     }
 }

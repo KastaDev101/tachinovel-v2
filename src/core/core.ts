@@ -17,6 +17,10 @@ import { novelKeyString, type ChapterMeta } from '@v1/shared/contracts/domain.ts
 import type { MethodHandlers, RequestEnvelope, ResponseEnvelope } from '@v1/shared/contracts/protocol.ts';
 import { reportAutoDownloads } from './auto-audio.ts';
 import { deepLinkProblem } from './deep-link.ts';
+import { createDownloadActivity, type DownloadKind, isDownloadKind, watchNovelDownloads } from './download-activity.ts';
+import { createAnimeTransfers, createTransfers } from './downloads/transfers.ts';
+import { createForegroundGuard } from './downloads/foreground.ts';
+import { createCoreRunners, type CoreRunners } from './downloads/core-runners.ts';
 import { clearReports, type DiagnosticSummary, exportReports, listReports, recordPayload } from './diagnostics/metrickit.ts';
 import { voiceEndEntry, type VoiceEndLevel } from './diagnostics/voice-end.ts';
 import type { NativeHost } from './native-api.ts';
@@ -124,6 +128,11 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'updates.sections.seen': { args: { section: UpdateSection }; result: void };
   /** App moved to background: flush debounced state now (native holds a background task assertion). */
   'app.background': { args: void; result: void };
+  /**
+   * A page-run download queue (ERO › Downloads) has work or none: the app keeps running with the screen off while any
+   * queue does (src/core/download-activity.ts → __native.downloads.setActive, DownloadKeepAlive.swift).
+   */
+  'downloads.active': { args: { kind: DownloadKind; active: boolean }; result: void };
   /**
    * How much idle read-ahead the phone allows (src/ui/net-policy.ts: 'none' = Low Data / Low Power Mode or in the
    * background, 'light' = cellular, 'full' = Wi-Fi): the core reads the next list page ahead only on 'full'.
@@ -382,9 +391,28 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     solveChallenge: (url) => platform.solveChallenge(url),
     flushLogs: () => platform.flushLogs({ mirror: false }),
   });
-  app.attachEvents((event, payload) => host.emit(event, JSON.stringify(payload ?? null)));
+  // Screen-off downloads: every queue says when it has work, so native keeps the app running in the background then
+  // (download-activity.ts); the keep-alive's stall check hears each item that moves (Web Novels: v1's progress event).
+  const downloadActivity = createDownloadActivity(host, (line) => platform.log('warn', line));
+  app.attachEvents((event, payload) => {
+    if (event === 'downloads.progress') downloadActivity.moved();
+    host.emit(event, JSON.stringify(payload ?? null));
+  });
   // "Include Audio in Auto-Download": native hears which chapters v1's smart downloads queued (auto-audio.ts).
   reportAutoDownloads(app, (event, payload) => host.emit(event, JSON.stringify(payload)));
+  // Web Novels' queue runs right here in the core; so do the ERO, Manhwa and Anime queues when the app can drive the
+  // native downloaders from the core (downloads/core-runners.ts; older app builds: the page runs them).
+  watchNovelDownloads(app.services.downloads, (on) => downloadActivity.set('novels', on));
+  const transfers = __FLAVOR__ === 'personal' ? createTransfers(host) : null;
+  const animeNative = __FLAVOR__ === 'personal' ? createAnimeTransfers(host) : null;
+  // A site's own page render or the hidden browser can't run while the app is in the background (iOS freezes web
+  // views): refused at once there while downloads have work, so the queues keep that item for the app's return.
+  const foreground = createForegroundGuard({ inForeground: () => transfers?.inForeground() ?? true, downloadsBusy: () => downloadActivity.any() });
+  if (transfers) {
+    if (platform.browserFetch) platform.browserFetch = foreground.wrap(platform.browserFetch);
+    if (platform.browserRender) platform.browserRender = foreground.wrap(platform.browserRender);
+  }
+  let runners: CoreRunners | null = null;
 
   // Web updates: personal flavor only; the store flavor compiles all of it out (App Store rules).
   const ota =
@@ -564,9 +592,15 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
           log: (level, message) => platform.log(level, message),
           chapter: (sourceId, m, chapterKey) => manga.currentChapter(sourceId, m, chapterKey),
           pages: (sourceId, m, chapter) => manga.pages(sourceId, m, chapter),
-          image: (sourceId, url, headers) => manga.downloadImage(sourceId, url, headers),
+          // Each page the core saves itself is a sign of life for the screen-off keep-alive's stall check.
+          image: (sourceId, url, headers) => manga.downloadImage(sourceId, url, headers).then((r) => (downloadActivity.moved(), r)),
           cap: (sourceId) => manga.downloadCap(sourceId),
           pace: (sourceId) => manga.downloadPace(sourceId),
+          busy: (on) => {
+            downloadActivity.set('manga', on);
+            runners?.mangaBusy(on);
+          },
+          foreground,
         }),
       )
       .catch((err: unknown) => {
@@ -629,6 +663,11 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
         readBundled: (rel) => host.bundle.read(`anime-sources/${rel}`),
         sleep: (ms) => platform.sleep(ms),
         timer: host.timers,
+        downloadsBusy: (on) => {
+          downloadActivity.set('anime', on);
+          runners?.animeBusy(on);
+        },
+        downloadsForeground: foreground,
       }),
     );
     animeService.catch(() => (animeService = null));
@@ -1000,6 +1039,13 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       await Promise.race([media.background(), platform.sleep(2000)]).catch(() => undefined);
       await platform.flushLogs();
     },
+    'downloads.active': (args) => {
+      if (!args || !isDownloadKind(args.kind) || typeof args.active !== 'boolean') {
+        return Promise.reject(Object.assign(new Error('kind and active are required'), { code: 'INVALID_ARGS' }));
+      }
+      downloadActivity.set(args.kind, args.active);
+      return Promise.resolve();
+    },
     'app.openLink': (args) => {
       if (!args || typeof args.pluginId !== 'string' || typeof args.novelPath !== 'string') {
         return Promise.reject(Object.assign(new Error('pluginId and novelPath are required'), { code: 'INVALID_ARGS' }));
@@ -1279,6 +1325,30 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     },
   };
   const table: Record<string, AnyHandler | undefined> = { ...v1, ...(v2 as unknown as Record<string, AnyHandler>), ...backupCalls };
+  // The ERO, Manhwa and Anime queues run here (screen off too) when the native side lets the core drive its
+  // downloaders; they start a moment after launch, each only when it has a queue.
+  if (__FLAVOR__ === 'personal' && (transfers || animeNative)) {
+    const live = createCoreRunners({
+      host,
+      timers: { set: (ms, fn) => host.timers.set(ms, fn), clear: (id) => host.timers.clear(id as number) },
+      transfers,
+      animeNative,
+      table,
+      activity: downloadActivity,
+      foreground,
+      local: platform.local,
+      log: (level, message) => platform.log(level, message),
+      now: () => platform.now(),
+      mangaInUse: () => !dlIdle(),
+      animeInUse: () => animeService !== null || platform.local.exists('anime/downloads.json'),
+      wakeManga: async () => (dlEngine ? (await dlEngine).wake() : 0),
+      wakeAnime: async () => (animeService ? (await animeService).downloads.wake() : 0),
+    });
+    runners = live;
+    host.timers.set(1200, () => void live.start().catch((err: unknown) => platform.log('warn', `Downloads didn't start: ${errorMessage(err)}`)));
+  }
+  // App builds whose core can't drive the native downloaders: the page runs those queues.
+  table['downloads.runner'] ??= () => Promise.resolve({ gallery: false, manga: false, anime: false });
 
   async function handle(requestJson: string): Promise<string> {
     let env: RequestEnvelope;

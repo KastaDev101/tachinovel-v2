@@ -281,15 +281,17 @@ describe('manga downloads: speed (owner 2026-12-12)', () => {
 
   it('download pages go to the site as background work (the owner’s own reading goes first); the runner names the site and its allowance', () => {
     const core = read('src/core/core.ts');
-    expect(core).toContain('image: (sourceId, url, headers) => manga.downloadImage(sourceId, url, headers),');
+    expect(core).toContain('image: (sourceId, url, headers) => manga.downloadImage(sourceId, url, headers).then((r) => (downloadActivity.moved(), r)),');
     expect(core).toContain('pace: (sourceId) => manga.downloadPace(sourceId),');
     const svc = read('src/core/manga/service.ts');
     const body = svc.slice(svc.indexOf('async downloadImage('), svc.indexOf('async pages('));
     expect(body).toContain('g.background(() =>');
     expect(body).not.toContain('g.owner(');
-    const runner = read('src/ui/manga/downloads.ts');
+    // The runner (in the core since screen-off downloads; the page runs the same code on older builds).
+    const runner = read('src/core/manga/runner.ts');
     expect(runner).toContain("const site = { site: `manga:${item.sourceId}`, connections: plan.connections ?? 2, gapMs: plan.gapMs ?? 0 };");
-    expect(runner).toContain('await nx.downloadFiles({ id, files: list, cellular: !settings.wifiOnly, ...site });');
+    expect(runner).toContain('await t.files({ id, files: list, cellular: !s.wifiOnly, ...site }, (fraction, bytes, done) => {');
+    expect(read('src/ui/manga/downloads.ts')).toContain('return await nx.downloadFiles(req);');
   });
 });
 
@@ -612,5 +614,41 @@ describe('manga downloads: Swift <-> TypeScript', () => {
     // The core writes into the same folder the native store uses.
     expect(read('src/core/manga/download-folder.ts')).toContain('/GalleryDownloads');
     expect(swift).toContain('"GalleryDownloads"');
+  });
+});
+
+describe('manga downloads: screen-off reports (deps.busy)', () => {
+  it('active while chapters wait or download; idle when paused, finished or removed', async () => {
+    const r = rig();
+    const seen: boolean[] = [];
+    const dl = new MangaDownloads({ ...r.deps, busy: (on) => void seen.push(on) });
+    await dl.list();
+    expect(seen).toEqual([]); // an empty queue stays quiet
+    await dl.add({ sourceId: 'a', manga, chapters: [ch(1), ch(2)] });
+    expect(seen).toEqual([true]);
+    await dl.pause();
+    expect(seen).toEqual([true, false]); // Pause All
+    await dl.resume();
+    expect(seen).toEqual([true, false, true]);
+    const first = await dl.start();
+    await dl.finish({ id: first!.item.id, ok: false, error: 'Gone', code: 'HTTP_404' });
+    expect(seen.at(-1)).toBe(true); // chapter 2 still waits
+    const second = await dl.start();
+    await dl.finish({ id: second!.item.id, ok: false, error: 'Gone', code: 'HTTP_404' });
+    expect(seen).toEqual([true, false, true, false]); // nothing left to do
+    await dl.add({ sourceId: 'a', manga, chapters: [ch(3)] });
+    expect(seen.at(-1)).toBe(true);
+    const id = (await dl.list()).queue.find((x) => x.chapter.key === 'c3')!.id;
+    await dl.cancel([id]);
+    expect(seen.at(-1)).toBe(false);
+  });
+
+  it('a queue left over from the last launch is reported when the engine first loads it', async () => {
+    const r = rig();
+    await r.dl.add({ sourceId: 'a', manga, chapters: [ch(1)] });
+    const seen: boolean[] = [];
+    const again = new MangaDownloads({ ...r.deps, busy: (on) => void seen.push(on) });
+    await again.list();
+    expect(seen).toEqual([true]);
   });
 });

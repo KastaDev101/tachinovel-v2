@@ -54,7 +54,7 @@ interface TachiNativePlugin {
    * only; headers: Referer / Origin / User-Agent only. retag: an HEVC MP4 tagged 'hev1' is fixed in place once saved.
    * hls: url is an .m3u8 stream, saved as one ordinary MP4 named `name` (GalleryHLS.swift; max 5000 pieces / 4 GB). A
    * stream it refuses (PROTECTED: DRM; AES-128 is decrypted and saved, LIVE, UNSUPPORTED format, TOO_LARGE) is left out and listed in
-   * `skipped`; the other files still download. Max 2 GB per plain file. Any other failure deletes the folder and
+   * `skipped`; the other files still download. Max 16 GB per plain file (NO_SPACE while it won't fit). Any other failure deletes the folder and
    * rejects (code BUSY for a running id, CANCELLED, HTTP_<n>, HTML, TOO_LARGE, EMPTY, NETWORK, SAVE_FAILED, INVALID_ARGS).
    * Builds after 432: a failure's `data.detail` and each skipped file's `detail` say where it failed (route, step,
    * stream kind, pieces, bytes, HTTP status, the native error; GalleryDownloadFailure.detail), for Download Problems.

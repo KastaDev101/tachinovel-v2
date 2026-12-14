@@ -1,14 +1,10 @@
 /**
- * Anime downloads on the page: the runner that feeds the native downloader (AnimeDownloads plugin,
- * ios/App/App/Native/Anime/AnimeAssetDownloads.swift) one episode at a time from the core's queue
- * (src/core/anime/downloads.ts), and the actions the screens use (download, pause, resume, delete).
- *
- *   core anime.downloads.start  → the episode's stream, audio and quality (subtitle + skip times saved)
- *   native start                → saves it in app storage (excluded from backup); "progress" / "finished" events
- *   core anime.downloads.finish → saved, or failed (connection troubles are tried again, at most 3 times)
- *
- * After a relaunch the native side is asked what became of the downloads the core thinks are running (a background
- * transfer may have finished, or carried on, while the app was closed). Demo mode simulates the transfer.
+ * Anime downloads on the page: the queue the core keeps (src/core/anime/downloads.ts) and the actions the screens use
+ * (download, pause, resume, delete). The runner that feeds the native downloader one episode at a time
+ * (src/core/anime/runner.ts) runs in the core when the app lets it drive the downloader there (`downloads.runner`
+ * says anime: true; src/core/downloads/core-runners.ts), so the next episode starts with the screen off; this page
+ * then shows its events (`anime.dl`). Older app builds (the AnimeDownloads plugin, AnimeAssetDownloads.swift) and
+ * demo mode (a made-up transfer) run the same runner here.
  *
  * Auto-download and delete after watched are the core's rules (anime.downloads.autoNew / sweep); this side deletes
  * the files of what the core dropped (sweepWatchedDownloads: at start, when the player closes, after an update check)
@@ -18,8 +14,10 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { computed, signal } from '@preact/signals';
 import { showToast } from '@v1/ui/state/toast.ts';
 import { callCore } from '../capacitor-client.ts';
-import { NO_SPACE } from '../../core/download-codes.ts';
-import type { AnimeCue, AnimeDownload, AnimeDownloadPlan, AnimeDownloadsState, AnimeQuality, AnimeSources } from '../../core/anime/contract.ts';
+import { onCoreEvent } from '../core-events.ts';
+import type { AnimeCue, AnimeDownload, AnimeDownloadsState, AnimeQuality, AnimeSources } from '../../core/anime/contract.ts';
+import { createAnimeRunner, type AnimeNotice, type AnimeRunner } from '../../core/anime/runner.ts';
+import type { CoreAnimeTransfers } from '../../core/downloads/transfers.ts';
 import { firstStream, qualityCap } from '../../core/anime/playback.ts';
 import { animeCall, animeDemo } from './data.ts';
 
@@ -97,32 +95,88 @@ function setProgress(id: string, fraction: number | null): void {
   animeDownloadProgress.value = next;
 }
 
-// ---- the runner ----
+// ---- the runner: in the core (screen off too) or, on older app builds and in demo mode, here ----
 
 let started = false;
-let pumping: Promise<void> | null = null;
-let again = false;
-let retryTimer: ReturnType<typeof setTimeout> | null = null;
-const demoTimers = new Map<string, ReturnType<typeof setInterval>>();
+/** The core runs the real queue (null: not known yet). */
+let coreRuns: boolean | null = null;
+let decided: Promise<boolean> | null = null;
+/** The page runs this queue now (demo mode's queue always lives here). */
+const pageRuns = (): boolean => animeDemo.peek() || coreRuns === false;
+
+function notice(n: AnimeNotice): void {
+  if (n.kind === 'no-space') showToast('The iPhone is full: downloads wait for free space', { tone: 'error' });
+  else showToast(`Couldn’t save E${n.episode} of ${n.name || 'the show'}`, { tone: 'error' });
+}
+
+/** The AnimeDownloads plugin as the runner's native side. */
+const pluginNative: CoreAnimeTransfers = {
+  start: async (r) => (await AnimeDownloadsNative.start(r)).started,
+  pause: async (id) => (await AnimeDownloadsNative.pause({ id })).paused,
+  resume: async (id) => (await AnimeDownloadsNative.resume({ id })).resumed,
+  remove: async (ids) => (await AnimeDownloadsNative.remove({ ids })).removed,
+  state: async (ids) => (await AnimeDownloadsNative.state({ ids })).items,
+  prune: (keep) => AnimeDownloadsNative.prune({ keep }),
+};
+
+let pageRunner: AnimeRunner | null = null;
+function runner(): AnimeRunner {
+  pageRunner ??= createAnimeRunner({
+    call: (m, a) => animeCall(m, a),
+    // Read per use: demo mode (or a page without the plugin) makes up the transfer.
+    get native() {
+      return nativeDownloadsAvailable() ? pluginNative : null;
+    },
+    timers: { set: (ms, fn) => window.setTimeout(fn, ms), clear: (id) => window.clearTimeout(id as number) },
+    now: () => Date.now(),
+    changed: () => void refreshAnimeDownloads(),
+    progress: setProgress,
+    notice,
+    log: (level, message) => void callCore('app.log', { level, message }).catch(() => undefined),
+    canRun: () => nativeDownloadsAvailable() || animeDemo.peek(),
+  });
+  return pageRunner;
+}
+
+/** Who runs the queue (asked once). */
+function decide(): Promise<boolean> {
+  decided ??= callCore<{ anime?: boolean; animeProgress?: Record<string, number> } | null>('downloads.runner')
+    .catch(() => null)
+    .then((r) => {
+      coreRuns = r?.anime === true;
+      if (coreRuns) {
+        animeDownloadProgress.value = { ...(r?.animeProgress ?? {}) };
+        // The core's runner: progress, changes and toasts arrive as events (only while the app is on screen).
+        onCoreEvent('anime.dl', (e) => {
+          if (animeDemo.peek()) return;
+          if (e.progress && typeof e.progress === 'object') animeDownloadProgress.value = { ...(e.progress as Record<string, number>) };
+          if (Array.isArray(e.notices)) for (const n of e.notices as AnimeNotice[]) notice(n);
+          if (e.changed === true) void refreshAnimeDownloads();
+        });
+      }
+      return coreRuns;
+    });
+  return decided;
+}
 
 /** Starts the runner (once; the Anime script calls it when it loads). */
 export function startAnimeDownloads(): void {
   if (started) return;
   started = true;
   void (async () => {
-    if (Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('AnimeDownloads')) {
+    const core = await decide();
+    if (!core && Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('AnimeDownloads')) {
+      const r = runner();
       await AnimeDownloadsNative.addListener('progress', (e) => {
-        setProgress(e.id, e.fraction);
-        void animeCall('anime.downloads.progress', { id: e.id, progress: e.fraction, ...(typeof e.bytes === 'number' ? { bytes: e.bytes } : {}) }).catch(() => undefined);
+        if (pageRuns()) r.onProgress(e);
       }).catch(() => undefined);
-      await AnimeDownloadsNative.addListener('finished', (e) => void finished(e)).catch(() => undefined);
-      if (nativeDownloadsAvailable()) {
-        await reconcile();
-        await pruneOrphans();
-      }
+      await AnimeDownloadsNative.addListener('finished', (e) => {
+        if (pageRuns()) void r.finished(e);
+      }).catch(() => undefined);
     }
     await sweepWatchedDownloads();
-    kick();
+    if (pageRuns()) await runner().start();
+    else await refreshAnimeDownloads();
     // Delete After Watched's wait (Settings › Anime: right away, 1, 6 or 24 hours) also ends while the app stays open:
     // checked every few minutes and whenever the app comes back.
     setInterval(() => void sweepWatchedDownloads(), SWEEP_EVERY_MS);
@@ -130,6 +184,11 @@ export function startAnimeDownloads(): void {
       if (document.visibilityState === 'visible') void sweepWatchedDownloads();
     });
   })();
+}
+
+/** Starts the next download when none is running (the page runner; the core's moves after every action itself). */
+export function kick(): void {
+  if (pageRuns()) runner().kick();
 }
 
 /** How often Delete After Watched looks again while the app is open. */
@@ -150,20 +209,20 @@ let sweeping: Promise<number> | null = null;
 
 /**
  * Delete after watched: the core drops saved episodes watched long enough (and hands over the ones auto-download
- * trimmed); their files are deleted here. Says how many went.
+ * trimmed); their files are deleted by whichever side runs the queue. Says how many went.
  */
 export function sweepWatchedDownloads(): Promise<number> {
   sweeping ??= (async () => {
     try {
-      const r = await animeCall<{ removed: string[] }>('anime.downloads.sweep', { settled: playing.size === 0 });
-      if (!r.removed.length) return 0;
-      for (const id of r.removed) {
-        stopDemo(id);
-        setProgress(id, null);
-      }
-      if (nativeDownloadsAvailable()) await AnimeDownloadsNative.remove({ ids: r.removed }).catch(() => undefined);
+      await decide();
+      const settled = playing.size === 0;
+      let removed: string[];
+      if (pageRuns()) removed = await runner().sweep(settled);
+      else removed = (await animeCall<{ removed: string[] }>('anime.downloads.sweep', { settled })).removed;
+      if (!removed.length) return 0;
+      for (const id of removed) setProgress(id, null);
       await refreshAnimeDownloads();
-      return r.removed.length;
+      return removed.length;
     } catch {
       return 0;
     } finally {
@@ -178,164 +237,6 @@ export async function afterAnimeUpdateCheck(): Promise<void> {
   await sweepWatchedDownloads();
   await refreshAnimeDownloads();
   kick();
-}
-
-async function finished(e: { id: string; ok: boolean; path?: string; bytes?: number; error?: string; code?: string }): Promise<void> {
-  setProgress(e.id, null);
-  try {
-    const item = await animeCall<AnimeDownload | null>('anime.downloads.finish', {
-      id: e.id,
-      ok: e.ok,
-      ...(e.path ? { file: e.path } : {}),
-      ...(typeof e.bytes === 'number' ? { bytes: e.bytes } : {}),
-      ...(e.error ? { error: e.error } : {}),
-      ...(e.code ? { code: e.code } : {}),
-    });
-    if (item?.status === 'queued' && e.code === NO_SPACE) showToast('The iPhone is full: downloads wait for free space', { tone: 'error' });
-    else if (item?.status === 'failed') showToast(`Couldn’t save E${item.episode} of ${item.name || 'the show'}`, { tone: 'error' });
-  } catch {
-    // the next reconcile sees it
-  }
-  await refreshAnimeDownloads();
-  kick();
-}
-
-/** The core's "running" downloads against what the app really has (after a relaunch). */
-async function reconcile(): Promise<void> {
-  const s = await refreshAnimeDownloads();
-  const running = (s?.items ?? []).filter((d) => d.status === 'running').map((d) => d.id);
-  if (!running.length) return;
-  let states: NativeDownloadState[];
-  try {
-    states = (await AnimeDownloadsNative.state({ ids: running })).items;
-  } catch {
-    return;
-  }
-  for (const n of states) {
-    if (n.status === 'running' || n.status === 'paused') {
-      if (typeof n.fraction === 'number') setProgress(n.id, n.fraction);
-      continue;
-    }
-    const ok = n.status === 'done' && !!n.path;
-    await animeCall('anime.downloads.finish', {
-      id: n.id,
-      ok,
-      ...(ok ? { file: n.path, bytes: n.bytes ?? 0 } : { error: n.error ?? 'The app closed during the download', code: n.code ?? 'INTERRUPTED' }),
-    }).catch(() => undefined);
-  }
-  await refreshAnimeDownloads();
-}
-
-/**
- * Saved episodes the core's list doesn't know (its file was lost or damaged) are deleted, once per launch, like the
- * manga rebuild. Never against a list that didn't load: then nothing is touched.
- */
-async function pruneOrphans(): Promise<void> {
-  let s: AnimeDownloadsState;
-  try {
-    s = await callCore<AnimeDownloadsState>('anime.downloads.list');
-  } catch {
-    return;
-  }
-  if (!Array.isArray(s?.items)) return;
-  const r = await AnimeDownloadsNative.prune({ keep: s.items.map((d) => d.id) }).catch(() => null);
-  if (r && r.removed > 0) {
-    const message = `anime downloads: deleted ${r.removed} saved episode${r.removed === 1 ? '' : 's'} not in the list (${formatBytes(r.bytes)})`;
-    void callCore('app.log', { level: 'info', message }).catch(() => undefined);
-  }
-}
-
-/** Starts the next download when none is running (serialized; a call while busy runs once more after). */
-export function kick(): void {
-  if (pumping) {
-    again = true;
-    return;
-  }
-  pumping = pump().finally(() => {
-    pumping = null;
-    if (again) {
-      again = false;
-      kick();
-    }
-  });
-}
-
-async function pump(): Promise<void> {
-  let s = await refreshAnimeDownloads();
-  if (!s) return;
-  const native = nativeDownloadsAvailable();
-  if (!native && !animeDemo.peek()) return; // the page alone can't save files (a browser, an older app)
-  const running = s.items.filter((d) => d.status === 'running');
-  if (running.length) {
-    if (!native) {
-      // Demo: a transfer cut short by a reload starts again.
-      for (const d of running) if (!demoTimers.has(d.id)) simulate(d.id);
-      return;
-    }
-    // A transfer that ended while nobody listened (or is gone): settled here, then the queue moves on.
-    await reconcile();
-    s = animeDownloads.peek() ?? s;
-    if (s.items.some((d) => d.status === 'running')) return;
-  }
-  let next: { item: AnimeDownload; plan: AnimeDownloadPlan } | null;
-  try {
-    next = await animeCall<{ item: AnimeDownload; plan: AnimeDownloadPlan } | null>('anime.downloads.start');
-  } catch {
-    // That episode was marked failed (or queued for a later try): the next one, after a breath.
-    setTimeout(kick, 1500);
-    return;
-  }
-  if (!next) return scheduleRetry(s);
-  await refreshAnimeDownloads();
-  const plan = next.plan;
-  if (!native) return simulate(plan.id);
-  try {
-    await AnimeDownloadsNative.start({
-      id: plan.id,
-      url: plan.url,
-      headers: plan.headers,
-      audio: plan.audio,
-      ...(plan.maxHeight ? { maxHeight: plan.maxHeight } : {}),
-      cellular: !s.wifiOnly,
-      title: plan.title,
-    });
-    setProgress(plan.id, 0);
-  } catch (err) {
-    const e = err as { message?: string; code?: string };
-    await finished({ id: plan.id, ok: false, error: e.message ?? 'The download couldn’t start', code: e.code ?? 'UNSUPPORTED' });
-  }
-}
-
-/** Wakes the runner when the earliest retry pause ends. */
-function scheduleRetry(s: AnimeDownloadsState): void {
-  const at = Math.min(...s.items.filter((d) => d.status === 'queued' && d.retryAt).map((d) => d.retryAt as number));
-  if (!Number.isFinite(at)) return;
-  if (retryTimer) clearTimeout(retryTimer);
-  retryTimer = setTimeout(() => {
-    retryTimer = null;
-    kick();
-  }, Math.max(1000, at - Date.now()));
-}
-
-/** Demo mode: a made-up transfer of a few seconds. */
-function simulate(id: string): void {
-  let p = 0;
-  setProgress(id, 0);
-  const t = setInterval(() => {
-    p = Math.min(1, p + 0.25);
-    setProgress(id, p);
-    if (p < 1) return;
-    clearInterval(t);
-    demoTimers.delete(id);
-    void finished({ id, ok: true, path: `file:///demo/AnimeDownloads/${id}/episode.movpkg`, bytes: 180_000_000 });
-  }, 400);
-  demoTimers.set(id, t);
-}
-
-function stopDemo(id: string): void {
-  const t = demoTimers.get(id);
-  if (t) clearInterval(t);
-  demoTimers.delete(id);
 }
 
 // ---- actions ----
@@ -385,10 +286,8 @@ export async function downloadEpisodes(r: DownloadRequest): Promise<number> {
 }
 
 export async function pauseDownload(d: AnimeDownload): Promise<void> {
-  if (d.status === 'running') {
-    if (nativeDownloadsAvailable()) await AnimeDownloadsNative.pause({ id: d.id }).catch(() => undefined);
-    else stopDemo(d.id);
-  }
+  // The core's runner pauses the transfer itself, inside the action.
+  if (d.status === 'running' && pageRuns()) await runner().pauseNative(d.id);
   await animeCall('anime.downloads.pause', { ids: [d.id] });
   await refreshAnimeDownloads();
   kick();
@@ -397,7 +296,7 @@ export async function pauseDownload(d: AnimeDownload): Promise<void> {
 /** Carries on a paused one (where it stopped when the transfer is still there) or tries a failed one again. */
 export async function resumeDownload(d: AnimeDownload): Promise<void> {
   let carriedOn = false;
-  if (d.status === 'paused' && nativeDownloadsAvailable()) carriedOn = (await AnimeDownloadsNative.resume({ id: d.id }).catch(() => ({ resumed: false }))).resumed;
+  if (d.status === 'paused' && pageRuns()) carriedOn = await runner().resumeNative(d.id);
   await animeCall('anime.downloads.resume', { ids: [d.id], ...(carriedOn ? { running: [d.id] } : {}) });
   await refreshAnimeDownloads();
   kick();
@@ -407,11 +306,8 @@ export async function resumeDownload(d: AnimeDownload): Promise<void> {
 export async function removeDownloads(list: readonly AnimeDownload[]): Promise<void> {
   if (!list.length) return;
   const ids = list.map((d) => d.id);
-  for (const id of ids) {
-    stopDemo(id);
-    setProgress(id, null);
-  }
-  if (nativeDownloadsAvailable()) await AnimeDownloadsNative.remove({ ids }).catch(() => undefined);
+  for (const id of ids) setProgress(id, null);
+  if (pageRuns()) await runner().removeNative(ids);
   await animeCall('anime.downloads.remove', { ids });
   await refreshAnimeDownloads();
   kick();

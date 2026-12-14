@@ -11,6 +11,10 @@
  *     Problems with the native detail, ERO › Downloads lists the post under Couldn't Download (Retry, Details,
  *     Remove), and Settings › ERO counts it.
  * The watchdog is shortened to 2 s for the test (localStorage tachinovel.v2.dlWatchdogMs; the app's is 60 s).
+ *
+ * Run twice: the page running the queue (app builds before screen-off downloads), and the core running it
+ * (CrawlEnv coreDownloads: `__native.transfers`; the page only shows the line, toasts and Download Problems arrive
+ * through the core's events). The core keeps the app's 60 s watchdog, so there the checking phase is simply never cut.
  */
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -45,11 +49,13 @@ async function openSaved(): Promise<void> {
 const tdl = (postId: string) => top().locator(`.tn-m-tile[data-x="${postId}"] [data-tdl]`);
 const toastWith = (text: string) => page().locator('.toast-text').filter({ hasText: text });
 
-describe('a long 1440p video in Saved downloads (PC shell, demo galleries)', () => {
+describe.each([{ runner: 'page', core: false }, { runner: 'core', core: true }])('a long 1440p video in Saved downloads (PC shell, demo galleries, $runner runs the queue)', ({ core }) => {
   beforeAll(async () => {
+    phase.clear();
+    cancels.length = 0;
     const www = path.join(root, '.cache', 'shell-www-big-download');
     await buildAll({ flavor: 'personal', ads: false, dev: false, outDir: www });
-    env = new CrawlEnv({ wwwDir: www, scheme: 'dark', seed: 1 });
+    env = new CrawlEnv({ wwwDir: www, scheme: 'dark', seed: 1, coreDownloads: core });
     await env.prepare();
     await env.launch();
     await env.reset();
@@ -139,6 +145,10 @@ describe('a long 1440p video in Saved downloads (PC shell, demo galleries)', () 
     expect(listed?.files).toEqual([{ name: 'v01.mp4', bytes: BIG, kind: 'video' }]);
     await expect.poll(async () => (await tdl('p2').getAttribute('class')) ?? '', { timeout: 5000 }).toMatch(/\bon\b/);
     await expect.poll(async () => toastWith('Downloaded').count(), { timeout: 5000 }).toBeGreaterThan(0);
+    // Who downloaded it: the core alone (the page made no downloader call), or the page alone.
+    const pageCalls = env.pluginCalls.filter((c) => c.method === 'downloadFiles').length;
+    const coreCalls = env.coreTransferCalls.filter((c) => c.method === 'downloadFiles').length;
+    expect(core ? [pageCalls, coreCalls > 0] : [pageCalls > 0, coreCalls]).toEqual(core ? [0, true] : [true, 0]);
   }, 60_000);
 
   it('a stream neither downloader can save: the toast names the step and reason, nothing is listed or marked', async () => {

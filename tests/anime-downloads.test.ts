@@ -272,3 +272,32 @@ function setupDeps(local: FileStore) {
     subtitle: () => Promise.reject(new Error('offline')),
   };
 }
+
+describe('anime downloads: screen-off reports (deps.busy)', () => {
+  it('active while episodes wait or download; idle when paused, saved or removed; a leftover queue reports at load', async () => {
+    const local = store();
+    const seen: boolean[] = [];
+    const dl = new AnimeDownloads({ ...setupDeps(local), streams: (a) => Promise.resolve(sources(a.episode)), subtitle: () => Promise.resolve({ cues: [CUE] }), busy: (on) => void seen.push(on) });
+    await dl.list();
+    expect(seen).toEqual([]);
+    const { items } = await dl.add({ ...ADD, episodes: [{ number: 1 }, { number: 2 }] });
+    expect(seen).toEqual([true]);
+    const [one, two] = items.map((x) => x.id);
+    await dl.pause([one, two]);
+    expect(seen).toEqual([true, false]);
+    await dl.resume([one]);
+    expect(seen).toEqual([true, false, true]);
+    const s = await dl.start(one);
+    expect(s?.item.id).toBe(one);
+    await dl.finish({ id: one, ok: true, file: 'file:///x/AnimeDownloads/a/episode.movpkg', bytes: 100 });
+    expect(seen).toEqual([true, false, true, false]); // episode 2 is still paused: nothing to do
+    await dl.resume([two]);
+    expect(seen.at(-1)).toBe(true);
+    const later: boolean[] = [];
+    const again = new AnimeDownloads({ ...setupDeps(local), busy: (on) => void later.push(on) });
+    await again.list();
+    expect(later).toEqual([true]);
+    await dl.remove([two]);
+    expect(seen.at(-1)).toBe(false);
+  });
+});

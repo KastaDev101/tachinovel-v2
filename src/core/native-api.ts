@@ -123,8 +123,78 @@ export interface NativeCrypto {
   verifyEd25519(publicKeyBase64: string, message: string, signatureBase64: string): boolean;
 }
 
+/** The download queues that report whether they have work (DownloadKeepAlive.swift). */
+export type NativeDownloadKind = 'gallery' | 'manga' | 'anime' | 'novels';
+
+/** Downloads keep going with the screen off (DownloadKeepAlive.swift, NativeHostAPI+Bundle.swift). */
+export interface NativeDownloads {
+  /**
+   * A queue has work waiting or running (true) or none (false). Called on changes only. While any queue has work and the
+   * app is in the background, native keeps the app running (silent, mixable audio; nothing on the lock screen);
+   * ~20 s after the last one goes idle it lets the app sleep.
+   */
+  setActive(kind: NativeDownloadKind, active: boolean): void;
+  /**
+   * A queue item moved (bytes arrived, a page or file was saved, an item finished): the keep-alive's stall check counts
+   * only these and the native downloaders' own progress (missing in builds before the core ran the queues).
+   */
+  progress?(): void;
+}
+
+/**
+ * The native downloaders for the core's queues (NativeHostAPI+Transfers.swift): ERO posts and Manhwa chapters through
+ * GalleryDownloader.swift, Anime episodes through AnimeAssetDownloads.swift. Missing in builds before the core ran the
+ * queues (the page ran them then). Errors arrive as the callback's error: a JSON {message, code, detail?} string (plain
+ * text from anything older).
+ */
+export interface NativeTransfers {
+  /**
+   * JSON {id, files: [{url, headers, name, retag?, hls?}], cellular, site?, connections?, gapMs?, parallel?}: saves the
+   * files into GalleryDownloads/<id>/ (files already saved there are kept). Result JSON {dir, files: [{name, path, bytes,
+   * problem?}], skipped: [{name, code, message, detail?}]}. Progress arrives as event "progress".
+   */
+  files(requestJson: string, cb: NativeCallback<string>): void;
+  /** Stops a running download; its folder is deleted unless `keep`. Result: whether a folder was deleted. */
+  cancel(id: string, keep: boolean, cb: NativeCallback<boolean>): void;
+  /** JSON {active, done, total, fraction, complete?, missing, files: [{name, bytes}]}. */
+  status(id: string, cb: NativeCallback<string>): void;
+  /** JSON string[]: the ids downloading natively now. */
+  active(cb: NativeCallback<string>): void;
+  /** A saved video's size and frame rate: JSON {width, height, duration, fps}. */
+  videoInfo(id: string, name: string, cb: NativeCallback<string>): void;
+  /** JSON {thermal, lowPower, cellular, networkKnown, constrained}; changes then arrive as event "power". */
+  power(cb: NativeCallback<string>): void;
+  /** The app is on screen (UIApplication active or inactive), read on the core thread without waiting. */
+  inForeground(): boolean;
+  /**
+   * The one listener of the downloaders' events (a second call replaces it): "progress" {id, done, total, fraction,
+   * bytes}, "cancelled" {id, keep, deleted} (a tile's stop through the page), "power" {…}, "foreground" {},
+   * "anime.progress" {id, fraction, bytes}, "anime.finished" {id, ok, path?, bytes?, error?, code?}.
+   */
+  listen(cb: (event: string, payloadJson: string) => void): void;
+}
+
+/** Anime episodes (AnimeAssetDownloads.swift: one AVAssetDownloadURLSession background transfer each). */
+export interface NativeAnimeTransfers {
+  /** JSON {id, url, headers, audio, maxHeight?, cellular, title}; resolves once the transfer is under way. */
+  start(requestJson: string, cb: NativeCallback<boolean>): void;
+  pause(id: string, cb: NativeCallback<boolean>): void;
+  resume(id: string, cb: NativeCallback<boolean>): void;
+  /** Stops transfers and deletes what they saved (JSON string[] of ids). */
+  remove(idsJson: string, cb: NativeCallback<number>): void;
+  /** JSON string[] of ids → JSON [{id, status: running|paused|done|failed|missing, fraction?, path?, bytes?, error?, code?}]. */
+  state(idsJson: string, cb: NativeCallback<string>): void;
+  /** Deletes saved episodes whose id isn't in `keepJson` (running transfers are kept): JSON {removed, bytes}. */
+  prune(keepJson: string, cb: NativeCallback<string>): void;
+}
+
 export interface NativeHost {
   readonly info: NativeHostInfo;
+  /** Missing in app builds before screen-off downloads (callers use optional chaining). */
+  readonly downloads?: NativeDownloads;
+  /** The native downloaders the core's queues drive (missing in builds before the core ran them: the page did). */
+  readonly transfers?: NativeTransfers;
+  readonly animeTransfers?: NativeAnimeTransfers;
   readonly fs: NativeFs;
   /** JSON NativeHttpRequest → JSON NativeHttpResponse. Uses URLSession: no CORS, no CORP, shared cookies. */
   http(requestJson: string, cb: NativeCallback<string>): void;

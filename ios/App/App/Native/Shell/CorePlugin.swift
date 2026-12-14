@@ -272,7 +272,8 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Stops a running download (its downloadFiles call rejects CANCELLED). Its folder is deleted, unless `keep`
     /// (files saved so far stay, for a later resume). Emits
-    /// "galleryDownloadCancelled" { id, keep, deleted } (the page's queue drops a waiting post on it).
+    /// "galleryDownloadCancelled" { id, keep, deleted } (the page's queue drops a waiting post on it; the core's queue
+    /// hears it as "cancelled").
     @objc func cancelDownload(_ call: CAPPluginCall) {
         guard let id = GalleryDownloadStore.cleanId(call.getString("id")) else {
             call.reject("A download id is required", "INVALID_ARGS")
@@ -282,6 +283,8 @@ public class TachiNativePlugin: CAPPlugin, CAPBridgedPlugin {
         let events = PluginEvents(self)
         GalleryDownloader.shared.cancel(id: id, keep: keep) { deleted in
             events.send("galleryDownloadCancelled", ["id": id, "keep": keep, "deleted": deleted])
+            // The core's queue (it runs the ERO downloads): a waiting post leaves the line too.
+            CoreTransferEvents.send("cancelled", ["id": id, "keep": keep, "deleted": deleted])
             call.resolve()
         }
     }

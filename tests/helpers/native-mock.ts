@@ -11,7 +11,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdir
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import type { NativeCallback, NativeHost, NativeHttpRequest, NativeHttpResponse } from '../../src/core/native-api.ts';
+import type { NativeAnimeTransfers, NativeCallback, NativeHost, NativeHttpRequest, NativeHttpResponse, NativeTransfers } from '../../src/core/native-api.ts';
 
 export interface Route {
   status?: number;
@@ -51,6 +51,14 @@ export interface MockOptions {
   dataDir?: string;
   /** false: a native host that doesn't send `documentsRoot` (builds before the free-sideload layout). */
   documentsAvailable?: boolean;
+  /** false: a native host without `downloads` (builds before screen-off downloads). */
+  downloadsAvailable?: boolean;
+  /**
+   * The native downloaders the core drives (builds since the core runs the ERO, Manhwa and Anime queues; tests use
+   * tests/helpers/mock-transfers.ts). Default: none, like older builds (the page runs those queues).
+   */
+  transfers?: NativeTransfers;
+  animeTransfers?: NativeAnimeTransfers;
   /** Replace individual native UI members (action sheets, alerts, share, …), e.g. to record and steer them. */
   ui?: Partial<NativeHost['ui']>;
   /**
@@ -75,6 +83,10 @@ export interface CoreHarness {
   readonly logs: { level: string; line: string }[];
   readonly events: { event: string; payload: unknown }[];
   readonly requests: NativeHttpRequest[];
+  /** Every `__native.downloads.setActive` call, in order (DownloadKeepAlive.swift's input). */
+  readonly downloadActivity: { kind: string; active: boolean }[];
+  /** `__native.downloads.progress` calls (the keep-alive's stall check). */
+  readonly downloadPulses: { count: number };
   readonly context: vm.Context;
   call<T = unknown>(method: string, args?: unknown): Promise<T>;
   /** Raw response envelope. */
@@ -160,6 +172,8 @@ export function startCoreInVm(opts: MockOptions): CoreHarness {
   const logs: CoreHarness['logs'] = [];
   const events: CoreHarness['events'] = [];
   const requests: NativeHttpRequest[] = [];
+  const downloadActivity: CoreHarness['downloadActivity'] = [];
+  const downloadPulses = { count: 0 };
   const answers = [...(opts.answers ?? [])];
   const picks = [...(opts.picks ?? [])];
   const timers = new Map<number, NodeJS.Timeout>();
@@ -187,6 +201,20 @@ export function startCoreInVm(opts: MockOptions): CoreHarness {
       webBundle: opts.webBundle ?? null,
     },
     fs: fsApi(opts.fsFault),
+    ...(opts.downloadsAvailable === false
+      ? {}
+      : {
+          downloads: {
+            setActive(kind: string, active: boolean) {
+              downloadActivity.push({ kind, active });
+            },
+            progress() {
+              downloadPulses.count++;
+            },
+          },
+        }),
+    ...(opts.transfers ? { transfers: opts.transfers } : {}),
+    ...(opts.animeTransfers ? { animeTransfers: opts.animeTransfers } : {}),
     http(requestJson, cb) {
       const req = JSON.parse(requestJson) as NativeHttpRequest;
       requests.push(req);
@@ -330,6 +358,8 @@ export function startCoreInVm(opts: MockOptions): CoreHarness {
     logs,
     events,
     requests,
+    downloadActivity,
+    downloadPulses,
     context,
     callRaw,
     async call<T>(method: string, args?: unknown): Promise<T> {

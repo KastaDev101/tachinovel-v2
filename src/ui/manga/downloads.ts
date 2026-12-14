@@ -1,37 +1,27 @@
 /**
- * Manhwa › Downloads, the page side: runs the queue the core keeps (src/core/manga/downloads.ts).
+ * Manhwa › Downloads, the page side. The queue lives in the core (src/core/manga/downloads.ts) and so does its runner
+ * (src/core/manga/runner.ts: next chapter, native pages, fill, finish) when the app lets the core drive the native
+ * downloader (`downloads.runner` says manga: true, src/core/downloads/core-runners.ts): chapters keep coming with the
+ * screen off. This page then only shows the queue (event `manga.dl`) and sends actions; the core moves the queue after
+ * each one.
  *
- *   start   asks the core for the next chapter (the core applies each source's own cap; here at most MAX_AT_ONCE)
- *   native  its https pages through the gallery downloader (GalleryDownloader.swift: background URLSession, whole
- *           files moved into place, resume skips saved files; Wi-Fi only = requests never use cellular), several
- *           pages at once within its source's connections and pace, shared natively by the source's chapters
- *   fill    whatever is still missing, fetched by the core (non-https pages, sites that want more headers than the
- *           native side sends, fallback copies)
- *   finish  the core marks it saved only when every page file is on disk
- *
- * Pause / cancel stop a running chapter natively (its files kept for pause). The queue lives in the core, so it
- * carries on after the page or the app restarts (a chapter still running natively is adopted). Demo Sources and the
- * PC shell have no native side: every page goes through fill.
+ * Older app builds (and Demo Sources, whose queue lives in this page) run the same runner here: on the phone through
+ * the TachiNative plugin's downloader (downloadFiles / cancelDownload / activeDownloads, events
+ * galleryDownloadProgress and galleryPowerState), elsewhere every page through fill.
  */
 import { effect, signal } from '@preact/signals';
 import { Capacitor, type PluginListenerHandle } from '@capacitor/core';
-import type { MangaDownload, MangaDownloadFile, MangaDownloadPlan, MangaDownloadSettings, MangaDownloadsState, MangaLocalChapter } from '../../core/manga/contract.ts';
+import type { MangaDownloadSettings, MangaDownloadsState, MangaLocalChapter } from '../../core/manga/contract.ts';
+import { createMangaRunner, type MangaRunner } from '../../core/manga/runner.ts';
+import type { GalleryTransfers, NativeFilesRequest, NativeFilesResult } from '../../core/media/download-runner.ts';
+import { callCore } from '../capacitor-client.ts';
+import { onCoreEvent } from '../core-events.ts';
 import { TachiNative } from '../native/prelude.ts';
 import { loadMangaLibrary, mangaCall, mangaDemo, mangaVersion } from './data.ts';
 import type { MangaPageImage } from './types.ts';
 
-/** Chapters downloading at once in all (each source also has its own cap, in the core). */
-const MAX_AT_ONCE = 3;
-
 interface NativeDl {
-  downloadFiles(opts: {
-    id: string;
-    files: { url: string; headers: Record<string, string>; name: string }[];
-    cellular?: boolean;
-    site?: string;
-    connections?: number;
-    gapMs?: number;
-  }): Promise<{ files: { name: string; bytes: number }[] }>;
+  downloadFiles(opts: NativeFilesRequest): Promise<NativeFilesResult>;
   cancelDownload(opts: { id: string; keep?: boolean }): Promise<void>;
   activeDownloads(): Promise<{ ids: string[] }>;
   downloadsDir(): Promise<{ dir: string }>;
@@ -47,20 +37,17 @@ export const mangaDlProgress = signal<ReadonlyMap<string, number>>(new Map());
 /** Why nothing new starts (e.g. "Waiting for Wi-Fi"), or null. */
 export const mangaDlBlocked = signal<string | null>(null);
 
-const codeOf = (err: unknown): string => {
-  const c = (err as { code?: unknown } | null)?.code;
-  return typeof c === 'string' ? c : '';
-};
-const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String((err as { message?: unknown } | null)?.message ?? err));
-
 /** Downloads go through the phone's own downloader (not Demo Sources, not the PC shell). */
 const useNative = (): boolean => Capacitor.isNativePlatform() && !mangaDemo.peek() && typeof nx.downloadFiles === 'function';
 
-const running = new Map<string, Promise<void>>();
 let cellularOnly = false;
 let started = false;
-let pumping = false;
-let again = false;
+/** The core runs the real queue (null: not known yet). */
+let coreRuns: boolean | null = null;
+/** The page runner: older app builds, and Demo Sources at any time. */
+let pageRunner: MangaRunner | null = null;
+/** The page runs this queue now (Demo Sources' queue always lives here). */
+const pageRuns = (): boolean => mangaDemo.peek() || coreRuns === false;
 
 function setProgress(id: string, f: number | null): void {
   const next = new Map(mangaDlProgress.peek());
@@ -84,50 +71,99 @@ export async function refreshDownloads(changed = false): Promise<MangaDownloadsS
   }
 }
 
-/** Once, when the Manhwa section first opens: adopt what runs natively, then start the queue. */
+/** The page's native side for the runner (the TachiNative plugin). */
+const pageTransfers: Pick<GalleryTransfers, 'files' | 'cancel' | 'active'> = {
+  async files(req, onProgress) {
+    const sub = nx
+      .addListener('galleryDownloadProgress', (e) => {
+        if (e.id === req.id && typeof e.fraction === 'number') onProgress(e.fraction, typeof e.bytes === 'number' ? e.bytes : undefined, typeof e.done === 'number' ? e.done : undefined);
+      })
+      .catch(() => null);
+    try {
+      return await nx.downloadFiles(req);
+    } finally {
+      void sub.then((h) => h?.remove());
+    }
+  },
+  cancel: async (id, keep) => {
+    await nx.cancelDownload({ id, keep });
+    return !keep;
+  },
+  active: async () => (await nx.activeDownloads()).ids ?? [],
+};
+
+function runner(): MangaRunner {
+  pageRunner ??= createMangaRunner({
+    call: (m, a) => mangaCall(m, a),
+    // Read per use: Demo Sources (or the PC shell) have no native side.
+    get transfers() {
+      return useNative() ? pageTransfers : null;
+    },
+    cellular: () => cellularOnly && useNative(),
+    timers: { set: (ms, fn) => window.setTimeout(fn, ms), clear: (id) => window.clearTimeout(id as number) },
+    changed: (saved, state) => {
+      if (state) mangaDownloads.value = state;
+      if (saved) void loadMangaLibrary().catch(() => undefined);
+    },
+    progress: setProgress,
+    blocked: (why) => {
+      mangaDlBlocked.value = why;
+    },
+  });
+  return pageRunner;
+}
+
+/** Starts chapters while there is room (the page runner; the core's runner moves after every action by itself). */
+export function pump(): void {
+  if (pageRuns()) runner().pump();
+}
+
+/** Once, when the Manhwa section first opens: who runs the queue, then the page runner or the core's events. */
 export function startMangaDownloads(): void {
   if (started) return;
   started = true;
-  if (useNative()) {
+  if (Capacitor.isNativePlatform() && typeof nx.downloadFiles === 'function') {
     // Makes sure the folder exists with its "not in iCloud backups" mark (GalleryDownloadStore.root sets it), even
     // when the core wrote the first page into it.
     void downloadsDir().catch(() => undefined);
-    void Promise.resolve(nx.powerState?.())
-      .then((p) => takePower(p ?? {}))
-      .catch(() => undefined);
-    void nx.addListener('galleryPowerState', takePower).catch(() => undefined);
-    void nx
-      .addListener('galleryDownloadProgress', (e) => {
-        const id = typeof e.id === 'string' ? e.id : '';
-        if (!running.has(id) || typeof e.fraction !== 'number') return;
-        setProgress(id, e.fraction * (nativeShare.get(id) ?? 1));
-        // The core keeps pages-saved so the queue screen shows it after a restart (it writes at most every 5 s).
-        if (typeof e.done === 'number') void mangaCall('manga.downloads.progress', { id, saved: e.done, ...(typeof e.bytes === 'number' ? { bytes: e.bytes } : {}) }).catch(() => undefined);
-      })
-      .catch(() => undefined);
   }
-  // The queue looks again after the manhwa data changed (an update check may have queued new chapters, delete after
-  // reading may have removed some) and when the app comes back to the front. Debounced: the reader saves progress
-  // every few seconds.
-  let soon = 0;
-  const later = (): void => {
-    window.clearTimeout(soon);
-    soon = window.setTimeout(pump, 1500);
-  };
-  effect(() => {
-    void mangaVersion.value;
-    later();
-  });
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') later();
-  });
   void (async () => {
-    const active = useNative() ? ((await nx.activeDownloads().catch(() => ({ ids: [] as string[] }))).ids ?? []) : [];
-    const r = await mangaCall<{ running: string[] }>('manga.downloads.recover', { active }).catch(() => ({ running: [] as string[] }));
-    // Still running natively since before the page restarted: followed to the end.
-    for (const id of r.running) adopt(id);
-    await refreshDownloads();
-    pump();
+    const r = await callCore<{ manga?: boolean; manhwa?: { progress?: Record<string, number>; blocked?: string | null } } | null>('downloads.runner').catch(() => null);
+    coreRuns = r?.manga === true;
+    if (coreRuns) {
+      // The core's runner: its progress and holds arrive as events (only while the app is on screen; one catch-up
+      // when it comes back).
+      mangaDlProgress.value = new Map(Object.entries(r?.manhwa?.progress ?? {}));
+      mangaDlBlocked.value = r?.manhwa?.blocked ?? null;
+      onCoreEvent('manga.dl', (e) => {
+        if (mangaDemo.peek()) return;
+        if (e.progress && typeof e.progress === 'object') mangaDlProgress.value = new Map(Object.entries(e.progress as Record<string, number>).filter(([, v]) => typeof v === 'number'));
+        mangaDlBlocked.value = typeof e.blocked === 'string' ? e.blocked : null;
+        if (e.changed === true) void refreshDownloads(e.saved === true);
+      });
+    } else if (useNative()) {
+      void Promise.resolve(nx.powerState?.())
+        .then((p) => takePower(p ?? {}))
+        .catch(() => undefined);
+      void nx.addListener('galleryPowerState', takePower).catch(() => undefined);
+    }
+    // The page runner looks again after the manhwa data changed (an update check may have queued new chapters, delete
+    // after reading may have removed some) and when the app comes back to the front. Debounced: the reader saves
+    // progress every few seconds.
+    let soon = 0;
+    const later = (): void => {
+      window.clearTimeout(soon);
+      soon = window.setTimeout(pump, 1500);
+    };
+    effect(() => {
+      void mangaVersion.value;
+      later();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') later();
+    });
+    if (pageRuns()) await runner().start();
+    else await refreshDownloads();
   })();
 }
 
@@ -135,121 +171,6 @@ function takePower(p: Record<string, unknown>): void {
   const was = cellularOnly;
   cellularOnly = p.cellular === true;
   if (was && !cellularOnly) pump();
-}
-
-/** Starts chapters while there is room (call after anything that may have freed a slot or queued a chapter). */
-export function pump(): void {
-  if (pumping) {
-    again = true;
-    return;
-  }
-  pumping = true;
-  void (async () => {
-    try {
-      do {
-        again = false;
-        const s = await refreshDownloads();
-        if (!s || s.paused) {
-          mangaDlBlocked.value = s?.paused ? 'Paused' : null;
-          break;
-        }
-        if (s.settings.wifiOnly && cellularOnly && useNative()) {
-          mangaDlBlocked.value = 'Waiting for Wi-Fi';
-          break;
-        }
-        mangaDlBlocked.value = null;
-        while (running.size < MAX_AT_ONCE) {
-          const next = await mangaCall<{ item: MangaDownload; plan: MangaDownloadPlan } | null>('manga.downloads.start', { max: MAX_AT_ONCE }).catch(() => null);
-          if (!next) break;
-          launch(next.item.id, () => run(next.item, next.plan, s.settings));
-        }
-      } while (again);
-    } finally {
-      pumping = false;
-      await refreshDownloads();
-    }
-  })();
-}
-
-function launch(id: string, work: () => Promise<void>): void {
-  if (running.has(id)) return;
-  setProgress(id, 0);
-  const p = work()
-    .catch(() => undefined)
-    .finally(() => {
-      running.delete(id);
-      nativeShare.delete(id);
-      setProgress(id, null);
-      void refreshDownloads(true).then(() => pump());
-    });
-  running.set(id, p);
-}
-
-/** Share of a chapter's pages the native side downloads (its progress is scaled to it). */
-const nativeShare = new Map<string, number>();
-
-async function run(item: MangaDownload, plan: MangaDownloadPlan, settings: MangaDownloadSettings): Promise<void> {
-  try {
-    const native = useNative() ? plan.files.filter((f) => !f.core) : [];
-    if (native.length) {
-      nativeShare.set(item.id, native.length / Math.max(1, plan.files.length));
-      const site = { site: `manga:${item.sourceId}`, connections: plan.connections ?? 2, gapMs: plan.gapMs ?? 0 };
-      await nativeFiles(item.id, native, settings, site);
-    }
-    // Every page not on disk yet (all of them off the phone; non-https ones and native failures on it). The core's
-    // own requests can't be kept off cellular, so with Wi-Fi Only they wait for Wi-Fi.
-    if (settings.wifiOnly && cellularOnly && useNative()) throw Object.assign(new Error('Waiting for Wi-Fi'), { code: 'NETWORK' });
-    await fill(item.id);
-    await mangaCall('manga.downloads.finish', { id: item.id, ok: true });
-  } catch (err) {
-    const code = codeOf(err);
-    // Paused or cancelled: the core already moved it (finish only fails a chapter still marked running).
-    await mangaCall('manga.downloads.finish', { id: item.id, ok: false, error: messageOf(err), code: code || 'NETWORK' }).catch(() => undefined);
-  }
-}
-
-/** The native part; a failure the core's own fetch may still get past falls through to fill. */
-async function nativeFiles(id: string, files: MangaDownloadFile[], settings: MangaDownloadSettings, site: { site: string; connections: number; gapMs: number }): Promise<void> {
-  const list = files.map((f) => ({ url: f.url, headers: f.headers ?? {}, name: f.name }));
-  for (let round = 0; round < 3; round++) {
-    try {
-      await nx.downloadFiles({ id, files: list, cellular: !settings.wifiOnly, ...site });
-      return;
-    } catch (err) {
-      const code = codeOf(err);
-      if (code === 'BUSY') {
-        await waitNative(id);
-        continue;
-      }
-      if (code === 'CANCELLED') throw err;
-      // HTTP_403 and the like: the core retries those pages with all of the source's headers and its fallback copies.
-      if (/^HTTP_\d+$/.test(code) || code === 'HTML' || code === 'EMPTY' || code === 'INSECURE' || code === 'INVALID_ARGS') return;
-      throw err;
-    }
-  }
-}
-
-async function waitNative(id: string): Promise<void> {
-  for (let i = 0; i < 1800; i++) {
-    const ids = (await nx.activeDownloads().catch(() => ({ ids: [] as string[] }))).ids ?? [];
-    if (!ids.includes(id)) return;
-    await new Promise((r) => setTimeout(r, 2000));
-  }
-}
-
-async function fill(id: string): Promise<void> {
-  const r = await mangaCall<{ saved: number; missing: number }>('manga.downloads.fill', { id });
-  if (r.missing > 0) throw Object.assign(new Error(`${r.missing} pages didn’t download`), { code: 'INCOMPLETE' });
-}
-
-/** A chapter the native side was still downloading when the page restarted: followed, then finished. */
-function adopt(id: string): void {
-  launch(id, async () => {
-    const next = await mangaCall<{ item: MangaDownload; plan: MangaDownloadPlan } | null>('manga.downloads.start', { id });
-    if (!next) return;
-    const s = mangaDownloads.peek()?.settings ?? (await mangaCall<MangaDownloadSettings>('manga.downloads.settings'));
-    await run(next.item, next.plan, s);
-  });
 }
 
 // ---- actions (screens) ----
@@ -262,9 +183,10 @@ export async function queueChapters(series: { sourceId: string; key: string; tit
   return r;
 }
 
+/** The page runner stops these natively (the core's runner does it itself, inside the action). */
 async function stopNative(ids: string[], keep: boolean): Promise<void> {
-  if (!useNative()) return;
-  await Promise.all(ids.map((id) => nx.cancelDownload({ id, keep }).catch(() => undefined)));
+  if (!pageRuns() || !useNative()) return;
+  await runner().stop(ids, keep);
 }
 
 export async function pauseDownloads(ids?: string[]): Promise<void> {

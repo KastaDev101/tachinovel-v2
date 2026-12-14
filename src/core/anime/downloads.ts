@@ -20,7 +20,7 @@
  * Files (device only, like the downloads themselves): local anime/downloads.json + anime/downloads/<id>.json.
  */
 import type { FileStore, LogLevel } from '@v1/shared/contracts/platform.ts';
-import { NO_SPACE, NO_SPACE_MESSAGE, NO_SPACE_WAIT_MS } from '../download-codes.ts';
+import { FOREGROUND_ONLY, FOREGROUND_ONLY_MESSAGE, FOREGROUND_WAIT_MS, NO_SPACE, NO_SPACE_MESSAGE, NO_SPACE_WAIT_MS } from '../download-codes.ts';
 import { cleanSkips, firstStream, pickSubtitle, pickVariant, playable, qualityCap } from './playback.ts';
 import type {
   AnimeAudio,
@@ -53,6 +53,13 @@ export interface AnimeDownloadsDeps {
    * `listAutoDownload`: its list's flag (absent: the starting rule, Watching only).
    */
   libraryEntry?(sourceId: string, key: string): Promise<(Pick<AnimeLibraryEntry, 'list' | 'name' | 'cover' | 'ids'> & { listAutoDownload?: boolean }) | null>;
+  /**
+   * Episodes wait or download (true) or none do (false); changes only. The app keeps running with the screen off while
+   * true (src/core/download-activity.ts, DownloadKeepAlive.swift).
+   */
+  busy?(active: boolean): void;
+  /** Steps that need the app on screen were refused since `mark` (src/core/downloads/foreground.ts). */
+  foreground?: { mark(): number; refusedSince(mark: number): boolean };
 }
 
 const FILE = 'anime/downloads.json';
@@ -167,6 +174,7 @@ export class AnimeDownloads {
   private dirty = false;
   private lastProgressSave = 0;
   private seq = 0;
+  private busyNow = false;
 
   constructor(d: AnimeDownloadsDeps) {
     this.d = d;
@@ -191,13 +199,25 @@ export class AnimeDownloads {
         }
       }
       this.data = v;
+      this.reportBusy();
       return v;
     })();
     return this.loading;
   }
 
-  /** Coalesced: the newest state wins, one write at a time. */
+  /** Tells the app whether episodes wait or download (deps.busy), on changes only. */
+  private reportBusy(): void {
+    const f = this.data;
+    if (!f || !this.d.busy) return;
+    const on = f.items.some((x) => x.status === 'queued' || x.status === 'running');
+    if (on === this.busyNow) return;
+    this.busyNow = on;
+    this.d.busy(on);
+  }
+
+  /** Coalesced: the newest state wins, one write at a time. Every change of the queue comes through here. */
   private save(): Promise<void> {
+    this.reportBusy();
     this.dirty = true;
     if (this.writing) return this.writing;
     this.writing = (async () => {
@@ -292,6 +312,7 @@ export class AnimeDownloads {
     item.progress = 0;
     delete item.error;
     await this.save();
+    const mark = this.d.foreground?.mark() ?? 0;
     try {
       const plan = await this.prepare(item);
       // Removed or paused while the stream was looked up.
@@ -300,8 +321,10 @@ export class AnimeDownloads {
       return { item, plan };
     } catch (err) {
       if (f.items.includes(item) && item.status === 'running') {
-        const code = (err as { code?: unknown }).code;
-        this.failed(item, err instanceof Error ? err.message : String(err), typeof code === 'string' ? code : 'PLUGIN');
+        // A stream only the app on screen can look up (a rendered or checked page while in the background): it waits.
+        const deferred = this.d.foreground?.refusedSince(mark) === true;
+        const code = deferred ? FOREGROUND_ONLY : (err as { code?: unknown }).code;
+        this.failed(item, deferred ? FOREGROUND_ONLY_MESSAGE : err instanceof Error ? err.message : String(err), typeof code === 'string' ? code : 'PLUGIN');
         await this.save();
       }
       throw err;
@@ -361,6 +384,14 @@ export class AnimeDownloads {
       item.retryAt = this.d.now() + NO_SPACE_WAIT_MS;
       return;
     }
+    if (code === FOREGROUND_ONLY) {
+      // A step only the app on screen can do: it waits for the app (wake), without using up a try.
+      item.status = 'queued';
+      item.error = FOREGROUND_ONLY_MESSAGE;
+      item.progress = 0;
+      item.retryAt = this.d.now() + FOREGROUND_WAIT_MS;
+      return;
+    }
     item.tries = (item.tries ?? 0) + 1;
     item.error = message.slice(0, 300);
     item.progress = 0;
@@ -410,6 +441,19 @@ export class AnimeDownloads {
     }
     await this.save();
     return item;
+  }
+
+  /** The app is on screen again: episodes waiting for it go now. Returns how many. */
+  async wake(): Promise<number> {
+    const f = await this.load();
+    let n = 0;
+    for (const x of f.items) {
+      if (x.status !== 'queued' || x.error !== FOREGROUND_ONLY_MESSAGE || !x.retryAt) continue;
+      delete x.retryAt;
+      n++;
+    }
+    if (n) await this.save();
+    return n;
   }
 
   async pause(list: unknown): Promise<{ changed: number }> {

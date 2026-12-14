@@ -435,6 +435,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     /// "galleryDownloadProgress": at most 4 times a second unless forced (start, each file done). `done` counts the
     /// files finished so far, saved or skipped.
     func emit(_ job: GalleryDownloadJob, force: Bool) {
+        DownloadPulse.beat() // a sign of life for the screen-off downloads' stall check
         let now = ProcessInfo.processInfo.systemUptime
         if !force, now - job.lastEmit < 0.25 { return }
         job.lastEmit = now

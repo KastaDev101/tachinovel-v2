@@ -81,6 +81,10 @@ export interface AnimeServiceDeps {
   warmBrowser?(url: string): Promise<void>;
   sleep?(ms: number): Promise<void>;
   timer?: RateTimer;
+  /** Episodes wait or download (screen-off downloads: src/core/download-activity.ts). */
+  downloadsBusy?(active: boolean): void;
+  /** Steps that need the app on screen were refused (src/core/downloads/foreground.ts): episodes wait for the app. */
+  downloadsForeground?: { mark(): number; refusedSince(mark: number): boolean };
   /** A state file couldn't be saved (a full iPhone): core.ts tells the owner once (v1's storage alarm). */
   writeFailed?(err: unknown): void;
 }
@@ -354,6 +358,8 @@ export class AnimeService {
         const e = lib.entries[animeRef(sourceId, key)];
         return e ? { ...e, listAutoDownload: listFlag(lib.lists, e.list, 'autoDownload') } : null;
       },
+      busy: (active) => d.downloadsBusy?.(active),
+      ...(d.downloadsForeground ? { foreground: d.downloadsForeground } : {}),
     });
     this.library = new JsonFile<AnimeLibraryFile>(d.synced, LIBRARY, () => ({ schemaVersion: 1, listsVersion: ANIME_LISTS_VERSION, lists: starterLists(), entries: {} }), upgradeAnimeLibrary);
     this.progress = new JsonFile(d.synced, PROGRESS, () => ({ schemaVersion: 1, series: {} }));

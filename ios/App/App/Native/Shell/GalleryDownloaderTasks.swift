@@ -124,7 +124,13 @@ extension GalleryDownloader {
             return
         }
         if totalBytesWritten > GalleryDownloadStore.maxFileBytes || totalBytesExpectedToWrite > GalleryDownloadStore.maxFileBytes {
-            file.failure = GalleryDownloadFailure(message: "\(name): larger than 2 GB", code: "TOO_LARGE")
+            file.failure = GalleryDownloadStore.tooLarge(name)
+            downloadTask.cancel()
+            return
+        }
+        if bytesWritten == totalBytesWritten, totalBytesExpectedToWrite > 0,
+           let full = GalleryDownloadStore.spaceCheck(name, needed: totalBytesExpectedToWrite, in: job.dir) {
+            file.failure = full
             downloadTask.cancel()
             return
         }
@@ -162,7 +168,7 @@ extension GalleryDownloader {
             return task.cancel()
         }
         if ranged.total == nil {
-            if let failure = takeSize(file, ranged, id, reply, http) {
+            if let failure = takeSize(file, ranged, id, reply, http, job.dir) {
                 file.failure = failure
                 return task.cancel()
             }
@@ -180,11 +186,12 @@ extension GalleryDownloader {
 
     /// The first chunk's reply: the file's size, and the chunks still to fetch (a failure when it can't be saved).
     private func takeSize(_ file: GalleryActiveFile, _ ranged: GalleryRangedFile, _ id: Int,
-                          _ reply: (range: ClosedRange<Int64>, total: Int64), _ http: HTTPURLResponse?) -> GalleryDownloadFailure? {
+                          _ reply: (range: ClosedRange<Int64>, total: Int64), _ http: HTTPURLResponse?,
+                          _ dir: URL) -> GalleryDownloadFailure? {
         let name = file.spec.name
-        if reply.total > GalleryDownloadStore.maxFileBytes {
-            return GalleryDownloadFailure(message: "\(name): larger than 2 GB", code: "TOO_LARGE")
-        }
+        if reply.total > GalleryDownloadStore.maxFileBytes { return GalleryDownloadStore.tooLarge(name) }
+        // The chunks and the joined copy sit side by side until the join ends: twice the file.
+        if let full = GalleryDownloadStore.spaceCheck(name, needed: reply.total * 2, in: dir) { return full }
         if http?.mimeType?.lowercased() == "text/html" {
             return GalleryDownloadFailure(message: "\(name): the server sent a web page instead of the file", code: "HTML")
         }
@@ -229,7 +236,7 @@ extension GalleryDownloader {
                            _ task: URLSessionDownloadTask, _ location: URL) {
         let http = task.response as? HTTPURLResponse
         let reply = GalleryDownloadPlan.contentRange(http?.value(forHTTPHeaderField: "Content-Range"))
-        if ranged.total == nil, let reply, let failure = takeSize(file, ranged, task.taskIdentifier, reply, http) {
+        if ranged.total == nil, let reply, let failure = takeSize(file, ranged, task.taskIdentifier, reply, http, ref.job.dir) {
             file.failure = failure
             return
         }

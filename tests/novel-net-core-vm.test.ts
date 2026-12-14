@@ -76,5 +76,24 @@ describe('novel requests in the built core (bare JS context)', () => {
     const firstRetry = sent.filter((s) => s.url === `${SITE}novel/alpha/2`)[1];
     const first429 = sent.find((s) => s.url === `${SITE}novel/alpha/2`);
     expect((firstRetry?.at ?? 0) - (first429?.at ?? 0)).toBeGreaterThanOrEqual(1900);
+
+    // Screen-off downloads: the queue told native it had work while the download waited and ran, then that it was done.
+    const novels = (): boolean[] => core.downloadActivity.filter((x) => x.kind === 'novels').map((x) => x.active);
+    await waitFor(() => novels().at(-1) === false, 10_000);
+    expect(novels()).toEqual([true, false]);
   }, 30_000);
+
+  it('downloads.active passes a page queue to native on changes only and refuses unknown kinds', async () => {
+    const before = core.downloadActivity.length;
+    await core.call('downloads.active', { kind: 'gallery', active: true });
+    await core.call('downloads.active', { kind: 'gallery', active: true }); // a repeat: not sent again
+    await core.call('downloads.active', { kind: 'gallery', active: false });
+    expect(core.downloadActivity.slice(before)).toEqual([
+      { kind: 'gallery', active: true },
+      { kind: 'gallery', active: false },
+    ]);
+    expect(await core.callRaw('downloads.active', { kind: 'videos', active: true })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    expect(await core.callRaw('downloads.active', { kind: 'gallery' })).toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+    expect(core.downloadActivity).toHaveLength(before + 2);
+  });
 });

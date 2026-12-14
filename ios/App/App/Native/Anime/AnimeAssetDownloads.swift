@@ -104,8 +104,10 @@ final class AnimeAssetDownloads: NSObject, AVAssetDownloadDelegate, @unchecked S
     }
 
     private func send(_ event: String, _ data: [String: Any]) {
+        DownloadPulse.beat() // a sign of life for the screen-off downloads' stall check
         let target: PluginEvents? = lock.withLock { sink }
         target?.send(event, data)
+        CoreTransferEvents.send("anime." + event, data) // the core's queue runs the episodes (screen off too)
     }
 
     // MARK: Control (any thread)

@@ -158,14 +158,16 @@ enum GalleryBackgroundEvents {
     }
 }
 
-/// Keeps the app running a little while a download is going when it is sent to the background (HLS pieces are
-/// fetched in the app; whole files and chunks carry on in the background session regardless).
+/// Keeps the app running while a download is going when it is sent to the background (HLS pieces are fetched in the
+/// app; whole files and chunks carry on in the background session regardless): DownloadKeepAlive keeps it running for
+/// as long as jobs run, and a background task is the extra safety (its expiry only ends the task, never a download).
 @MainActor
 enum GalleryDownloadHold {
     private static var task = UIBackgroundTaskIdentifier.invalid
     private static var watching = false
 
     nonisolated static func set(_ on: Bool) {
+        DownloadKeepAlive.setActive(DownloadKeepAlive.transfers, on)
         DispatchQueue.main.async { MainActor.assumeIsolated { on ? start() : stop() } }
     }
 

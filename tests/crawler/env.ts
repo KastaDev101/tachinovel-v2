@@ -20,7 +20,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { webkit, type Browser, type BrowserContext, type Page } from 'playwright-core';
-import type { NativeUiApi } from '../../src/core/native-api.ts';
+import type { NativeTransfers, NativeUiApi } from '../../src/core/native-api.ts';
 import { startCoreInVm, type CoreHarness } from '../helpers/native-mock.ts';
 import { headersScript, nativeBridgeJs } from '../helpers/pc-shell.ts';
 
@@ -90,6 +90,12 @@ export interface EnvOptions {
    * caches (WebKit's disk cache, the tile relay's disk cache): Playwright's routing turns the page's own cache off.
    */
   imageCache?: boolean;
+  /**
+   * The app build where the core drives the gallery downloader itself (`__native.transfers`, screen-off downloads):
+   * ERO's queue runs in the core and the page only shows it. Its native calls go through the same TachiNative answers
+   * (nativeHook first, then the mock), recorded in `coreTransferCalls`.
+   */
+  coreDownloads?: boolean;
 }
 
 /** In-page Date/Math.random determinism (also used in the core's vm context). */
@@ -302,6 +308,7 @@ export class CrawlEnv {
       ...(this.opts.latency ? { network: { latencyFor: (req: { url: string }) => this.opts.latency?.(req.url) ?? 0 } } : {}),
       deferEvaluate: true,
       ui: this.nativeUiOverrides(),
+      ...(this.opts.coreDownloads ? { transfers: this.coreTransfers() } : {}),
       onEmit: (event, payload) => {
         const id = this.listeners.get('Core:event');
         if (id) this.fromNative({ callbackId: id, pluginId: 'Core', methodName: 'addListener', success: true, data: { event, payload }, save: true });
@@ -318,6 +325,44 @@ export class CrawlEnv {
   emitPluginEvent(plugin: string, event: string, data: Record<string, unknown>): void {
     const id = this.listeners.get(`${plugin}:${event}`);
     if (id) this.fromNative({ callbackId: id, pluginId: plugin, methodName: 'addListener', success: true, data, save: true });
+    // The core hears the downloader's events too (CoreTransferEvents.send beside the plugin's own send).
+    const coreEvent = plugin === 'TachiNative' ? { galleryDownloadProgress: 'progress', galleryDownloadCancelled: 'cancelled', galleryPowerState: 'power' }[event] : undefined;
+    if (coreEvent) this.coreTransferListener?.(coreEvent, JSON.stringify(data));
+  }
+
+  /** Native gallery calls the core made (coreDownloads). */
+  coreTransferCalls: { method: string; options: Record<string, unknown> }[] = [];
+  private coreTransferListener: ((event: string, json: string) => void) | null = null;
+
+  /** `__native.transfers` for the core, answered like the page's TachiNative calls (nativeHook, then the mock). */
+  private coreTransfers(): NativeTransfers {
+    const ask = (method: string, o: Record<string, unknown>): Promise<unknown> => {
+      this.coreTransferCalls.push({ method, options: o });
+      return this.nativeHook?.('TachiNative', method, o) ?? Promise.resolve(this.pluginReply('TachiNative', method, o));
+    };
+    const answer = <T>(p: Promise<unknown>, cb: (error: string | null, result: T | null) => void, map: (r: unknown) => T): void => {
+      p.then(
+        (r) => cb(null, map(r)),
+        (err: unknown) => {
+          const e = err as { message?: unknown; code?: unknown } | null;
+          cb(JSON.stringify({ message: String(e?.message ?? err), code: typeof e?.code === 'string' ? e.code : 'NATIVE' }), null);
+        },
+      );
+    };
+    const obj = (r: unknown): Record<string, unknown> => (r && typeof r === 'object' ? (r as Record<string, unknown>) : {});
+    return {
+      files: (json, cb) => answer(ask('downloadFiles', JSON.parse(json) as Record<string, unknown>), cb, (r) => JSON.stringify(r)),
+      cancel: (id, keep, cb) => answer(ask('cancelDownload', { id, keep }), cb, () => !keep),
+      status: (id, cb) =>
+        answer(ask('downloadStatus', { id }), cb, (r) => JSON.stringify(typeof obj(r).active === 'boolean' ? r : { active: false, done: 0, total: 0, fraction: 0, files: [] })),
+      active: (cb) => answer(ask('activeDownloads', {}), cb, (r) => JSON.stringify(Array.isArray(obj(r).ids) ? obj(r).ids : [])),
+      videoInfo: (id, name, cb) => answer(ask('videoInfo', { id, name }), cb, (r) => JSON.stringify(typeof obj(r).width === 'number' ? r : null)),
+      power: (cb) => setImmediate(() => cb(null, JSON.stringify({ thermal: 'nominal', lowPower: false, cellular: false, networkKnown: true, constrained: false }))),
+      inForeground: () => true,
+      listen: (cb) => {
+        this.coreTransferListener = cb;
+      },
+    };
   }
 
   /** Seed once (library, categories, history, updates, downloads), then snapshot the store. */

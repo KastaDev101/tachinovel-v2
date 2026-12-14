@@ -111,6 +111,8 @@
 		8A273A702691A0593A42FF25 /* GalleryDownloaderTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF3E20651C02DFAA2D6252E6 /* GalleryDownloaderTasks.swift */; };
 		89F8339E2BAA6B7C1FE7D9B7 /* GalleryRangedFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D9B1D2115BE212D1576976F /* GalleryRangedFile.swift */; };
 		71067CA5FBA24CA93FE74ED3 /* GalleryVideoQuality.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5125D6A581E510A6101091C4 /* GalleryVideoQuality.swift */; };
+		6AD3DEAC23C3417134E680C4 /* DownloadKeepAlive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 458410736462B22FAAB8ABC4 /* DownloadKeepAlive.swift */; };
+		D48304A7CB37F68B79B66793 /* NativeHostAPI+Transfers.swift in Sources */ = {isa = PBXBuildFile; fileRef = 445998CB3596E20E50B4E3C1 /* NativeHostAPI+Transfers.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -229,6 +231,8 @@
 		FF3E20651C02DFAA2D6252E6 /* GalleryDownloaderTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryDownloaderTasks.swift"; sourceTree = "<group>"; };
 		6D9B1D2115BE212D1576976F /* GalleryRangedFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryRangedFile.swift"; sourceTree = "<group>"; };
 		5125D6A581E510A6101091C4 /* GalleryVideoQuality.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryVideoQuality.swift"; sourceTree = "<group>"; };
+		458410736462B22FAAB8ABC4 /* DownloadKeepAlive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/DownloadKeepAlive.swift"; sourceTree = "<group>"; };
+		445998CB3596E20E50B4E3C1 /* NativeHostAPI+Transfers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/NativeHostAPI+Transfers.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -384,6 +388,8 @@
 				FF3E20651C02DFAA2D6252E6 /* GalleryDownloaderTasks.swift */,
 				6D9B1D2115BE212D1576976F /* GalleryRangedFile.swift */,
 				5125D6A581E510A6101091C4 /* GalleryVideoQuality.swift */,
+				458410736462B22FAAB8ABC4 /* DownloadKeepAlive.swift */,
+				445998CB3596E20E50B4E3C1 /* NativeHostAPI+Transfers.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -605,6 +611,8 @@
 				8A273A702691A0593A42FF25 /* GalleryDownloaderTasks.swift in Sources */,
 				89F8339E2BAA6B7C1FE7D9B7 /* GalleryRangedFile.swift in Sources */,
 				71067CA5FBA24CA93FE74ED3 /* GalleryVideoQuality.swift in Sources */,
+				6AD3DEAC23C3417134E680C4 /* DownloadKeepAlive.swift in Sources */,
+				D48304A7CB37F68B79B66793 /* NativeHostAPI+Transfers.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

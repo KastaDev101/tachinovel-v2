@@ -23,14 +23,14 @@ import UniformTypeIdentifiers
 typealias JSVal = JavaScriptCore.JSValue
 
 final class NativeHostAPI {
-    private unowned let host: CoreHost
+    unowned let host: CoreHost
     private let launchReason: String
     private let http = NativeHTTP()
     /// Core-queue only.
     private var timers: [Int: DispatchWorkItem] = [:]
     private var nextTimer = 1
     /// Core-queue only. Set when Live Reload replaced this core (CoreHost.restart): nothing reaches its JS any more.
-    private var retired = false
+    private(set) var retired = false
 
     init(host: CoreHost, launchReason: String) {
         self.host = host
@@ -62,7 +62,7 @@ final class NativeHostAPI {
     }
 
     /// Invoke a JS callback `cb(error, result)` on the core queue.
-    private func reply(_ cb: JSVal, error: String?, result: Any? = nil) {
+    func reply(_ cb: JSVal, error: String?, result: Any? = nil) {
         nonisolated(unsafe) let api = self
         host.queue.async {
             guard !api.retired else { return }
@@ -88,6 +88,9 @@ final class NativeHostAPI {
         set(obj, "timers", timerObject(in: ctx))
         set(obj, "bundle", bundle(in: ctx))
         set(obj, "crypto", crypto(in: ctx))
+        set(obj, "downloads", downloads(in: ctx))
+        set(obj, "transfers", transfers(in: ctx))
+        set(obj, "animeTransfers", animeTransfers(in: ctx))
 
         let httpBlock: @convention(block) (String, JSVal) -> Void = { [self] json, cb in
             http.perform(json: json) { result in

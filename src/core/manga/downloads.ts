@@ -31,7 +31,7 @@ import type {
   MangaPage,
 } from './contract.ts';
 import { cleanSettings } from './download-settings.ts';
-import { NO_SPACE, NO_SPACE_MESSAGE, NO_SPACE_WAIT_MS } from '../download-codes.ts';
+import { FOREGROUND_ONLY, FOREGROUND_ONLY_MESSAGE, FOREGROUND_WAIT_MS, NO_SPACE, NO_SPACE_MESSAGE, NO_SPACE_WAIT_MS } from '../download-codes.ts';
 
 export { cleanSettings, DEFAULT_DOWNLOAD_SETTINGS } from './download-settings.ts';
 
@@ -85,6 +85,13 @@ export interface MangaDownloadsDeps {
   cap(sourceId: string): Promise<number>;
   /** The connections this source's chapter downloads share and its gap between requests (default 2 and none). */
   pace?(sourceId: string): Promise<{ connections: number; gapMs: number }>;
+  /**
+   * Chapters wait or download (true) or none do (false, also while Pause All is on); changes only. The app keeps
+   * running with the screen off while true (src/core/download-activity.ts, DownloadKeepAlive.swift).
+   */
+  busy?(active: boolean): void;
+  /** Steps that need the app on screen were refused since `mark` (src/core/downloads/foreground.ts). */
+  foreground?: { mark(): number; refusedSince(mark: number): boolean };
 }
 
 /** What the manga service asks of the downloads (chapter flags, library counts, offline lists, read/update hooks). */
@@ -212,6 +219,7 @@ export class MangaDownloads {
   private settingsValue: MangaDownloadSettings | null = null;
   private readonly plans = new Map<string, MangaDownloadPlan>();
   private lastProgressSave = 0;
+  private busyNow = false;
 
   constructor(d: MangaDownloadsDeps) {
     this.d = d;
@@ -235,6 +243,7 @@ export class MangaDownloads {
       const changed = this.rebuild(v);
       this.data = v;
       if (changed) void this.save();
+      else this.reportBusy();
       return v;
     })();
     return this.loading;
@@ -291,8 +300,19 @@ export class MangaDownloads {
     }
   }
 
-  /** Coalesced: the newest state wins, one write at a time. */
+  /** Tells the app whether chapters wait or download (deps.busy), on changes only. */
+  private reportBusy(): void {
+    const f = this.data;
+    if (!f || !this.d.busy) return;
+    const on = !f.paused && f.items.some((x) => x.status === 'queued' || x.status === 'running');
+    if (on === this.busyNow) return;
+    this.busyNow = on;
+    this.d.busy(on);
+  }
+
+  /** Coalesced: the newest state wins, one write at a time. Every change of the queue comes through here. */
   private save(): Promise<void> {
+    this.reportBusy();
     this.dirty = true;
     if (this.writing) return this.writing;
     this.writing = (async () => {
@@ -458,6 +478,7 @@ export class MangaDownloads {
     delete item.error;
     delete item.code;
     await this.save();
+    const mark = this.d.foreground?.mark() ?? 0;
     try {
       const plan = await this.prepare(item);
       if (!f.items.includes(item) || item.status !== 'running') return null;
@@ -466,8 +487,9 @@ export class MangaDownloads {
       return { item, plan: { ...plan, ...(await this.pace(item.sourceId)) } };
     } catch (err) {
       if (f.items.includes(item) && item.status === 'running') {
-        const code = (err as { code?: unknown }).code;
-        this.failed(item, err instanceof Error ? err.message : String(err), typeof code === 'string' ? code : 'PLUGIN');
+        // A page only the app on screen can load (a rendered or checked page while in the background): it waits.
+        const code = this.d.foreground?.refusedSince(mark) ? FOREGROUND_ONLY : (err as { code?: unknown }).code;
+        this.failed(item, code === FOREGROUND_ONLY ? FOREGROUND_ONLY_MESSAGE : err instanceof Error ? err.message : String(err), typeof code === 'string' ? code : 'PLUGIN');
         await this.save();
       }
       return null;
@@ -526,6 +548,14 @@ export class MangaDownloads {
       item.error = NO_SPACE_MESSAGE;
       item.code = code;
       item.retryAt = this.d.now() + NO_SPACE_WAIT_MS;
+      return;
+    }
+    if (code === FOREGROUND_ONLY) {
+      // A step only the app on screen can do: it waits for the app (wake), without using up a try.
+      item.status = 'queued';
+      item.error = FOREGROUND_ONLY_MESSAGE;
+      item.code = code;
+      item.retryAt = this.d.now() + FOREGROUND_WAIT_MS;
       return;
     }
     item.tries = (item.tries ?? 0) + 1;
@@ -674,6 +704,19 @@ export class MangaDownloads {
     }
     await this.save();
     return item;
+  }
+
+  /** The app is on screen again: chapters waiting for it go now. Returns how many. */
+  async wake(): Promise<number> {
+    const f = await this.load();
+    let n = 0;
+    for (const x of f.items) {
+      if (x.status !== 'queued' || x.code !== FOREGROUND_ONLY || !x.retryAt) continue;
+      delete x.retryAt;
+      n++;
+    }
+    if (n) await this.save();
+    return n;
   }
 
   /** `ids` omitted: pause everything (nothing new starts; running ones go back in line). Returns the ones that ran. */

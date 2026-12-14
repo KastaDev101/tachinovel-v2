@@ -1,6 +1,7 @@
 //
 //  NativeHostAPI+Bundle.swift — the stateless parts of `__native` (NativeHostAPI.swift): `bundle` (read-only core
-//  files and modules under public/core/ of the web bundle this launch runs) and `crypto` (web update signatures).
+//  files and modules under public/core/ of the web bundle this launch runs), `crypto` (web update signatures) and
+//  `downloads` (the core's queues say when they have work: DownloadKeepAlive.swift keeps the app running then).
 //  Split out so NativeHostAPI's class body stays under SwiftLint's type_body_length.
 //
 //  No `import Capacitor` here (JSValue name clash). JSVal = JavaScriptCore.JSValue.
@@ -69,6 +70,21 @@ extension NativeHostAPI {
         }
         set(o, "read", fn(read))
         set(o, "loadModule", fn(loadModule))
+        return o
+    }
+
+    // MARK: - Downloads (screen-off downloads, src/core/download-activity.ts)
+
+    func downloads(in ctx: JSContext) -> JSVal {
+        let o = JSVal(newObjectIn: ctx)!
+        let setActive: @convention(block) (String, JSVal) -> Void = { kind, active in
+            guard DownloadKeepAlive.coreKinds.contains(kind) else { return }
+            DownloadKeepAlive.setActive(kind, active.toBool())
+        }
+        set(o, "setActive", fn(setActive))
+        // A queue item moved (bytes, a saved page, a finished item): the keep-alive's stall check counts only these.
+        let progress: @convention(block) () -> Void = { DownloadPulse.beat() }
+        set(o, "progress", fn(progress))
         return o
     }
 }

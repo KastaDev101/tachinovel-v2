@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { bundledPath, EMBEDDED_ROOT_PREFIXES, startCoreInVm } from './helpers/native-mock.ts';
+import { mockTransfers } from './helpers/mock-transfers.ts';
 
 const root = path.resolve(import.meta.dirname, '..');
 const read = (rel: string): string => readFileSync(path.join(root, rel), 'utf8');
@@ -59,7 +60,8 @@ function interfaceMembers(src: string, name: string): string[] {
 }
 const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
 /** The `__native` object's Swift: NativeHostAPI.swift plus its extension file (bundle, crypto). */
-const hostApiSwift = (): string => `${read(`${NATIVE}/Core/NativeHostAPI.swift`)}\n${read(`${NATIVE}/Core/NativeHostAPI+Bundle.swift`)}`;
+const hostApiSwift = (): string =>
+  [`${NATIVE}/Core/NativeHostAPI.swift`, `${NATIVE}/Core/NativeHostAPI+Bundle.swift`, `${NATIVE}/Core/NativeHostAPI+Transfers.swift`].map(read).join('\n');
 
 describe('packed sources: where they are packed, read and found', () => {
   const bundledFn = braceBody(hostApiSwift(), hostApiSwift().indexOf('static func bundled('));
@@ -248,7 +250,7 @@ describe('the native host object: NativeHostAPI.swift vs the Node mock', () => {
     try {
       mkdirSync(path.join(www, 'core'));
       writeFileSync(path.join(www, 'core', 'core.js'), '/* nothing: only the host object is looked at */');
-      const core = startCoreInVm({ wwwDir: www, routes: {} });
+      const core = startCoreInVm({ wwwDir: www, routes: {}, ...mockTransfers() });
       const host = (core.context as { __native?: Record<string, unknown> }).__native as Record<string, unknown>;
       const compare = (label: string, swiftKeys: string[], mockKeys: string[]): void => {
         for (const k of mockKeys) expect(swiftKeys, `${label}.${k} is in the mock but not in Swift`).toContain(k);

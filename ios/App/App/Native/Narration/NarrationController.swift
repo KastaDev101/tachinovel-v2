@@ -1286,6 +1286,7 @@ final class NarrationController: NSObject, SpeechEngineDelegate, @unchecked Send
         if s != .loading { endTransition() }
         DrivePrep.shared.narrationChanged()
         VoiceRun.shared.narrationChanged(playing: s == .playing || s == .loading)
+        DownloadKeepAlive.narrationChanged(s == .playing || s == .loading ? .playing : s == .paused || s == .ended ? .holding : .off)
     }
 
     private func fail(_ message: String) {
@@ -1296,6 +1297,7 @@ final class NarrationController: NSObject, SpeechEngineDelegate, @unchecked Send
         endTransition()
         DrivePrep.shared.narrationChanged()
         VoiceRun.shared.narrationChanged(playing: false)
+        DownloadKeepAlive.narrationChanged(.off)
     }
 
     private func activateSession() {
