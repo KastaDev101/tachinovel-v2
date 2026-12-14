@@ -217,7 +217,7 @@ final class NativeHostAPI {
         set(o, "localRoot", host.localRoot.path)
         set(o, "syncedRoot", host.syncedRoot.map { $0.path as Any } ?? NSNull())
         set(o, "documentsRoot", host.documentsRoot.path)
-        set(o, "webBundle", WebBundle.current.id.map { $0 as Any } ?? NSNull())
+        set(o, "webBundle", WebBundle.runningId.map { $0 as Any } ?? NSNull())
         set(o, "launchReason", launchReason)
         return o
     }
@@ -427,6 +427,9 @@ final class NativeHostAPI {
             }
         }
         set(o, "quitApp", fn(quitApp))
+        // App Update › Update Now: switch to the staged web update without a relaunch ('' = switching, else why not).
+        let applyWebUpdate: @convention(block) (String) -> String = { id in WebBundle.switchNow(to: id) }
+        set(o, "applyWebUpdate", fn(applyWebUpdate))
         set(o, "share", fn(share))
         set(o, "shareFile", fn(shareFile))
         set(o, "shareImage", fn(shareImage))

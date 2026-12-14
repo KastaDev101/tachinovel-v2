@@ -256,7 +256,7 @@ describe('Live Reload: Swift side (static)', () => {
   });
 
   it('the UI and the core load from WebBundle.activeRoot; a new core retires the old JSContext', () => {
-    expect(read(`${NATIVE}/Core/WebBundle.swift`)).toContain('static var activeRoot: URL { LiveReload.activeRoot ?? current.root }');
+    expect(read(`${NATIVE}/Core/WebBundle.swift`)).toContain('static var activeRoot: URL { LiveReload.activeRoot ?? switched.bundle?.root ?? current.root }');
     expect(read(`${NATIVE}/Core/CoreHost.swift`)).toContain('let url = WebBundle.activeRoot.appendingPathComponent("core/core.js")');
     const api = read(`${NATIVE}/Core/NativeHostAPI.swift`);
     expect(read(`${NATIVE}/Core/NativeHostAPI+Bundle.swift`)).toContain('return WebBundle.activeRoot.appendingPathComponent("core", isDirectory: true)');

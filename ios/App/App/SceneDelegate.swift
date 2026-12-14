@@ -47,11 +47,19 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 /// tachinovel://open?plugin=<id>&novel=<path>[&chapter=<path>] (widget, Shortcuts, notifications) →
 /// the core's `app.openLink`, which emits v1's `app.deepLink` event to the UI.
 /// A .tnmodel opened with "Open in TachiNovel" (Files, share sheet) is Nephis's trained voice (NephisModelPack.swift).
+/// tachinovel://update-source?url=<the PC's update manifest> (tools/ota-lan.ts) → the core's `ota.setSource`, which asks
+/// the owner first and accepts only a home-network address (src/core/ota/lan.ts).
 enum DeepLinks {
     static func open(_ url: URL) {
         if NephisModelPack.handles(url) { return NephisModelPack.open(url) }
         // tachinovel://live?host=…&code=… from the PC's QR code (npm run dev:phone): Live Reload pairing.
         if LiveReload.handles(url) { return LiveReload.openLink(url) }
+        if url.scheme == "tachinovel" && url.host == "update-source" {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            guard let source = items.first(where: { $0.name == "url" })?.value, !source.isEmpty else { return }
+            CoreHost.shared.request("ota.setSource", args: ["url": source])
+            return
+        }
         guard url.scheme == "tachinovel", let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return }
         var args: [String: Any] = [:]
         for item in items {

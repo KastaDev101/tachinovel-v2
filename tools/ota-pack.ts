@@ -16,7 +16,8 @@ import { NATIVE_LEVEL } from '../src/core/ota/native-level.ts';
 import { canonicalJson, type Manifest, MANIFEST_FORMAT, PACK_FORMAT } from '../src/core/ota/ota.ts';
 import { OTA_PUBLIC_KEY } from '../src/core/ota/public-key.ts';
 
-export function packWww(www: string): { text: string; files: number } {
+/** Every file of a web build as UTF-8 text, by its path inside the build (sorted). */
+export function readWww(www: string): Record<string, string> {
   const files: Record<string, string> = {};
   const walk = (dir: string, rel: string): void => {
     for (const name of readdirSync(dir).sort()) {
@@ -28,7 +29,18 @@ export function packWww(www: string): { text: string; files: number } {
   };
   walk(www, '');
   if (!files['index.html'] || !files['core/core.js']) throw new Error(`${www} is not a web build (index.html, core/core.js)`);
-  return { text: JSON.stringify({ format: PACK_FORMAT, files }), files: Object.keys(files).length };
+  return files;
+}
+
+/** The pack text (what the manifest's SHA-256 and size are of). */
+export function packFiles(files: Record<string, string>): string {
+  if (!files['index.html'] || !files['core/core.js']) throw new Error('not a web build (index.html, core/core.js)');
+  return JSON.stringify({ format: PACK_FORMAT, files });
+}
+
+export function packWww(www: string): { text: string; files: number } {
+  const files = readWww(www);
+  return { text: packFiles(files), files: Object.keys(files).length };
 }
 
 export function signManifest(unsigned: Omit<Manifest, 'signature'>, privateKeyPem: string): Manifest {
@@ -48,7 +60,7 @@ export function verifiesWithAppKey(manifest: Manifest, publicKeyBase64: string =
 }
 
 export function buildUpdate(opts: { www: string; version: string; build: string; baseUrl: string; notes?: string; privateKeyPem: string }): { manifest: Manifest; pack: string; packName: string } {
-  const info = JSON.parse(readFileSync(path.join(opts.www, 'build-info.json'), 'utf8')) as { time: string; flavor: 'personal' | 'store' };
+  const info = JSON.parse(readFileSync(path.join(opts.www, 'build-info.json'), 'utf8')) as { time: string; flavor: 'personal' | 'store'; sourceId?: string };
   if (info.flavor !== 'personal') throw new Error('web updates are for the personal flavor only');
   const { text } = packWww(opts.www);
   const packName = `web-${opts.build}.json`;
@@ -67,6 +79,7 @@ export function buildUpdate(opts: { www: string; version: string; build: string;
       size: Buffer.byteLength(text, 'utf8'),
     },
     ...(opts.notes ? { notes: opts.notes.slice(0, 2000) } : {}),
+    ...(info.sourceId ? { sourceId: info.sourceId } : {}),
   };
   return { manifest: signManifest(unsigned, opts.privateKeyPem), pack: text, packName };
 }

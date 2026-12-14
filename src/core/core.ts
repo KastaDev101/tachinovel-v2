@@ -17,6 +17,7 @@ import { novelKeyString, type ChapterMeta } from '@v1/shared/contracts/domain.ts
 import type { MethodHandlers, RequestEnvelope, ResponseEnvelope } from '@v1/shared/contracts/protocol.ts';
 import { reportAutoDownloads } from './auto-audio.ts';
 import { deepLinkProblem } from './deep-link.ts';
+import { lanSourceLabel, lanSourceProblem, readPackedPrivateId } from './ota/lan.ts';
 import { createDownloadActivity, type DownloadKind, isDownloadKind, watchNovelDownloads } from './download-activity.ts';
 import { createAnimeTransfers, createTransfers } from './downloads/transfers.ts';
 import { createForegroundGuard } from './downloads/foreground.ts';
@@ -31,7 +32,8 @@ import { pcImport, validatePcDrop, type PcImportResult } from './narration/pc-vo
 import { pcSyncState, type PcSyncState } from './pc-sync.ts';
 import { type BrowserRenderResult, createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
-import { type CheckResult, Ota } from './ota/ota.ts';
+import { createLanPoller } from './ota/lan-poller.ts';
+import { type ApplyResult, type CheckResult, Ota } from './ota/ota.ts';
 import type { LikeEntry } from './media/taste.ts';
 import type { GroupKind, MediaFilters, MediaGroupRef, MediaPage, MediaPost, MediaPostDetail, MediaStream, PostFilter } from './media/contract.ts';
 import type { HomeKinds } from './media/home.ts';
@@ -159,6 +161,15 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'ota.check': { args: { force?: boolean } | undefined; result: CheckResult };
   /** Restart Now: the app closes itself (the next launch opens the staged update); false when native can't. */
   'ota.restart': { args: void; result: { quitting: boolean } };
+  /**
+   * tachinovel://update-source?url=… (SceneDelegate.swift): after the owner confirms, the PC's update manifest becomes
+   * the private update source (ota/lan.ts; device-only, never in backups). Refused unless it is a home-network address.
+   */
+  'ota.setSource': { args: { url: string }; result: { on: boolean } };
+  /** Private updates off (App Update › Turn Off Private Updates). */
+  'ota.lan': { args: { on: false }; result: { on: boolean } };
+  /** Update Now: switch to the staged update without a relaunch (WebBundle.swift), else it applies at the next launch. */
+  'ota.apply': { args: void; result: ApplyResult };
   /** Browse › Galleries (personal flavor, media/service.ts): installed media sources. */
   'media.sources': { args: void; result: MediaSourceInfo[] };
   /** The packed source pictures by source id (data: URLs), asked once per page load (sources carry `bundledIcon`). */
@@ -416,13 +427,36 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
 
   // Web updates: personal flavor only; the store flavor compiles all of it out (App Store rules).
   const ota =
-    __FLAVOR__ === 'personal' ? new Ota(host, platform, { flavor: __FLAVOR__, version: __BUILD_VERSION__, builtAt: __BUILD_TIME__, now: Date.now() }) : null;
-  if (ota) {
+    __FLAVOR__ === 'personal'
+      ? new Ota(host, platform, {
+          flavor: __FLAVOR__,
+          version: __BUILD_VERSION__,
+          builtAt: __BUILD_TIME__,
+          now: Date.now(),
+          sourceId: typeof __BUILD_SOURCE__ === 'string' ? __BUILD_SOURCE__ : '',
+          privateId: readPackedPrivateId((rel) => host.bundle.read(rel)),
+        })
+      : null;
+  // Private updates from the owner's PC (ota/lan-poller.ts): at launch, on every return to the app, every 15 s on screen.
+  const lanPoller =
+    __FLAVOR__ === 'personal' && ota
+    ? createLanPoller({
+        ota,
+        timers: host.timers,
+        inForeground: () => transfers?.inForeground() ?? true,
+        busy: () => downloadActivity.any(),
+        now: () => Date.now(),
+        emit: (event, payload) => host.emit(event, JSON.stringify(payload)),
+      })
+    : null;
+  if (ota && lanPoller) {
     try {
       ota.reconcile();
     } catch (err) {
       platform.log('warn', `Web update state: ${errorMessage(err)}`);
     }
+    if (host.info.launchReason === 'ui') lanPoller.start();
+    transfers?.on('foreground', () => lanPoller.foreground());
     // A quiet check once the app has settled (paced to every 6 h; a launch for background work skips it).
     if (host.info.launchReason === 'ui') host.timers.set(20_000, () => void ota.check({ now: Date.now() }));
   }
@@ -1314,14 +1348,54 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       return Promise.resolve({ kind });
     },
     'ota.status': () => Promise.resolve(ota ? ota.status() : null),
-    'ota.check': (args) =>
-      ota
-        ? ota.check({ force: args?.force === true, now: Date.now() })
-        : Promise.resolve({ status: 'not-configured' as const, message: 'Web updates are not part of this build.' }),
+    'ota.check': async (args) => {
+      if (!ota) return { status: 'not-configured' as const, message: 'Web updates are not part of this build.' };
+      // The PC first (seconds), then GitHub; whichever staged the newest bundle wins (ota.ts keeps only newer ones).
+      const lan = ota.lanConfigured ? await ota.checkLan({ now: Date.now() }) : null;
+      const github = await ota.check({ force: args?.force === true, now: Date.now() });
+      if (github.status === 'staged') return github;
+      if (lan?.status === 'staged') return lan;
+      return github.status === 'not-configured' && lan ? lan : github;
+    },
     'ota.restart': () => {
       if (typeof host.ui.quitApp !== 'function') return Promise.resolve({ quitting: false });
       host.ui.quitApp();
       return Promise.resolve({ quitting: true });
+    },
+    'ota.setSource': async (args) => {
+      if (!ota) throw Object.assign(new Error('Web updates are not part of this build.'), { code: 'UNAVAILABLE' });
+      const url = typeof args?.url === 'string' ? args.url : '';
+      const problem = lanSourceProblem(url);
+      if (problem) throw Object.assign(new Error(`Private updates: ${problem}`), { code: 'INVALID_ARGS' });
+      // A link can come from any app or page: the owner says yes first (a manifest still has to verify with the PC key).
+      const pick = await new Promise<number>((resolve) =>
+        host.ui.alert(
+          JSON.stringify({
+            title: 'Private Updates From Your PC?',
+            message: `TachiNovel will check your PC at ${lanSourceLabel(url) ?? '?'} for signed app updates while you are on home Wi-Fi. Only updates signed by your PC are installed. Turn it off any time in More › About › App Update.`,
+            actions: [{ title: 'Turn On', destructive: false }],
+            cancel: 'Cancel',
+          }),
+          (err, index) => resolve(err ? -1 : (index ?? -1)),
+        ),
+      );
+      if (pick !== 0) return { on: ota.lanConfigured };
+      ota.setLanSource(url);
+      lanPoller?.changed();
+      return { on: true };
+    },
+    'ota.lan': (args) => {
+      if (!ota) return Promise.resolve({ on: false });
+      if (args?.on === false) ota.clearLanSource();
+      lanPoller?.changed();
+      return Promise.resolve({ on: ota.lanConfigured });
+    },
+    'ota.apply': async () => {
+      if (!ota) return { switching: false, message: 'Web updates are not part of this build.' };
+      if (!ota.pending()) return { switching: false, message: 'No update is waiting.' };
+      // The switch restarts the core: write what this one holds first (WebBundle.swift also asks for app.background).
+      await app.flush().catch(() => undefined);
+      return ota.applyNow();
     },
   };
   const table: Record<string, AnyHandler | undefined> = { ...v1, ...(v2 as unknown as Record<string, AnyHandler>), ...backupCalls };

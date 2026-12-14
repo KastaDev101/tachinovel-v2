@@ -21,7 +21,7 @@
  *   default flavor: personal. --ads only valid with store. V1_ROOT=../tachinovel to use live v1 code.
  */
 import * as esbuild from 'esbuild';
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -164,6 +164,13 @@ export interface BuildInfo {
   flavor: Flavor;
   ads: boolean;
   v1: { root: string; hash: string };
+  /**
+   * Fingerprint of the code this build is made from (git blob ids of src/, vendor/, tools/ and the package files, the
+   * working tree's own for changed files): equal = the same code, whatever the build time. Web updates use it so a CI
+   * app file and a PC web update made from the same code don't update each other (src/core/ota/ota.ts). Missing
+   * without git.
+   */
+  sourceId?: string;
 }
 
 function git(cwd: string, args: string): string {
@@ -183,7 +190,58 @@ export function buildInfo(opts: BuildOptions): BuildInfo {
   const vendoredNote = path.join(v1, 'VENDORED.md');
   if (existsSync(vendoredNote)) v1Hash = /commit:\s*([0-9a-f]{7,40})/i.exec(readFileSync(vendoredNote, 'utf8'))?.[1]?.slice(0, 7) ?? 'vendored';
   else v1Hash = git(v1, 'rev-parse --short HEAD') + (git(v1, 'status --porcelain') ? '-dirty' : '');
-  return { version: pkg.version, hash, time: new Date().toISOString(), flavor: opts.flavor, ads: opts.ads, v1: { root: path.relative(root, v1) || '.', hash: v1Hash } };
+  const sourceId = sourceFingerprint();
+  return {
+    version: pkg.version,
+    hash,
+    time: new Date().toISOString(),
+    flavor: opts.flavor,
+    ads: opts.ads,
+    v1: { root: path.relative(root, v1) || '.', hash: v1Hash },
+    ...(sourceId ? { sourceId } : {}),
+  };
+}
+
+const SOURCE_PATHS = ['src', 'vendor', 'tools', 'package.json', 'package-lock.json'];
+
+/** `BuildInfo.sourceId`: sha256 over "<path> <blob id>" of every build input; read-only git (hash-object without -w). */
+export function sourceFingerprint(cwd: string = root): string | undefined {
+  const run = (args: string[], input?: string): string | null => {
+    try {
+      return execFileSync('git', args, { cwd, input, stdio: ['pipe', 'pipe', 'ignore'], maxBuffer: 64 << 20, windowsHide: true }).toString();
+    } catch {
+      return null;
+    }
+  };
+  const staged = run(['ls-files', '-s', '-z', '--', ...SOURCE_PATHS]);
+  const changes = run(['status', '--porcelain=v1', '-z', '-uall', '--', ...SOURCE_PATHS]);
+  if (staged === null || changes === null) return undefined;
+  const blobs = new Map<string, string>();
+  for (const entry of staged.split('\0')) {
+    const m = /^\d+ ([0-9a-f]{40,64}) \d\t(.+)$/.exec(entry);
+    if (m) blobs.set(m[2] as string, m[1] as string);
+  }
+  // Changed, added and untracked files: the blob id git would give the working copy (line endings normalized like a
+  // commit would); deleted ones drop out.
+  const fields = changes.split('\0');
+  const dirty: string[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const f = fields[i] as string;
+    if (f.length < 4) continue;
+    const code = f.slice(0, 2);
+    const file = f.slice(3);
+    if (code[0] === 'R' || code[0] === 'C') i++; // the next field is the old name
+    if (code.includes('D')) blobs.delete(file);
+    else dirty.push(file);
+  }
+  if (dirty.length) {
+    const ids = run(['hash-object', '--stdin-paths'], dirty.join('\n') + '\n');
+    if (ids === null) return undefined;
+    const lines = ids.trim().split(/\r?\n/);
+    dirty.forEach((file, i) => blobs.set(file, lines[i] ?? ''));
+  }
+  const text = [...blobs.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([p, id]) => `${p} ${id}`).join('\n');
+  return createHash('sha256').update(text).digest('hex').slice(0, 24);
 }
 
 function defines(info: BuildInfo, dev: boolean): Record<string, string> {
@@ -191,6 +249,7 @@ function defines(info: BuildInfo, dev: boolean): Record<string, string> {
     __BUILD_VERSION__: JSON.stringify(info.version),
     __BUILD_HASH__: JSON.stringify(info.hash),
     __BUILD_TIME__: JSON.stringify(info.time),
+    __BUILD_SOURCE__: JSON.stringify(info.sourceId ?? ''),
     __DEV_BUILD__: dev ? 'true' : 'false',
     __FLAVOR__: JSON.stringify(info.flavor),
     __ADS__: info.ads ? 'true' : 'false',

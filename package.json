@@ -26,6 +26,7 @@
     "crawl": "node tools/ui-crawler.ts",
     "crawl:app": "node tools/ui-crawler.ts --scheme=dark --workers=2 --sections=novels,manhwa,anime,ero,settings --max-states=400 --max-actions=6000 --max-minutes=60 --out=.cache/crawler-app --buttons",
     "dev:phone": "node tools/dev-phone.ts",
+    "ota:lan": "node tools/ota-lan.ts",
     "sweep:galleries": "node tools/gallery-sweep.ts",
     "bench:reels": "node tools/bench-reels.ts",
     "time:taps": "node tools/time-taps.ts",

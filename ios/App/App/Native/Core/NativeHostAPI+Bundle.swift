@@ -17,10 +17,10 @@ extension NativeHostAPI {
     /// core/ of the web bundle this launch runs (the app's, or a web update: WebBundle.swift).
     private static func bundled(_ rel: String) -> URL? {
         guard !rel.contains(".."), !rel.hasPrefix("/") else { return nil }
-        // Gallery, manga and anime sources packed into the app file on the PC: always the shipped copy (a web update
-        // doesn't carry them).
+        // Gallery, manga and anime sources packed into the app file on the PC: the shipped copy, unless the running web
+        // update is a PC one that carries them (WebBundle.packedSourcesRoot; GitHub updates never do).
         if rel.hasPrefix("media-sources/") || rel.hasPrefix("manga-sources/") || rel.hasPrefix("anime-sources/") {
-            return WebBundle.embeddedRoot.appendingPathComponent(rel)
+            return WebBundle.packedSourcesRoot(for: rel).appendingPathComponent(rel)
         }
         return WebBundle.activeRoot.appendingPathComponent("core", isDirectory: true).appendingPathComponent(rel)
     }

@@ -74,6 +74,12 @@ export interface NativeUiApi {
   /** Go to the home screen and end the app (App Update › Restart Now: the next launch opens the staged web
    * update). Absent before native level 2. */
   quitApp?(): void;
+  /**
+   * Switch to the staged web update `id` now, without a relaunch (WebBundle.swift): the core restarts and the page
+   * reloads from it, with the launch's health rules (an unconfirmed switch goes back to what ran before). Returns '' when
+   * the switch started, else why not (Live Reload running, not the staged bundle, not newer…). Absent in older builds.
+   */
+  applyWebUpdate?(id: string): string;
   /** JSON {text?, url?}. */
   share(optsJson: string, cb: NativeCallback<true>): void;
   shareFile(absPath: string, cb: NativeCallback<true>): void;

@@ -101,8 +101,8 @@ export interface CoreHarness {
 }
 
 /**
- * Folders NativeHostAPI.swift `bundled()` reads from the app file's own public/ root (sources packed on the PC; a web
- * update doesn't carry them). Everything else comes from public/core/. Checked against the Swift by
+ * Folders NativeHostAPI.swift `bundled()` reads from the app file's own public/ root (sources packed on the PC; a GitHub
+ * web update doesn't carry them, a PC one does: WebBundle.packedSourcesRoot). Everything else comes from public/core/. Checked against the Swift by
  * tests/native-contracts.test.ts.
  */
 export const EMBEDDED_ROOT_PREFIXES = ['media-sources/', 'manga-sources/', 'anime-sources/'] as const;

@@ -139,7 +139,7 @@ final class CoreHost {
         guard let code = try? String(contentsOf: url, encoding: .utf8) else {
             return failStartup("core/core.js is missing from the web bundle at \(url.path) (run npm run build && npx cap copy ios)")
         }
-        if let update = WebBundle.current.id { log.info("Running web update \(update, privacy: .public)") }
+        if let update = WebBundle.runningId { log.info("Running web update \(update, privacy: .public)") }
         _ = ctx.evaluateScript(code, withSourceURL: url)
         // core.js calls __native.register() synchronously at the end of its top level. If it didn't, the
         // script threw before getting there: fail fast with the exception instead of hanging every call.
