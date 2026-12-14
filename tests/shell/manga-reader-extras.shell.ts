@@ -3,7 +3,8 @@
  * contacted): webtoon auto-scroll (start, a real touchscreen tap pauses and it STAYS paused, a tap resumes, a held
  * finger holds it, scrolling yourself stops it, Stop), full screen (status bar hidden only while the bars are, back on
  * close), "just the story" with the bars hidden (nothing but the pages: no page number, blank chapter rows, no toasts,
- * no scroll indicator), the paged Scale modes, background and the opt-in page number.
+ * no scroll indicator), the paged Scale modes, background, the opt-in page number, and the top-bar series title that
+ * returns to the series page.
  * Screenshots: .cache/shell-shots/sections/manga-extras-<name>.png
  */
 import { mkdirSync } from 'node:fs';
@@ -268,6 +269,20 @@ describe('Manhwa reader extras (PC shell, demo sources)', () => {
     await expect.poll(async () => (await box()).w, { timeout: 3000 }).toBeLessThanOrEqual(vp.width + 1);
     await showBars();
     await reader().getByTestId('manga-mode-webtoon').click();
+  });
+
+  it('the series title in the top bar goes back to the series page (chapters, Add to Library), and back into the chapter', async () => {
+    await showBars();
+    await reader().getByTestId('manga-reader-series').click();
+    await reader().waitFor({ state: 'detached', timeout: 5000 });
+    await top().getByTestId('screen-manga-series').waitFor({ timeout: 5000 });
+    expect(await shell.page.locator('.nav-root > .layer').count()).toBeGreaterThan(0);
+    // Not opened on top of a second copy: the series page is the top layer, the reader is gone.
+    expect(await shell.page.getByTestId('screen-manga-reader').count()).toBe(0);
+    await top().getByTestId('manga-resume').click();
+    await reader().getByTestId('manga-webtoon').waitFor({ timeout: 5000 });
+    await reader().locator('img.mg-page').nth(2).waitFor({ timeout: 5000 });
+    await shell.page.waitForTimeout(600); // the push animation ends before the next test taps the page
   });
 
   it('full screen ends with the reader: hidden bars, then back brings the status bar and home indicator back', async () => {

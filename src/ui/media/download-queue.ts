@@ -444,6 +444,33 @@ export function retryFailedDownload(o: { id: string; sourceId: string; post: Med
   return add({ id: o.id, sourceId: o.sourceId, post: o.post, front: true });
 }
 
+/**
+ * Retry All (ERO › Downloads' failed list, Download Problems): every left-out post back in line, in the order given,
+ * each once (a post already in line, or listed twice, is not added again). Each try resumes what was saved natively
+ * (whole files and byte-range chunks are kept after a passing failure). One queue-log line per post.
+ */
+export function retryAllFailed(list: readonly { id: string; sourceId: string; post: MediaPost }[]): { added: number; queued: number; done: Promise<DlResult>[] } {
+  const seen = new Set<string>();
+  let added = 0;
+  let queued = 0;
+  const done: Promise<DlResult>[] = [];
+  for (const o of list) {
+    if (seen.has(o.id)) continue;
+    seen.add(o.id);
+    if (downloadQueue.has(o.id)) {
+      queued++;
+      continue;
+    }
+    const r = add({ id: o.id, sourceId: o.sourceId, post: o.post });
+    r.done.catch(() => undefined); // each outcome lands in Download Problems; nobody has to listen
+    done.push(r.done);
+    if (r.status === 'added') added++;
+    else queued++;
+    logQueue('dl', 'retry', o.id, 'Retry All: back in line');
+  }
+  return { added, queued, done };
+}
+
 export function downloadQueued(id: string): boolean {
   return downloadQueue.has(id);
 }

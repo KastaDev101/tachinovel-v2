@@ -541,6 +541,28 @@ describe('the app queue (native bridge faked)', () => {
     expect(readFileSync(path.join(process.cwd(), 'ios/App/App/Native/Shell/CorePlugin.swift'), 'utf8')).toContain('call.getString("site")');
   });
 
+  it('Retry All puts every left-out post back in line once (duplicates and posts already in line skipped), logged', async () => {
+    const { downloadQueue, retryAllFailed } = await import('../src/ui/media/download-queue.ts');
+    const { queueLog } = await import('../src/ui/media/queue-log.ts');
+    const sent: string[] = [];
+    native.downloadFiles.mockImplementation((o: Record<string, unknown>) => {
+      sent.push(String(o.id));
+      return Promise.resolve({ dir: `/d/${String(o.id)}`, files: [{ name: 'v01.mp4', path: '/x', bytes: 1 }] });
+    });
+    downloadQueue.start();
+    const list = [item('s1_ra'), item('s1_rb'), item('s1_ra')].map((x) => ({ id: x.id, sourceId: x.sourceId, post: x.post }));
+    const first = retryAllFailed(list);
+    expect(first.added).toBe(2);
+    // Tapped again while they are in line: nothing is added twice.
+    const again = retryAllFailed(list);
+    expect(again.added).toBe(0);
+    expect(again.queued).toBe(2);
+    await Promise.all(first.done);
+    expect(sent.filter((id) => id === 's1_ra')).toHaveLength(1);
+    expect(sent.filter((id) => id === 's1_rb')).toHaveLength(1);
+    expect(queueLog().filter((l) => /Retry All/.test(l.why)).map((l) => l.id).sort()).toEqual(['s1_ra', 's1_rb']);
+  });
+
   it('a download still running natively after a reload is adopted, not failed', async () => {
     const { downloadQueue, enqueueDownload } = await import('../src/ui/media/download-queue.ts');
     let call = 0;

@@ -15,6 +15,8 @@ final class GalleryActiveFile: @unchecked Sendable {
     let index: Int
     let spec: GalleryDownloadSpec
     var task: URLSessionDownloadTask?
+    /// `task`'s key in GalleryDownloader.byTask (GalleryDownloader.slot).
+    var taskSlot = 0
     var ranged: GalleryRangedFile?
     var hls: GalleryHLSTask?
     var fallback: GalleryHLSFallback?
@@ -158,13 +160,13 @@ enum GalleryBackgroundEvents {
     }
 }
 
-/// Keeps the app running while a download is going when it is sent to the background (HLS pieces are fetched in the
-/// app; whole files and chunks carry on in the background session regardless): DownloadKeepAlive keeps it running for
-/// as long as jobs run, and a background task is the extra safety (its expiry only ends the task, never a download).
+/// Keeps the app running while a download is going when it is sent to the background (HLS pieces and every request
+/// started in the background are fetched in the app; requests started on screen carry on in the background session
+/// regardless): DownloadKeepAlive keeps it running for as long as jobs run, and a background task is the extra
+/// safety (its expiry only ends the task, never a download).
 @MainActor
 enum GalleryDownloadHold {
     private static var task = UIBackgroundTaskIdentifier.invalid
-    private static var watching = false
 
     nonisolated static func set(_ on: Bool) {
         DownloadKeepAlive.setActive(DownloadKeepAlive.transfers, on)
@@ -172,11 +174,6 @@ enum GalleryDownloadHold {
     }
 
     private static func start() {
-        if !watching {
-            watching = true
-            let name = UIApplication.didEnterBackgroundNotification
-            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in GalleryDownloader.shared.enteredBackground() }
-        }
         guard task == .invalid else { return }
         task = UIApplication.shared.beginBackgroundTask(withName: "gallery-downloads") {
             Task { @MainActor in GalleryDownloadHold.stop() }

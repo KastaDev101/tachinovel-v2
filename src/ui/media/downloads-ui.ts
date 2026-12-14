@@ -8,7 +8,7 @@
 import { actionSheet } from '@v1/ui/state/actions.ts';
 import { confirmStep, esc, icon } from '../native/panel.ts';
 import { shortLabel } from './download-measure.ts';
-import { downloadQueue, setWifiOnly, wifiOnly } from './download-queue.ts';
+import { downloadQueue, setWifiOnly, wifiOnly, type DlRunning } from './download-queue.ts';
 
 /** The fields of a downloaded file the screen reads. */
 export interface DownloadFileInfo {
@@ -120,19 +120,48 @@ function downloadCardHtml(list: ShownDownload[]): string {
   const runRows = st.running
     .map(
       (r) =>
-        `<li><span>${esc(titleOf(r.item.id, r.item.post.title))}</span><em class="tn-m-dlpct">${Math.round(r.fraction * 100)}%</em><button type="button" data-dlq-remove="${esc(r.item.id)}" aria-label="Stop this download">${icon('xmark', 14)}</button><i class="tn-m-dlrow" style="width:${Math.round(r.fraction * 100)}%"></i></li>`,
+        `<li><span>${esc(titleOf(r.item.id, r.item.post.title))}</span><em class="tn-m-dlpct" data-dlq-phase="${esc(r.phase ?? 'download')}">${esc(phaseLabel(r.phase, r.until) ?? `${Math.round(r.fraction * 100)}%`)}</em><button type="button" data-dlq-remove="${esc(r.item.id)}" aria-label="Stop this download">${icon('xmark', 14)}</button><i class="tn-m-dlrow" style="width:${Math.round(r.fraction * 100)}%"></i></li>`,
     )
     .join('');
   const rows = st.waiting
     .slice(0, LINE_SHOWN)
     .map(
       (x) =>
-        `<li><span>${esc(titleOf(x.id, x.post.title))}</span><button type="button" data-dlq-front="${esc(x.id)}" aria-label="Move to front">${icon('arrow.up.to.line', 15)}</button><button type="button" data-dlq-remove="${esc(x.id)}" aria-label="Remove from downloads">${icon('xmark', 14)}</button></li>`,
+        `<li><span>${esc(titleOf(x.id, x.post.title))}</span>${x.retryAt && x.retryAt > Date.now() ? `<em class="tn-m-dlpct" data-dlq-retry-at>retry in ${esc(waitLabel(x.retryAt - Date.now()))}</em>` : ''}<button type="button" data-dlq-front="${esc(x.id)}" aria-label="Move to front">${icon('arrow.up.to.line', 15)}</button><button type="button" data-dlq-remove="${esc(x.id)}" aria-label="Remove from downloads">${icon('xmark', 14)}</button></li>`,
     )
     .join('');
   const more = st.waiting.length > LINE_SHOWN ? `<p>and ${st.waiting.length - LINE_SHOWN} more</p>` : '';
   const tip = wifiOnly() ? 'Several at once on Wi-Fi · keeps going on other screens' : 'Several at once · keeps going on other screens';
   return `<div class="tn-m-dlcard" data-dlq-card><div class="tn-m-dltop"><span>${head}</span><span class="tn-m-dlbtns" style="flex:none"><button type="button" class="btn alt" data-dlq-pause>${st.paused ? 'Resume' : 'Pause'}</button><button type="button" class="btn alt" data-dlq-stop>Stop All</button></span></div><div class="tn-m-dlbar"><i style="width:${st.paused ? 0 : pct}%"></i></div><ul class="tn-m-dlq">${runRows}${rows}</ul>${more}<p>${tip}</p></div>`;
+}
+
+/** A running post's step when it isn't moving bytes ("address", "site limit · 4 min"); null while downloading. */
+export function phaseLabel(phase: DlRunning['phase'], until?: number): string | null {
+  switch (phase) {
+    case 'start':
+      return 'starting';
+    case 'post':
+      return 'post page';
+    case 'address':
+      return 'address';
+    case 'site-wait':
+      return until && until > Date.now() ? `site limit · ${waitLabel(until - Date.now())}` : 'site limit';
+    case 'finishing':
+      return 'finishing';
+    case 'record':
+      return 'saving';
+    case 'download':
+    case undefined:
+      return null;
+  }
+}
+
+/** "40 s", "12 min", "1 h 5 min". */
+function waitLabel(ms: number): string {
+  const sec = Math.max(1, Math.round(ms / 1000));
+  if (sec < 60) return `${sec} s`;
+  const min = Math.round(sec / 60);
+  return min < 60 ? `${min} min` : `${Math.floor(min / 60)} h ${min % 60} min`;
 }
 
 /** "18 MB/s", "650 KB/s". */

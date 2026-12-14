@@ -2,7 +2,7 @@
 //  GalleryRangedFile.swift — a big video fetched as byte-range chunks over several connections (GalleryDownloader
 //  drives it; the chunk rules are GalleryDownloadPlan.swift). The first request asks for the first 1 MB: a 206 reply
 //  says the file's size and the other chunks start at once; a server without ranges answers 200 and that request is
-//  simply the whole file. Each chunk is a background download task, kept once saved as a hidden
+//  simply the whole file. Each chunk is a download task (GalleryDownloader picks its session), kept once saved as a hidden
 //  ".<name>.r<total>_<from>-<to>.chunk" file, so a cut-off download (a failure, a pause, the app closed) resumes from
 //  the chunks already there instead of from zero. When every byte is saved the chunks are joined, in order, into one
 //  hidden ".<name>.remux.stitch" file (swept if a run is cut off), checked (size, not a web page), renamed into place
@@ -20,11 +20,11 @@ final class GalleryRangedFile: @unchecked Sendable {
     var saved: [ClosedRange<Int64>] = []
     /// Ranges waiting to start, in file order.
     var pending: [ClosedRange<Int64>] = []
-    /// Chunks fetching now, by URLSession task id: the range, the task and the bytes it received.
+    /// Chunks fetching now, by task key (GalleryDownloader.slot): the range, the task and the bytes it received.
     var inFlight: [Int: ClosedRange<Int64>] = [:]
     var tasks: [Int: URLSessionDownloadTask] = [:]
     var received: [Int: Int64] = [:]
-    /// Task ids whose chunk file was saved (didFinishDownloadingTo); a task that ends without one is tried again.
+    /// Task keys whose chunk file was saved (didFinishDownloadingTo); a task that ends without one is tried again.
     var landed = Set<Int>()
     /// Tries per range (3 per chunk, then the download fails and the page's queue retries it later).
     var tries: [ClosedRange<Int64>: Int] = [:]
@@ -87,7 +87,8 @@ final class GalleryRangedFile: @unchecked Sendable {
     }
 
     /// Joins the chunks (they tile 0..<total) into `spec.name` in `dir`: written to a hidden ".remux." file first,
-    /// checked, renamed into place, retagged when asked; the chunks are deleted once the file is in place.
+    /// checked, renamed into place, retagged when asked. Each chunk is deleted as soon as it is copied (and written
+    /// through), so a multi-GB file needs about its own size plus one chunk free, not twice its size.
     static func stitch(_ parts: [ClosedRange<Int64>], total: Int64, spec: GalleryDownloadSpec, in dir: URL)
         -> Result<GalleryDownloadedFile, GalleryDownloadFailure> {
         let fm = FileManager.default
@@ -102,13 +103,16 @@ final class GalleryRangedFile: @unchecked Sendable {
             defer { try? writer.close() }
             for range in parts.sorted(by: { $0.lowerBound < $1.lowerBound }) {
                 let chunk = dir.appendingPathComponent(GalleryDownloadPlan.chunkName(spec.name, total: total, range), isDirectory: false)
-                let reader = try FileHandle(forReadingFrom: chunk)
-                defer { try? reader.close() }
-                while let data = try reader.read(upToCount: 4_194_304), !data.isEmpty {
-                    try writer.write(contentsOf: data)
+                do {
+                    let reader = try FileHandle(forReadingFrom: chunk)
+                    defer { try? reader.close() }
+                    while let data = try reader.read(upToCount: 4_194_304), !data.isEmpty {
+                        try writer.write(contentsOf: data)
+                    }
                 }
+                try writer.synchronize()
+                try? fm.removeItem(at: chunk)
             }
-            try writer.synchronize()
         } catch {
             try? fm.removeItem(at: out)
             return .failure(GalleryDownloadFailure.saveFailed("\(spec.name): could not be saved (\(error.localizedDescription))", error))

@@ -30,6 +30,9 @@ struct GalleryDownloadStatus: Sendable {
     /// Expected, not skipped and not on disk.
     let missing: Int
     let files: [GalleryDownloadedFile]
+    /// Bytes this run has so far (finished files + what the running ones received): the page's stall check compares
+    /// two readings, and a fraction alone moves too little on a multi-GB file over slow Wi-Fi to tell.
+    var bytes: Int64 = 0
 }
 
 /// The files already in a folder: the complete ones (kept and skipped) and the ones that must be downloaded again.

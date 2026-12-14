@@ -132,7 +132,8 @@ describe('the queue records its failures', () => {
     expect(seen.map((x) => x.final)).toEqual([false, false, true]);
     const list = probs.downloadProblems();
     expect(list).toHaveLength(3);
-    expect(list[0]?.detail).toEqual({ step: 'check copy', kind: 'hls-fmp4', route: 'in-app', 'page.step': 'native download', streams: 'hls ×1' });
+    // The native detail and the page step, plus the phase the try was in (download-queue.ts withPhase).
+    expect(list[0]?.detail).toEqual({ step: 'check copy', kind: 'hls-fmp4', route: 'in-app', 'page.step': 'native download', streams: 'hls ×1', phase: 'downloading · no data yet', 'phase.for': '0 s' });
     expect(probs.failedDownloads().map((x) => x.id)).toEqual(['site3_123']);
   });
 

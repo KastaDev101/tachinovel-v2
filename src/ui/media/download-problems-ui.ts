@@ -2,9 +2,9 @@
  * The screens for ERO's Download Problems (download-problems.ts):
  *  - the toast a failed download shows: it stays 10 s and a tap on it (or Details) opens what went wrong;
  *  - ERO › Downloads' "Couldn't Download" list: each post left out after its tries, with its reason, Retry,
- *    Details and Remove;
- *  - Settings › ERO › Download Problems: every failure (newest first) with its full detail, Copy Details, Copy All
- *    and Clear.
+ *    Details and Remove, and Retry All;
+ *  - Settings › ERO › Download Problems: every failure (newest first) with its full detail, Copy Details, Copy All,
+ *    Retry All (the posts left out) and Clear.
  * Copying goes to the clipboard only (no share sheet anywhere in the app).
  */
 import { expire, showToast, toasts, undoToast } from '@v1/ui/state/toast.ts';
@@ -97,7 +97,8 @@ export function failedSectionHtml(list: DownloadProblem[]): string {
       return `<div class="row" data-dl-failed-row="${esc(p.key)}" style="align-items:flex-start">${icon('exclamationmark.triangle', 20, 'warn')}<span style="flex:1;min-width:0"><span style="display:block;font-weight:600" class="ellipsis">${esc(p.title || 'Untitled post')}</span><span style="display:block;margin-top:2px">${esc(p.message)}</span>${where ? `<span style="${SUB}">${esc(where)}</span>` : ''}<span style="${SUB}">${esc(problemWhen(p.at))}${p.tries ? ` · after ${p.tries} ${p.tries === 1 ? 'try' : 'tries'}` : ''}</span><span style="display:flex;gap:18px;margin-top:8px"><button type="button" class="link" data-dl-retry="${esc(p.key)}">Retry</button><button type="button" class="link" data-dl-why="${esc(p.key)}">Details</button><button type="button" class="link" data-dl-dismiss="${esc(p.key)}">Remove</button></span></span></div>`;
     })
     .join('');
-  return `<div class="sec" style="padding-left:0" data-testid="dl-failed-head">Couldn’t Download · ${list.length}</div><div class="card" data-testid="dl-failed">${rows}</div>`;
+  const all = list.length > 1 ? `<button type="button" class="link" data-dl-retryall>Retry All</button>` : '';
+  return `<div class="sec" style="padding-left:0;display:flex;align-items:center;gap:12px" data-testid="dl-failed-head"><span style="flex:1">Couldn’t Download · ${list.length}</span>${all}</div><div class="card" data-testid="dl-failed">${rows}</div>`;
 }
 
 /** One record's full detail (the Download Problems row, opened). */
@@ -109,8 +110,9 @@ export function problemDetailHtml(p: DownloadProblem): string {
 }
 
 /** Settings › ERO › Download Problems: every record, newest first; `open` = the keys shown with their detail. */
-export function problemListHtml(list: DownloadProblem[], open: ReadonlySet<string>): string {
-  return `<div class="sec" style="padding-left:0;display:flex;align-items:center;gap:12px"><span style="flex:1">${list.length} recent</span><button type="button" class="link" data-pcopyall>Copy All</button></div><div class="card" data-testid="dl-problems">${list
+export function problemListHtml(list: DownloadProblem[], open: ReadonlySet<string>, leftOut = 0): string {
+  const all = leftOut > 0 ? `<button type="button" class="link" data-pretryall>Retry ${leftOut === 1 ? 'Left-Out Post' : `All ${leftOut} Left Out`}</button>` : '';
+  return `<div class="sec" style="padding-left:0;display:flex;align-items:center;gap:12px"><span style="flex:1">${list.length} recent</span>${all}<button type="button" class="link" data-pcopyall>Copy All</button></div><div class="card" data-testid="dl-problems">${list
     .map((p) => {
       const where = problemSummary(p);
       const shown = open.has(p.key);

@@ -33,7 +33,7 @@ import { eroPlayerScript } from '../ero-player/lazy.ts';
 import type { EroPlayerUi } from '../ero-player/entry.ts';
 import { bufferedAhead, guardStarvation, type StarveGuard } from './starve-guard.ts';
 import { startDownloadsCleanup } from './download-measure.ts';
-import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownloadFinished, onDownloadMeasured, retryFailedDownload, watchDownload } from './download-queue.ts';
+import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownloadFinished, onDownloadMeasured, retryAllFailed, retryFailedDownload, watchDownload } from './download-queue.ts';
 import { clearDownloadProblems, dismissFailed, downloadProblems, failedDownloads, findProblem, PROBLEMS_CHANGED, problemDetailOf, problemsText, recordDownloadProblem } from './download-problems.ts';
 import { closeProblemToast, copyToClipboard, failedSectionHtml, problemListHtml, problemText, problemToast } from './download-problems-ui.ts';
 import { decorateTile, type DownloadFileInfo, drawCard, ensureDownloadsStyle, headHtml, wireHead, wireLongPress } from './downloads-ui.ts';
@@ -4627,6 +4627,21 @@ export function openVideoDiagnostics(): Panel {
   return p;
 }
 
+/**
+ * Retry All: every post left out after its tries (failedDownloads: not saved since, not in line, not removed) back in
+ * line at once, deduped; one toast (no toast per post: each outcome lands in Download Problems).
+ */
+function retryAllProblems(after?: () => void): void {
+  const list = failedDownloads().flatMap((p) => (p.post ? [{ id: p.id, sourceId: p.sourceId, post: p.post }] : []));
+  if (!list.length) return;
+  const r = retryAllFailed(list);
+  toast(r.added ? `Trying ${r.added} again · in ERO › Downloads` : 'Already in line');
+  for (const d of r.done) void d.then(() => {
+    for (const w of downloadWatchers) w();
+  }, () => undefined);
+  after?.();
+}
+
 /** Retry a failed post from Download Problems or Downloads: back in line (first), with the toast for its outcome. */
 function retryProblem(key: string, after?: () => void): void {
   const rec = findProblem(key);
@@ -4661,7 +4676,7 @@ export function openDownloadProblems(focus?: string): Panel {
     const list = downloadProblems();
     p.right.innerHTML = list.length ? '<button type="button" data-pclear>Clear</button>' : '';
     p.body.innerHTML = list.length
-      ? problemListHtml(list, open)
+      ? problemListHtml(list, open, failedDownloads().filter((x) => !downloadQueued(x.id)).length)
       : emptyHtml('No Problems', 'Downloads that failed, and videos left out of a download, are listed here with what went wrong.');
     const row = focus ? [...p.body.querySelectorAll<HTMLElement>('[data-prob]')].find((r) => r.dataset.prob === focus) : undefined;
     row?.scrollIntoView({ block: 'center' });
@@ -4694,6 +4709,10 @@ export function openDownloadProblems(focus?: string): Panel {
     const copy = findProblem(t.closest<HTMLElement>('[data-prob-copy]')?.dataset.probCopy ?? '');
     if (copy) {
       void copyToClipboard(problemText(copy)).then((ok) => toast(ok ? 'Copied' : 'Couldn’t copy', !ok));
+      return;
+    }
+    if (t.closest('[data-pretryall]')) {
+      retryAllProblems(draw);
       return;
     }
     const retry = t.closest<HTMLElement>('[data-prob-retry]')?.dataset.probRetry;
@@ -4857,6 +4876,10 @@ export function openDownloads(): Panel {
   window.addEventListener(PROBLEMS_CHANGED, onProblems);
   p.onClose(() => window.removeEventListener(PROBLEMS_CHANGED, onProblems));
   failedHost.addEventListener('click', (ev) => {
+    if ((ev.target as Element).closest('[data-dl-retryall]')) {
+      retryAllProblems(drawFailed);
+      return;
+    }
     const btn = (ev.target as Element).closest<HTMLElement>('[data-dl-retry],[data-dl-why],[data-dl-dismiss]');
     const rec = findProblem(btn?.dataset.dlRetry ?? btn?.dataset.dlWhy ?? btn?.dataset.dlDismiss ?? '');
     if (!btn || !rec) return;

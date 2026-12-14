@@ -40,8 +40,8 @@ extension GalleryDownloader {
         _ = try? GalleryDownloadStore.place(location, response: task.response, into: dir, spec: spec)
     }
 
-    private func activeFile(_ task: URLSessionTask) -> (GalleryTaskRef, GalleryActiveFile)? {
-        guard let ref = byTask[task.taskIdentifier], jobs[ref.job.id] === ref.job, let file = ref.job.active[ref.index] else { return nil }
+    private func activeFile(_ key: Int) -> (GalleryTaskRef, GalleryActiveFile)? {
+        guard let ref = byTask[key], jobs[ref.job.id] === ref.job, let file = ref.job.active[ref.index] else { return nil }
         return (ref, file)
     }
 
@@ -110,11 +110,12 @@ extension GalleryDownloader {
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
                     totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard case let (ref, file)? = activeFile(downloadTask), file.failure == nil else { return }
+        let key = slot(downloadTask, session)
+        guard case let (ref, file)? = activeFile(key), file.failure == nil else { return }
         let job = ref.job
         let name = file.spec.name
         if ref.range != nil, let ranged = file.ranged {
-            return chunkData(job, file, ranged, downloadTask, totalBytesWritten)
+            return chunkData(job, file, ranged, downloadTask, key, totalBytesWritten)
         }
         if let http = downloadTask.response as? HTTPURLResponse, !(200 ... 299).contains(http.statusCode) {
             let status = http.statusCode
@@ -142,12 +143,11 @@ extension GalleryDownloader {
     /// A chunk's bytes: its first reply says the file's size (the other chunks start then) or, with a 200 to the very
     /// first chunk, that this server has no ranges: that request is then simply the whole file.
     private func chunkData(_ job: GalleryDownloadJob, _ file: GalleryActiveFile, _ ranged: GalleryRangedFile,
-                           _ task: URLSessionDownloadTask, _ written: Int64) {
-        let id = task.taskIdentifier
+                           _ task: URLSessionDownloadTask, _ id: Int, _ written: Int64) {
         let name = file.spec.name
         guard let http = task.response as? HTTPURLResponse else { return }
         if http.statusCode == 200, ranged.total == nil {
-            toWhole(job, file, task)
+            toWhole(job, file, task, id)
             file.bytes = written
             return emit(job, force: false)
         }
@@ -190,8 +190,8 @@ extension GalleryDownloader {
                           _ dir: URL) -> GalleryDownloadFailure? {
         let name = file.spec.name
         if reply.total > GalleryDownloadStore.maxFileBytes { return GalleryDownloadStore.tooLarge(name) }
-        // The chunks and the joined copy sit side by side until the join ends: twice the file.
-        if let full = GalleryDownloadStore.spaceCheck(name, needed: reply.total * 2, in: dir) { return full }
+        // The join deletes each chunk once it is copied: the file plus one chunk (GalleryRangedFile.stitch).
+        if let full = GalleryDownloadStore.spaceCheck(name, needed: reply.total + GalleryDownloadPlan.maxChunkBytes, in: dir) { return full }
         if http?.mimeType?.lowercased() == "text/html" {
             return GalleryDownloadFailure(message: "\(name): the server sent a web page instead of the file", code: "HTML")
         }
@@ -203,23 +203,29 @@ extension GalleryDownloader {
     }
 
     /// No byte ranges on this server (a 200 to the first chunk): that request is the whole file.
-    private func toWhole(_ job: GalleryDownloadJob, _ file: GalleryActiveFile, _ task: URLSessionDownloadTask) {
+    private func toWhole(_ job: GalleryDownloadJob, _ file: GalleryActiveFile, _ task: URLSessionDownloadTask, _ key: Int) {
         file.ranged = nil
         file.task = task
-        byTask[task.taskIdentifier] = GalleryTaskRef(job: job, index: file.index, range: nil)
+        file.taskSlot = key
+        byTask[key] = GalleryTaskRef(job: job, index: file.index, range: nil)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
         // The temporary file is deleted when this returns: it is moved into place here.
-        guard case let (ref, file)? = activeFile(downloadTask) else { return placeOrphan(downloadTask, at: location) }
+        let key = slot(downloadTask, session)
+        guard case let (ref, file)? = activeFile(key) else {
+            // Only the background session outlives a run of the app (an in-app task's file has no job left to take it).
+            if session !== liveSession { placeOrphan(downloadTask, at: location) }
+            return
+        }
         guard file.failure == nil else { return }
         let spec = file.spec
         if ref.range != nil, let ranged = file.ranged {
             let http = downloadTask.response as? HTTPURLResponse
             if http?.statusCode == 200, ranged.total == nil {
-                toWhole(ref.job, file, downloadTask)
+                toWhole(ref.job, file, downloadTask, key)
             } else {
-                return saveChunk(ref, file, ranged, downloadTask, location)
+                return saveChunk(ref, file, ranged, downloadTask, key, location)
             }
         }
         do {
@@ -233,10 +239,10 @@ extension GalleryDownloader {
 
     /// A chunk landed: kept as its hidden file when it is exactly the range its reply named (else it is tried again).
     private func saveChunk(_ ref: GalleryTaskRef, _ file: GalleryActiveFile, _ ranged: GalleryRangedFile,
-                           _ task: URLSessionDownloadTask, _ location: URL) {
+                           _ task: URLSessionDownloadTask, _ key: Int, _ location: URL) {
         let http = task.response as? HTTPURLResponse
         let reply = GalleryDownloadPlan.contentRange(http?.value(forHTTPHeaderField: "Content-Range"))
-        if ranged.total == nil, let reply, let failure = takeSize(file, ranged, task.taskIdentifier, reply, http, ref.job.dir) {
+        if ranged.total == nil, let reply, let failure = takeSize(file, ranged, key, reply, http, ref.job.dir) {
             file.failure = failure
             return
         }
@@ -248,23 +254,24 @@ extension GalleryDownloader {
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.moveItem(at: location, to: dest)
             ranged.saved.append(range)
-            ranged.landed.insert(task.taskIdentifier)
+            ranged.landed.insert(key)
         } catch {
             file.failure = GalleryDownloadFailure.saveFailed("\(file.spec.name): could not be saved (\(error.localizedDescription))", error)
         }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-        guard case let (ref, file)? = activeFile(task) else {
-            byTask.removeValue(forKey: task.taskIdentifier)
+        let taskKey = slot(task, session)
+        guard case let (ref, file)? = activeFile(taskKey) else {
+            byTask.removeValue(forKey: taskKey)
             if let key = Self.key(task.taskDescription), orphans[key] === task { orphans.removeValue(forKey: key) }
             return
         }
-        byTask.removeValue(forKey: task.taskIdentifier)
+        byTask.removeValue(forKey: taskKey)
         let job = ref.job
         let name = file.spec.name
         if ref.range != nil, let ranged = file.ranged {
-            return chunkEnded(job, file, ranged, task, error)
+            return chunkEnded(job, file, ranged, taskKey, error)
         }
         file.task = nil
         if let failure = file.failure { return fail(job, failure, at: file.index) }
@@ -283,8 +290,7 @@ extension GalleryDownloader {
     /// a cut-off reply: 3 tries per chunk, 1 s and 2 s apart), or the download fails (an HTTP error, a 429 with the
     /// site's Retry-After for the page's queue: the saved chunks stay for the resume).
     private func chunkEnded(_ job: GalleryDownloadJob, _ file: GalleryActiveFile, _ ranged: GalleryRangedFile,
-                            _ task: URLSessionTask, _ error: (any Error)?) {
-        let id = task.taskIdentifier
+                            _ id: Int, _ error: (any Error)?) {
         let range = ranged.inFlight.removeValue(forKey: id)
         ranged.tasks.removeValue(forKey: id)
         ranged.received.removeValue(forKey: id)

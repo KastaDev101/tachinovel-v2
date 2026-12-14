@@ -13,10 +13,21 @@
  *    (3 on cellular, 2 on a hot phone); "Wi-Fi only" (default) holds new starts on cellular;
  *  - the mix: one large post always running (the largest first), small ones beside it so progress shows.
  *
- * Per post: up to 3 tries with a growing pause; a minute without progress (the watchdog) stops that try; a post that
- * fails 3 times is skipped with its reason, and the queue goes on. A full iPhone (NO_SPACE) or a step that needs the
- * app on screen (FOREGROUND_ONLY: a site's own page render while the app is in the background) waits without using
- * up a try. Native side: GalleryDownloader.swift (files already saved are kept and skipped, so a retry resumes).
+ * Per post: up to 3 tries with a growing pause; a post that fails 3 times is skipped with its reason, and the queue
+ * goes on. A full iPhone (NO_SPACE) or a step that needs the app on screen (FOREGROUND_ONLY: a site's own page render
+ * while the app is in the background) waits without using up a try. Native side: GalleryDownloader.swift (files and
+ * byte-range chunks already saved are kept, so a retry resumes).
+ *
+ * Phases (owner 2026-12-14: ~100 X downloads left out with WATCHDOG "No progress for a minute"): a try tells the queue
+ * what it is doing (RunControl.phase). Only 'download' (bytes moving) is judged by the no-progress watchdog (a minute,
+ * with the native side's second opinion; 5 minutes while the app is in the background, where iOS may hold a transfer
+ * back). The other phases are known waits with their own upper bound (PHASE_MAX_MS): getting the post page or the video
+ * address (their calls time out first), waiting out a site's rate-limit window (its known end + 30 s), finishing
+ * (checking / rewriting a saved file, 45 min), recording. A site's "slow down" (429/503, an adapter's rate-limit error
+ * with its window's end) makes the whole source wait for that end and never uses a try (up to MAX_THROTTLES). A post
+ * whose 3 tries failed only for passing reasons (the watchdog, a timeout, the network, an expired address, a rate
+ * limit) is not left out: it waits ROUND_WAIT_MS (5, 15, 30, 60 min) and gets 3 more tries each time (4 more rounds),
+ * shown as "waiting to retry". Every failure records the phase it was in (Download Problems: `phase`, `phase.for`).
  *
  * No app imports beyond types and timers (injected), so tests drive it with fakes.
  */
@@ -48,6 +59,10 @@ export interface DlItem {
   throttles?: number;
   /** Waiting for the app to come back on screen (FOREGROUND_ONLY). Not kept across a restart. */
   waitsForApp?: boolean;
+  /** Rounds of 3 tries used up for passing reasons (watchdog, timeout, network, expired address, rate limit). Kept. */
+  rounds?: number;
+  /** The next round starts at this time (epoch ms): "waiting to retry". Kept across a restart. */
+  retryAt?: number;
 }
 export interface DlResult {
   skipped: number;
@@ -86,6 +101,9 @@ export class DlError extends Error {
   readonly code: string;
   readonly fatal: boolean;
   readonly detail: Record<string, string>;
+  /** A site's "slow down" with its window's end (ms from now), and why ('rate-limited'). */
+  retryAfterMs?: number;
+  reason?: string;
   constructor(message: string, code: string, fatal = false, detail: Record<string, string> = {}) {
     super(message);
     this.code = code;
@@ -95,9 +113,42 @@ export class DlError extends Error {
 }
 
 type AbortWhy = 'pause' | 'remove' | 'stop' | 'watchdog';
+
+/**
+ * What a try is doing. 'download' = bytes moving (the only phase the no-progress watchdog judges); the rest are known
+ * waits with their own upper bound (PHASE_MAX_MS). A try that never names a phase is judged as 'download' throughout.
+ */
+export type DlPhase = 'start' | 'site-wait' | 'post' | 'address' | 'download' | 'finishing' | 'record';
+
+/** How long the native side may report "every file saved, now checking" (format checks, a passthrough rewrite or a
+ *  re-encode of a long video: GalleryNormalize.swift) before the try is taken as stuck. */
+export const FINISHING_MAX_MS = 45 * 60_000;
+
+/** The longest a try may stay in each known-wait phase (its own calls time out well before: 20-60 s). */
+export const PHASE_MAX_MS: Record<Exclude<DlPhase, 'download'>, number> = {
+  start: 3 * 60_000,
+  'site-wait': 20 * 60_000,
+  post: 3 * 60_000,
+  address: 3 * 60_000,
+  finishing: FINISHING_MAX_MS,
+  record: 3 * 60_000,
+};
+
+/** No data for this long while the app is in the background (iOS may hold a transfer back for a while there). */
+export const HIDDEN_WATCHDOG_MS = 5 * 60_000;
+/** A site's "slow down" never uses a try, up to this many times per post (then it counts like any failure). */
+export const MAX_THROTTLES = 30;
+/** Pauses before each further round of 3 tries for a post that failed only for passing reasons. */
+export const ROUND_WAIT_MS: readonly number[] = [5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000];
+
 export interface RunControl {
   /** 0-1 over the post's files, and the bytes received so far for this try; also feeds the watchdog. */
   progress(fraction: number, bytes?: number): void;
+  /**
+   * What the try does now (a new phase starts its own clock). `until`: a known wait's end (site-wait: the rate
+   * window's reset). `http`: the last HTTP status seen, for the failure's record.
+   */
+  phase(p: DlPhase, info?: { until?: number; http?: number }): void;
   /** True once this try was given up (watchdog, pause, remove): stop before the next native call. */
   aborted(): boolean;
 }
@@ -113,6 +164,11 @@ export interface QueueDeps {
   discard(item: DlItem): Promise<void>;
   /** Second opinion before the watchdog fires: true when the native side still moves (events can be late). */
   moving?(item: DlItem): Promise<boolean>;
+  /**
+   * While true the app is in the background. Without `hiddenWatchdogMs` (the page: its timers sleep there) the
+   * watchdog doesn't judge; with it (the core: its timers run with the screen off) it judges with that longer limit.
+   */
+  hiddenWatchdogMs?: number;
   load(): Persisted | null;
   save(p: Persisted): void;
   log(kind: 'retry' | 'skip' | 'adopt' | 'watchdog' | 'cancel' | 'pause', id: string, why: string): void;
@@ -136,6 +192,8 @@ export interface QueueDeps {
   watchdogMs?: number;
   backoffMs?: readonly number[];
   maxTries?: number;
+  /** Pauses before each further round of tries (passing failures); [] = none (left out after the first round). */
+  roundWaitMs?: readonly number[];
   /** Lanes to start with (3) and the throughput window (5 s). */
   startLanes?: number;
   windowMs?: number;
@@ -160,15 +218,32 @@ function isUnimplemented(err: unknown): boolean {
   return codeOf(err) === 'UNIMPLEMENTED' || /not implemented|unimplemented/i.test(messageOf(err));
 }
 
-/** A site said "slow down" (429 / 503): the host's lanes halve and it waits out Retry-After. */
+/**
+ * A site said "slow down": a 429 / 503, the runner's THROTTLED, or an adapter's own rate-limit error (reason
+ * 'rate-limited', e.g. the X adapter's spent operation window): the host's lanes halve and it waits out the end.
+ */
 export function isThrottle(err: unknown): boolean {
-  return /^(HTTP_429|HTTP_503|THROTTLED)$/.test(codeOf(err));
+  if (/^(HTTP_429|HTTP_503|THROTTLED)$/.test(codeOf(err))) return true;
+  return (err as { reason?: unknown } | null)?.reason === 'rate-limited';
 }
 
-/** Retry-After in ms from a failure's message ("retry after 30 s"), if it says. */
+/** The longest wait taken from a site (an X rate window is 15 min, clamped to 20 by its adapter). */
+const RETRY_AFTER_MAX_MS = 30 * 60_000;
+
+/** Retry-After in ms: a failure's own `retryAfterMs`, else its message ("retry after 30 s"), if it says. */
 export function retryAfterOf(err: unknown): number | undefined {
+  const own = (err as { retryAfterMs?: unknown } | null)?.retryAfterMs;
+  if (typeof own === 'number' && Number.isFinite(own) && own >= 0) return Math.min(RETRY_AFTER_MAX_MS, own);
   const m = /retry after (\d+(?:\.\d+)?) ?s/i.exec(messageOf(err));
-  return m ? Math.min(600_000, Number(m[1]) * 1000) : undefined;
+  return m ? Math.min(RETRY_AFTER_MAX_MS, Number(m[1]) * 1000) : undefined;
+}
+
+/**
+ * A failure that says nothing about the post itself, so it never leaves the post out for good: the watchdog, a
+ * timeout, the network, an expired or refused address (403 / 410: a fresh one is asked next try), a site's "slow down".
+ */
+export function isPassing(err: unknown): boolean {
+  return isThrottle(err) || /^(WATCHDOG|TIMEOUT|NETWORK|HTTP_403|HTTP_410|HTTP_408)$/.test(codeOf(err));
 }
 
 /** A post at or above this expected size counts as large (kept running one at a time, largest first). */
@@ -264,13 +339,72 @@ interface Run {
   bytes: number;
   startedAt: number;
   why: AbortWhy | null;
-  kill: ((why: AbortWhy) => void) | null;
+  kill: ((why: AbortWhy, message?: string) => void) | null;
+  phase: DlPhase;
+  phaseAt: number;
+  /** A known wait's end (site-wait). */
+  phaseUntil?: number;
+  /** When bytes last grew. */
+  dataAt: number;
+  /** The last HTTP status the try reported. */
+  http?: number;
+  /** (time, bytes) of the last ~15 s, for the speed. */
+  samples: [number, number][];
+  /** The app was in the background when the try failed. */
+  hidden?: boolean;
 }
 
 export interface DlRunning {
   item: DlItem;
   fraction: number;
   bytes: number;
+  /** What the try is doing now (the card shows "getting the address", "waiting for the site", …). */
+  phase?: DlPhase;
+  /** A known wait's end (site-wait). */
+  until?: number;
+}
+
+/** "812.4 MB", "1.92 GB". */
+function mb(n: number): string {
+  return n >= 1e9 ? `${(n / 1e9).toFixed(2)} GB` : `${(n / 1e6).toFixed(1)} MB`;
+}
+
+/** "45 s", "3 min". */
+function secs(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 120 ? `${s} s` : `${Math.round(s / 60)} min`;
+}
+
+const PHASE_WORDS: Record<DlPhase, string> = {
+  start: 'starting',
+  'site-wait': 'waiting for the site (rate limit)',
+  post: 'getting the post page',
+  address: 'getting the video address',
+  download: 'downloading',
+  finishing: 'finishing (checking the saved file)',
+  record: 'recording in Downloads',
+};
+
+/** Bytes per second over the run's recent samples. */
+function speedOf(run: Pick<Run, 'samples'>): number {
+  const a = run.samples[0];
+  const b = run.samples[run.samples.length - 1];
+  if (!a || !b || b[0] - a[0] < 1000) return 0;
+  return Math.max(0, ((b[1] - a[1]) * 1000) / (b[0] - a[0]));
+}
+
+/**
+ * Where a try was, for Download Problems and the queue log (technical, no content): "downloading 812.4 of ~4096.0 MB
+ * at 1.9 MB/s", "getting the video address", "waiting for the site (rate limit) · 4 min left".
+ */
+export function phaseLine(run: Pick<Run, 'phase' | 'phaseUntil' | 'bytes' | 'fraction' | 'samples'>, t: number): string {
+  const words = PHASE_WORDS[run.phase];
+  if (run.phase === 'site-wait' && run.phaseUntil) return `${words} · ${secs(Math.max(0, run.phaseUntil - t))} left`;
+  if (run.phase !== 'download') return words;
+  if (run.bytes <= 0) return `${words} · no data yet`;
+  const total = run.fraction > 0.002 ? run.bytes / run.fraction : 0;
+  const speed = speedOf(run);
+  return `${words} ${mb(run.bytes)}${total > run.bytes ? ` of ~${mb(total)}` : ''}${speed > 0 ? ` at ${speed >= 1e6 ? `${(speed / 1e6).toFixed(1)} MB/s` : `${Math.round(speed / 1e3)} KB/s`}` : ''}`;
 }
 
 export function createDownloadQueue(deps: QueueDeps) {
@@ -432,7 +566,9 @@ export function createDownloadQueue(deps: QueueDeps) {
   const attempt = (item: DlItem, run: Run): Promise<DlResult> =>
     new Promise<DlResult>((resolve, reject) => {
       let last = now();
+      let tickAt = last;
       let over = false;
+      let asking = false;
       const end = (): boolean => {
         if (over) return false;
         over = true;
@@ -440,43 +576,80 @@ export function createDownloadQueue(deps: QueueDeps) {
         run.kill = null;
         return true;
       };
-      run.kill = (why) => {
+      run.kill = (why, message) => {
         if (!end()) return;
-        reject(new DlError(why === 'watchdog' ? 'No progress for a minute' : 'Download stopped', why === 'watchdog' ? 'WATCHDOG' : 'ABORTED'));
+        reject(new DlError(why === 'watchdog' ? (message ?? 'No progress for a minute') : 'Download stopped', why === 'watchdog' ? 'WATCHDOG' : 'ABORTED'));
         void deps.abort(item, why).catch(() => undefined);
       };
-      const timer = every(
-        timers,
-        Math.max(250, Math.min(5000, watchdogMs / 4)),
-        () => {
+      const stuck = (message: string, log: string): void => {
+        deps.log('watchdog', item.id, log);
+        run.why = 'watchdog';
+        run.kill?.('watchdog', message);
+      };
+      const judge = (): void => {
+        if (over) return;
+        const t = now();
+        const gap = Math.max(0, t - tickAt);
+        tickAt = t;
+        const hidden = deps.hidden?.() === true;
+        run.hidden = hidden;
+        if (hidden && !deps.hiddenWatchdogMs) {
+          // The page's timers sleep in the background: never judge a try by time spent there.
+          last = t;
+          run.phaseAt += gap;
+          return;
+        }
+        if (run.phase !== 'download') {
+          // A known wait: judged by its own upper bound only (a rate window's end + 30 s, the calls' own timeouts …).
+          const max = PHASE_MAX_MS[run.phase];
+          const limit = run.phase === 'site-wait' && run.phaseUntil ? Math.min(max, Math.max(0, run.phaseUntil - run.phaseAt) + 30_000) : max;
+          if (t - run.phaseAt <= limit) return;
+          stuck(`Stuck ${secs(t - run.phaseAt)} ${PHASE_WORDS[run.phase]}`, `stuck ${secs(t - run.phaseAt)} ${PHASE_WORDS[run.phase]}`);
+          return;
+        }
+        const limit = hidden ? (deps.hiddenWatchdogMs ?? watchdogMs) : watchdogMs;
+        if (t - last < limit || asking) return;
+        asking = true;
+        const check = deps.moving ? deps.moving(item).catch(() => false) : Promise.resolve(false);
+        void check.then((moving) => {
+          asking = false;
           if (over) return;
-          if (deps.hidden?.()) {
-            last = now(); // timers sleep in the background: never judge a try by time spent there
+          if (moving) {
+            last = now();
             return;
           }
-          if (now() - last < watchdogMs) return;
-          const check = deps.moving ? deps.moving(item).catch(() => false) : Promise.resolve(false);
-          void check.then((moving) => {
-            if (over) return;
-            if (moving) {
-              last = now();
-              return;
-            }
-            deps.log('watchdog', item.id, 'no progress for a minute');
-            run.why = 'watchdog';
-            run.kill?.('watchdog');
-          });
-        },
-      );
+          const quiet = now() - run.dataAt;
+          stuck(
+            hidden ? `No data for ${secs(limit)} with the app in the background` : limit === 60_000 ? 'No progress for a minute' : `No progress for ${secs(limit)}`,
+            `no progress for ${secs(Math.min(quiet, now() - run.phaseAt))} ${phaseLine(run, now())}${hidden ? ' (app in the background)' : ''}`,
+          );
+        });
+      };
+      const timer = every(timers, Math.max(250, Math.min(5000, watchdogMs / 4)), judge);
       const ctl: RunControl = {
         progress: (f, bytes) => {
           if (over) return;
-          last = now();
+          const t = now();
+          last = t;
           run.fraction = Math.min(1, Math.max(0, f));
           if (typeof bytes === 'number' && bytes > run.bytes) {
             windowBytes += bytes - run.bytes;
             run.bytes = bytes;
+            run.dataAt = t;
+            run.samples.push([t, bytes]);
+            while (run.samples.length > 2 && t - (run.samples[0]?.[0] ?? t) > 15_000) run.samples.shift();
           }
+          changedSoon();
+        },
+        phase: (p, info) => {
+          if (over) return;
+          if (typeof info?.http === 'number') run.http = info.http;
+          if (p === run.phase && info?.until === run.phaseUntil) return;
+          const t = now();
+          run.phase = p;
+          run.phaseAt = t;
+          run.phaseUntil = info?.until;
+          last = t; // the new phase starts its own clock
           changedSoon();
         },
         aborted: () => over,
@@ -491,14 +664,41 @@ export function createDownloadQueue(deps: QueueDeps) {
       );
     });
 
+  /** The failure with where the try was (phase, time in it, bytes, speed, HTTP status) added to its detail. */
+  const withPhase = (err: unknown, run: Run): unknown => {
+    const t = now();
+    const extra: Record<string, string> = {
+      phase: phaseLine(run, t),
+      'phase.for': secs(t - run.phaseAt),
+      ...(run.bytes > 0 ? { 'try.bytes': String(run.bytes), 'try.lastData': `${secs(t - run.dataAt)} ago` } : {}),
+      ...(run.http ? { 'try.http': String(run.http) } : {}),
+      ...(run.hidden ? { 'app.background': 'yes' } : {}),
+      ...(run.item.rounds ? { round: String(run.item.rounds + 1) } : {}),
+    };
+    const e = err as { detail?: unknown; message?: unknown } | null;
+    const base = e && typeof e.detail === 'object' && e.detail ? (e.detail as Record<string, string>) : {};
+    const detail = { ...base };
+    for (const [k, v] of Object.entries(extra)) if (detail[k] === undefined) detail[k] = v;
+    if (err instanceof DlError) {
+      const out = new DlError(err.message, err.code, err.fatal, detail);
+      if (err.retryAfterMs !== undefined) out.retryAfterMs = err.retryAfterMs;
+      if (err.reason !== undefined) out.reason = err.reason;
+      return out;
+    }
+    if (err instanceof Error) return Object.assign(err, { detail });
+    return new DlError(messageOf(err), codeOf(err) || 'FAILED', false, detail);
+  };
+
   /** One try of one post; afterwards the post is done, skipped, waiting for a retry, or back in line (pause). */
   const runOne = async (item: DlItem): Promise<void> => {
-    const run: Run = { item, fraction: 0, bytes: 0, startedAt: now(), why: null, kill: null };
+    const t0 = now();
+    const run: Run = { item, fraction: 0, bytes: 0, startedAt: t0, why: null, kill: null, phase: 'download', phaseAt: t0, dataAt: t0, samples: [] };
     running.set(item.id, run);
     const host = hostOf(item.sourceId);
     host.inFlight++;
     item.front = false;
     item.tries++;
+    if (item.retryAt) delete item.retryAt;
     persist();
     ensureTicker();
     refreshBusy();
@@ -513,8 +713,9 @@ export function createDownloadQueue(deps: QueueDeps) {
       persist();
       settle(item.id, { ok: r });
       deps.finished?.(item, r);
-    } catch (err) {
+    } catch (raw) {
       const why = run.why;
+      const err = withPhase(raw, run);
       if (why === 'pause') {
         item.tries = Math.max(0, item.tries - 1); // a pause is not a failed try
         persist();
@@ -540,30 +741,44 @@ export function createDownloadQueue(deps: QueueDeps) {
         item.waitsForApp = true;
         deps.log('pause', item.id, messageOf(err));
         persist();
-      } else if (isThrottle(err) && (item.throttles ?? 0) < 2) {
-        // The site said slow down: not the post's fault, so no try is used (twice); the whole host waits.
+      } else if (isThrottle(err) && (item.throttles ?? 0) < MAX_THROTTLES) {
+        // The site said slow down (a 429, or its rate window is spent): not the post's fault, so no try is used; the
+        // whole source waits for the window's end, so the posts behind it never burn their tries on it either.
         windowErrors++;
         item.throttles = (item.throttles ?? 0) + 1;
         item.tries = Math.max(0, item.tries - 1);
         item.waitUntil = throttled(item.sourceId, err);
-        deps.log('pause', item.id, `${messageOf(err)}: that site gets fewer downloads at once for a while`);
+        deps.log('pause', item.id, `${messageOf(err)}: that site waits ${secs(item.waitUntil - now())} and gets fewer downloads at once for a while (${phaseLine(run, now())})`);
         persist();
       } else {
         const fatal = (err instanceof DlError && err.fatal) || isUnimplemented(err);
-        if (fatal || item.tries >= maxTries) {
+        const rounds = item.rounds ?? 0;
+        const roundWait = (deps.roundWaitMs ?? ROUND_WAIT_MS)[rounds];
+        if (!fatal && item.tries >= maxTries && isPassing(err) && roundWait !== undefined) {
+          // Every try failed for passing reasons only: not left out; another round of tries after a long pause.
+          windowErrors++;
+          item.rounds = rounds + 1;
+          item.tries = 0;
+          item.retryAt = now() + roundWait;
+          item.waitUntil = item.retryAt;
+          deps.log('retry', item.id, `try ${maxTries} of ${maxTries} failed (${codeOf(err) || 'FAILED'} while ${phaseLine(run, now())}): ${messageOf(err)}; waiting ${secs(roundWait)} to retry (round ${rounds + 2} of ${(deps.roundWaitMs ?? ROUND_WAIT_MS).length + 1})`);
+          deps.failed?.(item, err, false);
+          persist();
+        } else if (fatal || item.tries >= maxTries) {
           const reason = messageOf(err);
-          deps.log('skip', item.id, `${fatal ? '' : `after ${item.tries} tries: `}${reason}`);
+          deps.log('skip', item.id, `${fatal ? '' : `after ${item.tries} tries: `}${reason} (${codeOf(err) || 'FAILED'} while ${phaseLine(run, now())})`);
           deps.failed?.(item, err, true);
           lastSkip = { title: item.post.title || 'A post', reason };
           drop(item.id);
           done++;
           persist();
-          await deps.discard(item).catch(() => undefined);
+          // What a passing failure saved stays (Retry resumes it); anything else that was never recorded goes.
+          if (fatal || !isPassing(err)) await deps.discard(item).catch(() => undefined);
           settle(item.id, { err });
         } else {
           windowErrors++;
           if (isThrottle(err)) item.waitUntil = throttled(item.sourceId, err);
-          deps.log('retry', item.id, `try ${item.tries} of ${maxTries} failed: ${messageOf(err)}`);
+          deps.log('retry', item.id, `try ${item.tries} of ${maxTries} failed (${codeOf(err) || 'FAILED'} while ${phaseLine(run, now())}): ${messageOf(err)}`);
           deps.failed?.(item, err, false);
           item.waitUntil = Math.max(item.waitUntil ?? 0, now() + (backoff[Math.min(item.tries - 1, backoff.length - 1)] ?? 3000));
           persist();
@@ -666,7 +881,10 @@ export function createDownloadQueue(deps: QueueDeps) {
       const saved = deps.load();
       if (saved) {
         const have = new Set(items.map((x) => x.id));
-        items = [...saved.items.filter((x) => x && typeof x.id === 'string' && !have.has(x.id)), ...items];
+        const back = saved.items.filter((x) => x && typeof x.id === 'string' && !have.has(x.id));
+        // A post waiting for its next round keeps waiting after a restart.
+        for (const x of back) if (typeof x.retryAt === 'number' && x.retryAt > now()) x.waitUntil = x.retryAt;
+        items = [...back, ...items];
         paused = paused || saved.paused;
         if (saved.items.length) deps.log('adopt', saved.items[0]?.id ?? '', `resumed ${saved.items.length} queued after a restart`);
       }
@@ -695,7 +913,7 @@ export function createDownloadQueue(deps: QueueDeps) {
       return items.some((x) => x.id === id) ? waiterFor(id).promise : undefined;
     },
     state(): DlState {
-      const runs: DlRunning[] = [...running.values()].map((r) => ({ item: r.item, fraction: r.fraction, bytes: r.bytes }));
+      const runs: DlRunning[] = [...running.values()].map((r) => ({ item: r.item, fraction: r.fraction, bytes: r.bytes, phase: r.phase, ...(r.phaseUntil ? { until: r.phaseUntil } : {}) }));
       const first = runs[0];
       return {
         current: first?.item ?? null,

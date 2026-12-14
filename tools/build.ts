@@ -83,7 +83,7 @@ const BUDGETS_KB: Record<string, number> = {
   // download screens next.
   // 825 → 850 (2026-12-09): Browse › Galleries (media/media-ui.ts: grids, preview, player, photo viewer, ~25 KB).
   // 850 → 880 (2026-12-09): Galleries filters sheet, universal search, genre merge/split, Sign In (~11 KB).
-  'index.html': 1100, // 2026-12-10 (b): + auto-continue lists, back to top, fit/fill, video rescue, download queue (1017 KB); 2026-12-10: + Enhance downloads, account bookmarks/sync, tile downloads, rotation hold (963 KB); 2026-12-09: + ERO tab, genre categories, own video controls, no-share guard; + history, downloads, hide, reels (910 KB)
+  'index.html': 1110, // 2026-12-14: + download phases, stall-free X pacing, Retry All (1102.9 KB); 2026-12-10 (b): + auto-continue lists, back to top, fit/fill, video rescue, download queue (1017 KB); 2026-12-10: + Enhance downloads, account bookmarks/sync, tile downloads, rotation hold (963 KB); 2026-12-09: + ERO tab, genre categories, own video controls, no-share guard; + history, downloads, hide, reels (910 KB)
   // The Manhwa screens, loaded on first use (tools/ui-chunk.ts), 2026-12-10.
   // Kept at 160 after the split below (2026-12-10: 159.7 → 113.3 KB): the headroom is for new Manhwa screens.
   [MANGA_SCRIPT]: 160,

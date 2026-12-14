@@ -7,8 +7,15 @@
 //      the background or suspended, and iOS wakes the app to hand it over (AppDelegate's
 //      handleEventsForBackgroundURLSession → GalleryBackgroundEvents). Each task carries "id/name/retag" in its
 //      description, so a transfer finished after the page (or the app) restarted is still put in its folder.
-//    - A big video (mp4/m4v/mov, 2+ connections) is fetched as byte-range chunks in the same session
-//      (GalleryRangedFile.swift): its connections in parallel, saved chunks kept for a resume.
+//    - A request started while the app is in the BACKGROUND goes through the in-app `liveSession` instead: iOS treats
+//      every background-session task created in the background as discretionary and may hold it for minutes or
+//      hours (no byte arrives, the core's queue saw "No progress for a minute" three times and left the post out:
+//      owner 2026-12-14, ~100 X posts with the screen off, build 441). DownloadKeepAlive keeps the app running while
+//      downloads go, so an in-app request carries on. Its task ids are kept negative (slot) so they never collide
+//      with the background session's.
+//    - A big video (mp4/m4v/mov) is fetched as byte-range chunks (GalleryRangedFile.swift): the site's connections in
+//      parallel (one at a time on a 1-connection site like X), each saved chunk kept for a resume, so a retry after a
+//      stall or an expired address goes on from the last chunk instead of from zero.
 //    - HLS streams are fetched piece by piece in the app (GalleryHLS.swift, pieces in flight = the budget), alone in
 //      their download; a background task gives the current one time to finish when the app is sent to the
 //      background. A stream the in-app route can't read is tried once more with AVFoundation's own downloader
@@ -33,6 +40,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
 
     let queue = DispatchQueue(label: "app.tachinovel.gallery-downloads", qos: .utility)
     var session: URLSession?
+    /// Whole files and chunks started while the app is in the background (see the header), same delegate and queue.
+    var liveSession: URLSession?
     /// HLS playlists and pieces (completion handlers, delivered on `queue` like the delegate calls).
     var hlsSession: URLSession?
     var jobs: [String: GalleryDownloadJob] = [:] // by id
@@ -60,6 +69,17 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         cfg.httpMaximumConnectionsPerHost = 8
         let made = URLSession(configuration: cfg, delegate: self, delegateQueue: ops)
         session = made
+        let liveCfg = URLSessionConfiguration.default
+        liveCfg.httpCookieStorage = .shared
+        liveCfg.httpShouldSetCookies = true
+        liveCfg.urlCache = nil
+        liveCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        liveCfg.timeoutIntervalForRequest = 60
+        liveCfg.timeoutIntervalForResource = 6 * 3600
+        liveCfg.waitsForConnectivity = false
+        liveCfg.httpMaximumConnectionsPerHost = 8
+        liveSession = URLSession(configuration: liveCfg, delegate: self, delegateQueue: ops)
+        CoreTransferEvents.shared.watchApp() // inForeground: which session a new request goes through
         let hlsCfg = URLSessionConfiguration.default
         hlsCfg.httpCookieStorage = .shared
         hlsCfg.httpShouldSetCookies = true
@@ -147,8 +167,11 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     /// The page's view of `id`: running or not, and what the folder holds.
     func status(id: String, then done: @escaping @Sendable (GalleryDownloadStatus) -> Void) {
         queue.async { [self] in
-            let active = jobs[id].map { (done: min($0.finished, $0.specs.count), total: $0.specs.count, fraction: $0.fraction) }
-            done(GalleryDownloadFolder.status(id: id, active: active))
+            let job = jobs[id]
+            let active = job.map { (done: min($0.finished, $0.specs.count), total: $0.specs.count, fraction: $0.fraction) }
+            var st = GalleryDownloadFolder.status(id: id, active: active)
+            if let job { st.bytes = job.doneBytes + job.activeBytes }
+            done(st)
         }
     }
 
@@ -187,7 +210,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         while members.reduce(0, { $0 + $1.used }) < site.budget {
             guard let job = members.filter({ $0.hasWork && jobs[$0.id] === $0 }).min(by: { ($0.used, $0.order) < ($1.used, $1.order) }) else { break }
             guard paced(site) else { break }
-            startOne(job, session: session)
+            startOne(job, session: CoreTransferEvents.shared.inForeground ? session : (liveSession ?? session))
             takeSaved(job)
         }
         growStreams(members, site)
@@ -255,11 +278,12 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         if let task = orphans.removeValue(forKey: "\(job.id)/\(spec.name)"), task.state == .running || task.state == .suspended {
             // Still going from before the restart: follow it instead of starting the same transfer again.
             file.task = task
+            file.taskSlot = task.taskIdentifier
             byTask[task.taskIdentifier] = GalleryTaskRef(job: job, index: index, range: nil)
             task.resume()
             return
         }
-        if job.site.budget >= 2, GalleryDownloadFolder.isAVVideo(spec.name) {
+        if GalleryDownloadFolder.isAVVideo(spec.name) {
             let ranged = GalleryRangedFile(connections: job.site.budget)
             ranged.adopt(spec.name, in: job.dir)
             file.ranged = ranged
@@ -278,7 +302,8 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         let task = session.downloadTask(with: request)
         task.taskDescription = "\(job.id)/\(spec.name)/\(spec.retag ? 1 : 0)"
         file.task = task
-        byTask[task.taskIdentifier] = GalleryTaskRef(job: job, index: index, range: nil)
+        file.taskSlot = slot(task, session)
+        byTask[file.taskSlot] = GalleryTaskRef(job: job, index: index, range: nil)
         task.resume()
     }
 
@@ -293,10 +318,17 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         request.allowsCellularAccess = spec.cellular
         let task = session.downloadTask(with: request)
         task.taskDescription = "\(job.id)/\(spec.name)/\(spec.retag ? 1 : 0)/r\(range.lowerBound)-\(range.upperBound)"
-        ranged.inFlight[task.taskIdentifier] = range
-        ranged.tasks[task.taskIdentifier] = task
-        byTask[task.taskIdentifier] = GalleryTaskRef(job: job, index: file.index, range: range)
+        let key = slot(task, session)
+        ranged.inFlight[key] = range
+        ranged.tasks[key] = task
+        byTask[key] = GalleryTaskRef(job: job, index: file.index, range: range)
         task.resume()
+    }
+
+    /// `task`'s key in byTask and in a ranged file's maps: a background-session task by its identifier, an in-app
+    /// one (liveSession) by a negative number, so the two sessions' identifiers never collide.
+    func slot(_ task: URLSessionTask, _ session: URLSession) -> Int {
+        session === liveSession ? -1 - task.taskIdentifier : task.taskIdentifier
     }
 
     /// Every chunk is saved: they are joined off the queue (a 1 GB file takes about a second), then the file is done.
@@ -325,7 +357,7 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
     func stopWork(_ job: GalleryDownloadJob) {
         for file in job.active.values {
             if let task = file.task {
-                byTask.removeValue(forKey: task.taskIdentifier)
+                byTask.removeValue(forKey: file.taskSlot)
                 task.cancel()
             }
             file.task = nil
@@ -341,21 +373,9 @@ final class GalleryDownloader: NSObject, URLSessionDownloadDelegate, @unchecked 
         job.active.removeAll()
     }
 
-    /// Sent to the background (GalleryDownloadHold watches): the chunks still to start of each big video become one
-    /// request where they touch, so a single new task carries the rest while the app is suspended (iOS starts new
-    /// background tasks only when it wakes the app).
-    func enteredBackground() {
-        queue.async { [self] in mergeTails() }
-    }
-
-    private func mergeTails() {
-        for job in jobs.values {
-            for file in job.active.values {
-                guard let ranged = file.ranged, ranged.pending.count > 1 else { continue }
-                ranged.pending = GalleryDownloadPlan.merge(ranged.pending)
-            }
-        }
-    }
+    // Sent to the background, the chunks still to start used to be merged into one request (so a single background
+    // task carried the rest). That task was then created in the background: discretionary, often held by iOS with
+    // no byte for minutes (the core's queue gave up on it). Chunks now stay chunks and start on liveSession there.
 
     /// Every file saved or skipped: the formats are checked, the manifest marked complete, the call answered.
     private func finishJob(_ job: GalleryDownloadJob) {

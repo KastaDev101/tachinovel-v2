@@ -30,7 +30,8 @@ import { Row, Segmented, SelectRow, Section, Slider, Spinner, SwitchRow } from '
 import { ErrorState } from '@v1/ui/components/feedback.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Sheet } from '@v1/ui/components/sheet.tsx';
-import { pop, replaceTop, type Route } from '@v1/ui/state/nav.ts';
+import { pop, replaceTop, stack, type Route } from '@v1/ui/state/nav.ts';
+import { pushV2 } from '../shell/routes.tsx';
 import { callCore } from '../capacitor-client.ts';
 import { mangaCall, mangaChanged, mangaSources, prefetchChapter } from './data.ts';
 import { mangaPrefs, modeFor, setMangaPrefs, setSeriesMode, type ReaderMode, type TapZones } from './prefs.ts';
@@ -893,6 +894,13 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
 
   const shownPage = cur.page;
   const sourceName = mangaSources.value?.find((s) => s.id === props.sourceId)?.name ?? '';
+  /** The title in the top bar opens this series' page (chapters, Add to Library): back to it when the reader was opened
+   *  from it, else the page opens on top (Back returns to the chapter). */
+  const openSeriesPage = (): void => {
+    const below = stack.value[stack.value.length - 2]?.route as { name?: string; sourceId?: string; key?: string } | undefined;
+    if (below?.name === 'mangaSeries' && below.sourceId === props.sourceId && below.key === props.mangaKey) pop();
+    else pushV2({ name: 'mangaSeries', sourceId: props.sourceId, key: props.mangaKey });
+  };
   // Double Page: a spread of two reads "Pages 4–5 of 9".
   const sp = paged ? spreads[spread] : undefined;
   const two = sp?.kind === 'pages' && sp.pages.length > 1 ? sp.pages : null;
@@ -929,7 +937,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
         <button type="button" class="rd-icon-btn tap tap-dim" onClick={pop} aria-label="Back" data-testid="manga-reader-back">
           <Icon name="chevron.left" size={22} />
         </button>
-        <div class="mg-top-titles">
+        <button type="button" class="mg-top-titles tap tap-dim" onClick={openSeriesPage} aria-label={`Open ${details?.title ?? props.title ?? 'series'} page`} data-testid="manga-reader-series">
           <span class="mg-top-series ellipsis">{details?.title ?? props.title ?? ''}</span>
           <span class="mg-top-sub ellipsis">
             <span class="mg-top-chapter" data-testid="manga-reader-chapter">
@@ -937,7 +945,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
             </span>
             {sourceName && <span class="mg-top-source">{sourceName}</span>}
           </span>
-        </div>
+        </button>
         <span class="mg-top-spacer" aria-hidden="true" />
       </header>
       <footer class="rd-bottom mg-bottom" aria-hidden={!bars}>

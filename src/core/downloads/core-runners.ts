@@ -210,6 +210,9 @@ export function createCoreRunners(d: CoreRunnersDeps) {
         emit('media.dlq.measured', { id });
       },
       foreground: d.foreground,
+      // The core's timers run with the screen off: the watchdog judges there too, with the background limit (5 min).
+      hidden: () => !t.inForeground(),
+      timersRunHidden: true,
     });
     gallery = r;
     r.queue.watchers.add(stateSoon);

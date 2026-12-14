@@ -960,3 +960,14 @@ button.mg-transition {
   height: var(--hairline);
   background: var(--separator);
 }
+
+/* The reader's series title is a button (opens the series page): no button chrome. */
+button.mg-top-titles {
+  border: 0;
+  padding: 0 12px;
+  margin: 0;
+  color: inherit;
+  font: inherit;
+  text-align: center;
+  cursor: pointer;
+}

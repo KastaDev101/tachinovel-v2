@@ -139,6 +139,7 @@ extension NativeHostAPI {
             "total": st.total,
             "fraction": st.fraction,
             "missing": st.missing,
+            "bytes": Double(st.bytes),
             "files": st.files.map { ["name": $0.name, "bytes": Int($0.bytes)] as [String: Any] },
         ]
         if let complete = st.complete { out["complete"] = complete }

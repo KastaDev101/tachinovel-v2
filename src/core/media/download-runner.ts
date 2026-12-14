@@ -10,7 +10,7 @@
  * Things only the page keeps (ERO › Download Problems, the queue log) are handed over through `problem` / `log`.
  */
 import type { MediaPost, MediaPostDetail, MediaStream } from './contract.ts';
-import { createDownloadQueue, DlError, MAX_LANES, type DlItem, type DlResult, type RunControl } from './download-queue.ts';
+import { createDownloadQueue, DlError, FINISHING_MAX_MS, HIDDEN_WATCHDOG_MS, MAX_LANES, type DlItem, type DlResult, type RunControl } from './download-queue.ts';
 import { FOREGROUND_ONLY, FOREGROUND_ONLY_MESSAGE } from '../download-codes.ts';
 import { sleep, type Timers } from '../downloads/timers.ts';
 
@@ -30,6 +30,8 @@ export interface NativeStatus {
   done: number;
   total: number;
   fraction: number;
+  /** Bytes received by the running download (saved files + in flight); absent from older native sides. */
+  bytes?: number;
   /** From the folder's manifest: true = every file saved or skipped; false = partly; absent = no manifest (older). */
   complete?: boolean;
   /** Files listed in the manifest and not on disk. */
@@ -97,6 +99,11 @@ export interface GalleryRunnerDeps {
   /** Steps that need the app on screen were refused since `mark` (src/core/downloads/foreground.ts). */
   foreground?: { mark(): number; refusedSince(mark: number): boolean };
   hidden?(): boolean;
+  /**
+   * The runner's timers keep running in the background (the core's native timers): the watchdog judges there too, with
+   * HIDDEN_WATCHDOG_MS (iOS may hold a transfer back for a while). The page runner leaves it out (its timers sleep).
+   */
+  timersRunHidden?: boolean;
   watchdogMs?: number;
 }
 
@@ -125,7 +132,12 @@ export function problemDetailOf(err: unknown): Record<string, string> {
 export function annotate(err: unknown, extra: Record<string, string>): DlError {
   const detail = { ...problemDetailOf(err) };
   for (const [k, v] of Object.entries(extra)) if (detail[k] === undefined) detail[k] = v;
-  return new DlError(messageOf(err), codeOf(err) || 'FAILED', err instanceof DlError && err.fatal, detail);
+  const out = new DlError(messageOf(err), codeOf(err) || 'FAILED', err instanceof DlError && err.fatal, detail);
+  if (err instanceof DlError) {
+    if (err.retryAfterMs !== undefined) out.retryAfterMs = err.retryAfterMs;
+    if (err.reason !== undefined) out.reason = err.reason;
+  }
+  return out;
 }
 
 /** "hls ×1, mp4 ×2, photos 14" for a failure's detail. */
@@ -137,17 +149,37 @@ export function streamsLabel(files: { kind: 'photo' | 'video'; hls?: boolean; na
   return bits.join(', ') || 'cover only';
 }
 
-/** How long the native side may report "every file saved, now checking" (format checks, a passthrough rewrite or a
- *  re-encode of a long video: GalleryNormalize.swift) before the watchdog may judge it stalled. */
-export const FINISHING_MAX_MS = 45 * 60_000;
+export { FINISHING_MAX_MS };
+
+/** A site's rate-limit window ending within this is waited out inside the try ('site-wait'); a longer one ends it. */
+export const IN_PLACE_WAIT_MS = 90_000;
+
+/** An address the site no longer accepts (an expired or refused signed link): a fresh one is asked once per try. */
+const EXPIRED = /^HTTP_(401|403|410)$/;
+
+/**
+ * An adapter's own "rate limit reached" (reason 'rate-limited', with the window's end as retryAfterMs, e.g. the X
+ * adapter's spent operation window) as the queue's THROTTLED: the source waits for that end and no try is used.
+ */
+export function asThrottle(err: unknown): DlError | null {
+  const e = err as { reason?: unknown; retryAfterMs?: unknown; code?: unknown } | null;
+  if (e?.reason !== 'rate-limited' && e?.code !== 'RATE_LIMITED') return null;
+  const ms = typeof e.retryAfterMs === 'number' && Number.isFinite(e.retryAfterMs) && e.retryAfterMs >= 0 ? e.retryAfterMs : undefined;
+  const out = new DlError(messageOf(err), 'THROTTLED', false, { ...problemDetailOf(err), ...(ms !== undefined ? { 'site.retryAfter': `${Math.round(ms / 1000)} s` } : {}) });
+  out.reason = 'rate-limited';
+  if (ms !== undefined) out.retryAfterMs = ms;
+  return out;
+}
 
 /**
  * The watchdog's second opinion from the native status: moving when its numbers changed since the last look, or while
  * the native side is still active with every file done (the post's checking phase sends no progress; a minute of it
  * used to be taken for a stall, which cancelled the post and, after 3 tries, deleted it).
  */
-export function nativeMoving(st: Pick<NativeStatus, 'active' | 'done' | 'total' | 'fraction'>, before: string | undefined, finishingSince: number | undefined, now: number): { moving: boolean; mark: string; finishing: boolean } {
-  const mark = `${st.active}/${st.done}/${st.fraction.toFixed(4)}`;
+export function nativeMoving(st: Pick<NativeStatus, 'active' | 'done' | 'total' | 'fraction' | 'bytes'>, before: string | undefined, finishingSince: number | undefined, now: number): { moving: boolean; mark: string; finishing: boolean } {
+  // Bytes when the native side reports them (a multi-GB file moves less than 0.0001 of its fraction per look on a
+  // slow line), else the fraction finely.
+  const mark = `${st.active}/${st.done}/${typeof st.bytes === 'number' && st.bytes > 0 ? `b${st.bytes}` : st.fraction.toFixed(6)}`;
   const finishing = st.active && st.total > 0 && st.done >= st.total;
   if (finishing) return { moving: finishingSince === undefined || now - finishingSince < FINISHING_MAX_MS, mark, finishing };
   return { moving: st.active && before !== mark, mark, finishing };
@@ -191,6 +223,26 @@ export function createGalleryRunner(d: GalleryRunnerDeps) {
     return Promise.race([p, limit]).finally(() => d.timers.clear(timer));
   };
 
+  /**
+   * A site call (post page, video address) that waits out a short rate-limit window in place: the adapter said its
+   * window ends within IN_PLACE_WAIT_MS, so the try shows 'site-wait' until then and asks again (up to 3 times). A
+   * longer window ends the try as THROTTLED (the whole source waits; no try used).
+   */
+  const sitePaced = async <T>(ctl: RunControl, back: 'post' | 'address', f: () => Promise<T>): Promise<T> => {
+    for (let n = 0; ; n++) {
+      try {
+        return await f();
+      } catch (err) {
+        const ms = asThrottle(err)?.retryAfterMs;
+        if (ms === undefined || ms > IN_PLACE_WAIT_MS || n >= 3 || ctl.aborted()) throw err;
+        ctl.phase('site-wait', { until: d.now() + ms });
+        await sleep(d.timers, ms + 250);
+        if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
+        ctl.phase(back);
+      }
+    }
+  };
+
   const sourceFor = async (id: string): Promise<DlSource | undefined> => {
     if (!sourcesCache || d.now() - sourcesCache.at > SOURCES_TTL) {
       const list = await withTimeout(d.call<DlSource[]>('media.sources'), 30_000, 'The gallery sources took too long to load');
@@ -206,7 +258,8 @@ export function createGalleryRunner(d: GalleryRunnerDeps) {
     for (let i = 0; i < det.videos.length; i++) {
       const v = det.videos[i];
       if (!v) continue;
-      const s = await withTimeout(d.call<MediaStream>('media.video', { sourceId: source.id, ref: v.ref }), 60_000, 'The video address took too long to load');
+      ctl.phase('address');
+      const s = await sitePaced(ctl, 'address', () => withTimeout(d.call<MediaStream>('media.video', { sourceId: source.id, ref: v.ref }), 60_000, 'The video address took too long to load'));
       if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
       const n = String(i + 1).padStart(2, '0');
       if (s.type === 'hls') files.push({ url: s.url, headers: s.headers ?? {}, name: `v${n}.mp4`, kind: 'video', hls: true });
@@ -238,12 +291,16 @@ export function createGalleryRunner(d: GalleryRunnerDeps) {
       if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
       try {
         const list = files.map(({ url, headers, name, retag, hls }) => ({ url, headers, name, ...(retag ? { retag } : {}), ...(hls ? { hls } : {}) }));
-        return await d.transfers.files({ id, files: list, cellular: !d.wifiOnly(), parallel: Math.min(4, site.connections), ...site }, (f, bytes) => {
+        ctl.phase('download');
+        return await d.transfers.files({ id, files: list, cellular: !d.wifiOnly(), parallel: Math.min(4, site.connections), ...site }, (f, bytes, done) => {
+          // Every file saved: the native side checks / rewrites them now and sends no progress (finishing).
+          if (typeof done === 'number' && done >= files.length && f < 1) ctl.phase('finishing');
           ctl.progress(f, bytes);
           d.moved?.();
         });
       } catch (err) {
         if (codeOf(err) !== 'BUSY') throw err;
+        ctl.phase('download');
         await adopt(id, ctl);
       }
     }
@@ -297,11 +354,13 @@ export function createGalleryRunner(d: GalleryRunnerDeps) {
   };
 
   const steps = async (item: DlItem, ctl: RunControl, at: (step: string) => void, saw: (streams: string) => void): Promise<DlResult> => {
+    ctl.phase('start');
     const source = await sourceFor(item.sourceId);
     if (!source) throw new DlError('Its gallery source was removed', 'NO_SOURCE', true);
     if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
     at('post page');
-    const det = details.get(item.id) ?? (await withTimeout(d.call<MediaPostDetail>('media.post', { sourceId: item.sourceId, postId: item.post.id, peek: true }), 60_000, 'The post took too long to load'));
+    ctl.phase('post');
+    const det = details.get(item.id) ?? (await sitePaced(ctl, 'post', () => withTimeout(d.call<MediaPostDetail>('media.post', { sourceId: item.sourceId, postId: item.post.id, peek: true }), 60_000, 'The post took too long to load')));
     if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
     at('video address');
     const files = await filesOf(source, item.post, det, ctl);
@@ -312,7 +371,22 @@ export function createGalleryRunner(d: GalleryRunnerDeps) {
     // The site's allowance: its posts downloading at once share it natively, request by request (GalleryDownloader).
     const pace = await d.call<{ connections?: number; gapMs?: number } | null>('media.downloadPace', { sourceId: item.sourceId }).catch(() => null);
     const site = { site: `media:${item.sourceId}`, connections: pace?.connections ?? 2, gapMs: pace?.gapMs ?? 0 };
-    const res = await nativeDownload(item.id, files, ctl, site);
+    let res: NativeFilesResult;
+    try {
+      res = await nativeDownload(item.id, files, ctl, site);
+    } catch (err) {
+      // The video's address expired or was refused mid-download (a signed CDN link): ask the site for a fresh one once
+      // and go on in this try (the saved chunks are kept natively, so it resumes), instead of a stall or a used try.
+      if (!EXPIRED.test(codeOf(err)) || !det.videos.length || ctl.aborted()) throw err;
+      const http = Number(codeOf(err).slice(5));
+      ctl.phase('address', { http });
+      d.log('retry', item.id, `the video address was refused (HTTP ${http}): asking the site for a fresh one`);
+      at('fresh video address');
+      const fresh = await filesOf(source, item.post, det, ctl);
+      if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
+      at('native download (fresh address)');
+      res = await nativeDownload(item.id, fresh, ctl, site);
+    }
     if (ctl.aborted()) throw new DlError('Download stopped', 'ABORTED');
     const skipped = res.skipped ?? [];
     // Every video and photo was left out (at most the cover saved): keep nothing and say why.
@@ -324,6 +398,7 @@ export function createGalleryRunner(d: GalleryRunnerDeps) {
     // Saved, but some videos were left out: each one is kept in Download Problems too.
     for (const sk of skipped) noteSkipped(item, sk, skipped.length);
     at('record');
+    ctl.phase('record');
     for (const f of res.files) if (f.problem) d.log('format', `${item.id}/${f.name}`, f.problem);
     const note = res.files.find((f) => f.problem?.startsWith('Saved at '))?.problem;
     const kinds = new Map(files.map((f) => [f.name, f.kind]));
@@ -353,7 +428,11 @@ export function createGalleryRunner(d: GalleryRunnerDeps) {
     } catch (err) {
       // A step needed the app on screen while it was in the background: the post waits for the app (no try used).
       if (d.foreground?.refusedSince(mark) && codeOf(err) !== 'CANCELLED') throw new DlError(FOREGROUND_ONLY_MESSAGE, FOREGROUND_ONLY);
-      throw annotate(err, { 'page.step': step, ...(streams ? { streams } : {}) });
+      const extra = { 'page.step': step, ...(streams ? { streams } : {}) };
+      // The site's own rate limit (its window is spent): the queue waits for the window's end, no try used.
+      const limited = asThrottle(err);
+      if (limited) throw annotate(limited, extra);
+      throw annotate(err, extra);
     }
   };
 
@@ -403,6 +482,7 @@ export function createGalleryRunner(d: GalleryRunnerDeps) {
       d.finished?.(item.id, r);
     },
     ...(d.hidden ? { hidden: () => d.hidden?.() === true } : {}),
+    ...(d.hidden && d.timersRunHidden ? { hiddenWatchdogMs: HIDDEN_WATCHDOG_MS } : {}),
     hostCap: (sourceId) => hostCapOf(sourceId),
     laneCap: () => (net.thermal === 'serious' || net.thermal === 'critical' ? 2 : net.cellular ? 3 : MAX_LANES),
     blocked: () => (net.cellular && d.wifiOnly() ? 'Waiting for Wi-Fi' : null),

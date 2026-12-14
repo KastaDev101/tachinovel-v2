@@ -195,8 +195,10 @@ export function problemSummary(p: Pick<DownloadProblem, 'detail' | 'code'>): str
   const bits: string[] = [];
   const step = d.step ?? d['page.step'];
   if (step) bits.push(step.charAt(0).toUpperCase() + step.slice(1));
+  // What the try was doing when it ended (the queue's phase: "downloading 812.4 MB of ~4.06 GB at 1.9 MB/s").
+  else if (d.phase) bits.push(d.phase.charAt(0).toUpperCase() + d.phase.slice(1));
   if (d.kind) bits.push(KINDS[d.kind] ?? d.kind);
-  if (d.http) bits.push(`HTTP ${d.http}`);
+  if (d.http ?? d['try.http']) bits.push(`HTTP ${d.http ?? d['try.http']}`);
   else if (/^HTTP_\d+$/.test(p.code)) bits.push(`HTTP ${p.code.slice(5)}`);
   if (d.errorDomain) bits.push(`${d.errorDomain} ${d.errorCode ?? ''}`.trim());
   if (d['inApp.step']) bits.push(`app route: ${d['inApp.step']}`);
@@ -212,7 +214,8 @@ function bytes(n: string): string {
 
 /** The detail rows to show, in a readable order (known keys first), with bytes made readable. */
 export function detailRows(p: Pick<DownloadProblem, 'detail'>): [string, string][] {
-  const order = ['build', 'route', 'step', 'page.step', 'kind', 'part', 'file', 'filesDone', 'pieces', 'piece', 'bytes', 'fileBytes', 'version', 'http', 'errorDomain', 'errorCode', 'error', 'errorReason', 'underlying'];
+  const order = ['build', 'phase', 'phase.for', 'try.bytes', 'try.lastData', 'try.http', 'app.background', 'round',
+    'route', 'step', 'page.step', 'kind', 'part', 'file', 'filesDone', 'pieces', 'piece', 'bytes', 'fileBytes', 'version', 'http', 'errorDomain', 'errorCode', 'error', 'errorReason', 'underlying'];
   const keys = Object.keys(p.detail).sort((a, b) => {
     const ia = order.indexOf(a);
     const ib = order.indexOf(b);
