@@ -65,8 +65,9 @@ export function PageImg(props: {
   onScan?: (page: number, scan: PageScan) => void;
   /** Webtoon strip: decode ahead, and stand in an empty box for a page far off screen. */
   virtual?: boolean;
-  /** Webtoon: when a page of unknown size that loaded above the screen may take its height (scroll-still.ts: not
-   * mid-fling, where keeping the place would stop the scroll). Absent: at once. */
+  /** Webtoon: when a page above the reading line may change its height (its real size, its crop, its failure card):
+   * not mid-fling, where keeping the place would stop the scroll (scroll-still.ts). Until then it keeps its height.
+   * Absent: at once. */
   settle?: (el: HTMLElement, apply: () => void) => void;
 }): VNode {
   const p = props.page;
@@ -89,6 +90,8 @@ export function PageImg(props: {
   const [near, setNear] = useState(false);
   const [far, setFar] = useState(false);
   const tried = useRef(false);
+  /** The page's height before it swapped to (or from) its failure card: reported to onSized after the swap. */
+  const swapBefore = useRef(-1);
   const box = useRef<HTMLElement | null>(null);
   const setBox = (el: HTMLElement | null): void => {
     box.current = el;
@@ -108,9 +111,16 @@ export function PageImg(props: {
       window.clearTimeout(t);
       if (!alive.current) return;
       if (r) {
-        heightBefore.current = box.current?.offsetHeight ?? -1;
-        setCut(r.crop);
         live.current.onScan?.(p.index, r);
+        // A crop changes the page's height: when it may (settle), reported to onSized (the layout effect below).
+        const apply = (): void => {
+          if (!alive.current) return;
+          heightBefore.current = box.current?.offsetHeight ?? -1;
+          setCut(r.crop);
+        };
+        const b = box.current;
+        if (b && live.current.settle) live.current.settle(b, apply);
+        else apply();
       }
       setHold(false);
     });
@@ -130,6 +140,23 @@ export function PageImg(props: {
     heightBefore.current = -1;
   }, [c, props.crop]);
 
+  /** The failure card (or back from it): a height change, when it may (settle), reported to onSized after the swap. */
+  function showFailed(on: boolean): void {
+    const go = (): void => {
+      if (!alive.current) return;
+      swapBefore.current = box.current?.offsetHeight ?? -1;
+      setFailed(on);
+    };
+    const b = box.current;
+    if (on && b && live.current.settle) live.current.settle(b, go);
+    else go();
+  }
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && swapBefore.current >= 0) live.current.onSized?.(el, swapBefore.current);
+    swapBefore.current = -1;
+  }, [failed]);
+
   async function viaCore(): Promise<void> {
     tried.current = true;
     try {
@@ -139,7 +166,7 @@ export function PageImg(props: {
         : await mangaCall<{ dataUrl: string }>('manga.image', { sourceId: props.sourceId, url: p.url, ...(p.headers ? { headers: p.headers } : {}), ...(p.fallback ? { fallback: p.fallback } : {}) });
       setSrc(r.dataUrl);
     } catch {
-      setFailed(true);
+      showFailed(true);
     }
   }
 
@@ -221,7 +248,7 @@ export function PageImg(props: {
           type="button"
           class="btn btn-tinted btn-small tap tap-dim"
           onClick={() => {
-            setFailed(false);
+            showFailed(false);
             void viaCore();
           }}
         >
@@ -280,7 +307,7 @@ export function PageImg(props: {
       onError={() => {
         if (relayed && src === relayed) relayFailed();
         if (!tried.current && p.url) void viaCore();
-        else setFailed(true);
+        else showFailed(true);
       }}
     />
   );

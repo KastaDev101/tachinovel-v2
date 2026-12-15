@@ -117,6 +117,9 @@
   -webkit-overflow-scrolling: touch;
   /* No scroll indicator over the pages (the bars' page scrubber says where you are). */
   scrollbar-width: none;
+  /* The reader keeps the reading place itself (reader.tsx KeepPlace / onSized): WebKit on iOS has no scroll
+     anchoring, and Chromium's own would add a second correction on top of the reader's. */
+  overflow-anchor: none;
 }
 
 .mg-scroll::-webkit-scrollbar,
@@ -638,6 +641,13 @@ button.mg-transition {
   min-height: 70vh;
   /* A loaded page waiting to take its height (scroll-still.ts) is never drawn stretched. */
   object-fit: contain;
+}
+
+/* Webtoon: a page of unknown size holds exactly its placeholder height until the reader lets it take its real one
+   (page-img.tsx size(), reader.tsx settle/onSized): an image arriving above the reading line mid-fling must not push
+   what is being read down the screen. */
+.mg-strip .mg-page.is-unsized {
+  height: 70vh;
 }
 
 .mg-zoom .mg-page.is-unsized {

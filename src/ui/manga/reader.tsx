@@ -23,7 +23,7 @@
  * Scrolling speed (docs/perf/2026-12-11/manhwa-reader.md): the strip's pages don't re-render on page turns (Memo), the
  * page being read is found by a binary search, pages decode ahead and far pages give up their bitmaps (page-img.tsx).
  */
-import { Component, type VNode } from 'preact';
+import { Component, type ComponentChildren, type VNode } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { toUiError, type UiError } from '@v1/ui/bridge/client.ts';
 import { Row, Segmented, SelectRow, Section, Slider, Spinner, SwitchRow } from '@v1/ui/components/controls.tsx';
@@ -78,6 +78,73 @@ class Memo extends Component<{ deps: readonly unknown[]; render: () => VNode }> 
   }
 }
 
+/**
+ * Webtoon: the reading line is a third down the screen; the page under it is the one being read (onScroll), and the
+ * content under it is what must never move except by the reader's own scroll.
+ */
+const readingLine = (sc: HTMLElement): number => sc.scrollTop + sc.clientHeight / 3;
+
+/** What is under the reading line (a page, a chapter row), and where it is on screen. */
+interface LineAnchor {
+  el: HTMLElement;
+  chapter: string;
+  /** data-page, or 'prev' / 'end' for a chapter row. */
+  part: string;
+  y: number;
+}
+function lineAnchor(sc: HTMLElement): LineAnchor | null {
+  const line = readingLine(sc);
+  // In strip order; offsetTop is in the scroller's content (its offset parent): a binary search, a handful of reads.
+  const els = sc.querySelectorAll<HTMLElement>('section[data-section] > *');
+  let lo = 0;
+  let hi = els.length - 1;
+  let hit: HTMLElement | undefined;
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1;
+    const el = els[m] as HTMLElement;
+    if (el.offsetTop <= line) {
+      hit = el;
+      lo = m + 1;
+    } else hi = m - 1;
+  }
+  if (!hit) return null;
+  const chapter = (hit.parentElement as HTMLElement).dataset['section'] ?? '';
+  const part = hit.dataset['page'] ?? (hit.tagName === 'BUTTON' ? 'prev' : 'end');
+  return { el: hit, chapter, part, y: hit.getBoundingClientRect().top };
+}
+/** Puts the anchor back where it was on screen (the same element, or the one standing in for it after a re-render). */
+function restoreAnchor(sc: HTMLElement, a: LineAnchor): void {
+  const sel = a.part === 'prev' ? '> button.mg-transition' : a.part === 'end' ? '> .mg-transition.is-end' : `> [data-page="${a.part}"]`;
+  const el = a.el.isConnected ? a.el : sc.querySelector<HTMLElement>(`section[data-section="${CSS.escape(a.chapter)}"] ${sel}`);
+  if (!el) return;
+  const diff = el.getBoundingClientRect().top - a.y;
+  if (Math.abs(diff) >= 0.5) sc.scrollTop += diff;
+}
+
+/**
+ * Webtoon: any re-render of the strip (a chapter joining or dropping out, the previous-chapter row appearing on the
+ * new first chapter, the chapter list or a layout setting changing) keeps the content under the reading line exactly
+ * where it is on screen. WebKit on iOS has no CSS scroll anchoring (and the strip turns Chromium's off, manga.css), so
+ * this is the one place that does it: measured before the DOM changes, put back right after, before paint. Nothing
+ * above the line changes = no scroll write (a fling is never stopped by a chapter joining below).
+ */
+class KeepPlace extends Component<{ scroller: { current: HTMLDivElement | null }; deps: readonly unknown[]; children: ComponentChildren }> {
+  override getSnapshotBeforeUpdate(prev: Readonly<{ deps: readonly unknown[] }>): LineAnchor | null {
+    const a = prev.deps;
+    const b = this.props.deps;
+    if (a.length === b.length && a.every((v, i) => v === b[i])) return null;
+    const sc = this.props.scroller.current;
+    return sc ? lineAnchor(sc) : null;
+  }
+  override componentDidUpdate(_p: unknown, _s: unknown, snap: LineAnchor | null): void {
+    const sc = this.props.scroller.current;
+    if (sc && snap) restoreAnchor(sc, snap);
+  }
+  override render(): ComponentChildren {
+    return this.props.children;
+  }
+}
+
 function noMotion(): boolean {
   return window.__TACHI_DEV__?.noAnimations === true || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 }
@@ -124,8 +191,9 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   const strip = useRef<HTMLDivElement>(null);
   const zoom = useRef(1);
   const [zoomed, setZoomed] = useState(false);
-  const dropAdjust = useRef(0);
   const startPage = useRef<number | null>(null);
+  /** The first chapter is on screen: the chapter list arriving again never resets the strip or the start page. */
+  const shown = useRef(false);
 
   // ---------- data ----------
   useEffect(() => {
@@ -151,12 +219,13 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
 
   // The first chapter, once the list says where it was left.
   useEffect(() => {
-    if (!chapters) return;
+    if (!chapters || shown.current) return;
     const ch = chapters.find((c) => c.key === props.chapterKey);
     startPage.current = props.atEnd ? Number.MAX_SAFE_INTEGER : ch && !ch.read && ch.lastPage ? ch.lastPage : 0;
     setError(null);
     void loadChapter(props.chapterKey).then((l) => {
-      if (!l) return;
+      if (!l || shown.current) return;
+      shown.current = true;
       const page = Math.min(l.pages.length - 1, startPage.current ?? 0);
       setLoaded([l]);
       setCur({ chapterKey: l.chapter.key, page });
@@ -286,15 +355,10 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   }, [curLoaded, nextCh, cur.page, pageCount]);
 
   // ---------- webtoon ----------
-  // Start where it was left, keep the place when the oldest chapter drops out.
+  // Start where it was left (once). Joining and dropping chapters keep the place by themselves (KeepPlace).
   useLayoutEffect(() => {
     const sc = scroller.current;
     if (!sc || paged) return;
-    if (dropAdjust.current) {
-      sc.scrollTop -= dropAdjust.current;
-      dropAdjust.current = 0;
-      return;
-    }
     if (loaded.length === 1 && startPage.current !== null) {
       const want = Math.min(startPage.current, (loaded[0]?.pages.length ?? 1) - 1);
       startPage.current = null;
@@ -313,7 +377,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
       if (!sc) return;
       // The page under the screen's upper third is the one being read: a binary search over the pages in strip order
       // (offsetTop is in the scroller's content, which is their offset parent), a handful of reads per frame.
-      const line = sc.scrollTop + sc.clientHeight / 3;
+      const line = readingLine(sc);
       const els = sc.querySelectorAll<HTMLElement>('[data-page]');
       let lo = 0;
       let hi = els.length - 1;
@@ -393,20 +457,24 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
     setLoaded((old) => (old.some((o) => o.chapter.key === l.chapter.key) ? old : [...old, l]));
   }
 
-  // More than 3 chapters: the oldest goes once the strip is still (dropping it writes the scroll position, which
-  // would stop a fling: scroll-still.ts).
+  // More than 3 chapters: the oldest go once the strip is still (keeping the place writes the scroll position, which
+  // would stop a fling: scroll-still.ts); KeepPlace keeps what is being read where it is. Never the chapter being read
+  // (scrolled back up into it): it goes once the reading moves on.
   useEffect(() => {
     const sc = scroller.current;
     if (paged || loaded.length <= 3 || !sc) return;
-    whenStill(sc, null, () =>
+    const drop = (): void =>
       setLoaded((old) => {
-        if (old.length <= 3) return old;
-        const first = scroller.current?.querySelector<HTMLElement>(`[data-section="${old[0]?.chapter.key}"]`);
-        dropAdjust.current = first?.offsetHeight ?? 0;
-        return old.slice(1);
-      }),
-    );
-  }, [loaded, paged]);
+        const n = old.length - 3;
+        if (n <= 0) return old;
+        const at = scroller.current ? lineAnchor(scroller.current) : null;
+        if (at && old.slice(0, n).some((l) => l.chapter.key === at.chapter)) return old;
+        return old.slice(n);
+      });
+    // Auto-scroll has no fling to stop (and the strip is never still while it runs).
+    if (auto.mode === 'running') drop();
+    else whenStill(sc, null, drop);
+  }, [loaded, paged, cur.chapterKey]);
   useEffect(() => {
     if (scroller.current) trackStill(scroller.current);
   });
@@ -761,19 +829,23 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   }, []);
 
   // ---------- render ----------
-  /** Webtoon: a page above the screen that just got its real height moves what is being read; keep it in place.
-   * Mid-fling it waits (settle) so the scrollTop write doesn't stop the scroll; auto-scroll has no fling to stop. */
+  /**
+   * Webtoon: a page above the reading line that changes height (its real size arrived, its crop, it failed) would move
+   * what is being read; onSized keeps it in place with a scroll write. The page holds its placeholder height until then
+   * (manga.css), and mid-fling the change waits for the strip to be still (settle), so the write never stops a fling.
+   * A page ending below the reading line changes at once: nothing being read moves. Auto-scroll has no fling to stop.
+   */
   function settle(el: HTMLElement, apply: () => void): void {
     const sc = scroller.current;
-    if (!sc || paged || auto.mode !== 'off') apply();
-    else whenStill(sc, el, apply);
+    if (!sc || paged || auto.mode !== 'off' || el.offsetTop + el.offsetHeight > readingLine(sc)) apply();
+    else whenStill(sc, null, apply);
   }
   function onSized(el: HTMLElement, before: number): void {
     const sc = scroller.current;
     if (paged && el.closest('.mg-spread.is-current')) alignSpread();
     if (!sc || paged) return;
     const delta = el.offsetHeight - before;
-    if (delta && el.offsetTop + before <= sc.scrollTop) sc.scrollTop += delta;
+    if (delta && el.offsetTop + before <= readingLine(sc)) sc.scrollTop += delta;
   }
   const markWebRead = (key: string): void => setWebRead((w) => (w.includes(key) ? w : [...w, key]));
   const page = (l: Loaded, p: MangaPageImage, eager: boolean): VNode => (
@@ -804,6 +876,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   else if (!paged)
     body = (
       <div class={`mg-scroll${zoomed ? ' is-zoomed' : ''}`} ref={scroller} onScroll={onScroll} data-testid="manga-webtoon">
+        <KeepPlace scroller={scroller} deps={[loaded, chapters, appending, rs.gap, rs.sidePad, prefs.preload, rs.crop, rs.bg === 'auto']}>
         <div class={`mg-strip${rs.gap ? ' is-gap' : ''}`} ref={strip} style={rs.sidePad ? { '--mg-side': `${rs.sidePad}%` } : undefined}>
           {loaded.map((l, li) => (
             // One Memo per chapter: a page turn renders none of them, a joining chapter renders only itself.
@@ -849,6 +922,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
             </div>
           )}
         </div>
+        </KeepPlace>
       </div>
     );
   else {
