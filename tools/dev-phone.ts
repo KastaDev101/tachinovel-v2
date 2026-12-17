@@ -20,6 +20,7 @@ import { networkInterfaces } from 'node:os';
 import path from 'node:path';
 import { buildInfo, type BuildInfo, parseArgs as parseBuildArgs } from './build.ts';
 import { runChildBuild, type WatchedDir, watchVerdict } from './live-reload/child-build.ts';
+import { DEFAULT_PRIVATE, privateFiles } from './ota-lan.ts';
 import { checkFirewall } from './live-reload/firewall.ts';
 import { qrMatrix, qrToText } from './live-reload/qr.ts';
 import { generateToken, type LiveSnapshot, makeSnapshot, readBuildDir, startLiveServer } from './live-reload/server.ts';
@@ -92,6 +93,16 @@ async function main(): Promise<void> {
     if (!result.ok) {
       console.error(`[${time()}] Build failed, the phone keeps the last good build:\n${result.error.split('\n').slice(0, 20).join('\n')}`);
       return;
+    }
+    // The private sources (gallery/manga/anime adapters, index, retired lists, genre map, icons) go into every live
+    // build, like a PC instant update: the phone reads sources from the running build when it carries them, else from
+    // the app file, so without them a live session silently ran the app file's old adapters (2026-12-16, msite11).
+    if (existsSync(DEFAULT_PRIVATE)) {
+      for (const [rel, text] of Object.entries(privateFiles(DEFAULT_PRIVATE).files)) {
+        const abs = path.join(outDir, ...rel.split('/'));
+        mkdirSync(path.dirname(abs), { recursive: true });
+        writeFileSync(abs, text);
+      }
     }
     const next = makeSnapshot(readBuildDir(outDir));
     const secs = ((Date.now() - t0) / 1000).toFixed(1);

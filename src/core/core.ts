@@ -721,8 +721,38 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     try {
       return await call();
     } catch (err) {
-      throw mangaWireError(err);
+      const wire = mangaWireError(err);
+      reportMangaError(wire);
+      throw wire;
     }
+  };
+  // Manga errors also go to the owner's PC (ota.sendDiag, paired build server), URLs masked, so a source that fails
+  // only on the phone can be fixed without guessing. The first one per launch carries the installed sources and the
+  // running build (which copy of a source the phone really runs).
+  let diagSnapshotSent = false;
+  const maskUrls = (s: string): string => s.replace(/https?:\/\/[^\s"')]+/g, '<url>').slice(0, 600);
+  const reportMangaError = (err: unknown): void => {
+    if (!ota) return;
+    const e = (err ?? {}) as { message?: unknown; code?: unknown; reason?: unknown; kind?: unknown; stack?: unknown };
+    void (async () => {
+      const entry: Record<string, unknown> = {
+        kind: 'manga-error',
+        build: `${__BUILD_VERSION__} ${__BUILD_TIME__}`,
+        code: e.code,
+        reason: e.reason,
+        sourceErrorKind: e.kind,
+        message: maskUrls(String(e.message ?? err)),
+        stack: maskUrls(typeof e.stack === 'string' ? e.stack : '').split('\n').slice(0, 4).join(' | '),
+      };
+      if (!diagSnapshotSent) {
+        diagSnapshotSent = true;
+        entry.sources = await manga
+          .sources()
+          .then((list) => list.map((s) => `${s.id}@${s.version ?? '?'}`))
+          .catch((x: unknown) => `sources failed: ${maskUrls(String(x))}`);
+      }
+      await ota.sendDiag(entry);
+    })();
   };
   const personal = (): void => {
     if (__FLAVOR__ !== 'personal') throw Object.assign(new Error('Galleries are not part of this build'), { code: 'UNKNOWN_METHOD' });

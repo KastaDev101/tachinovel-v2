@@ -292,6 +292,21 @@ export class Ota {
     return s && s.version === 1 && typeof s.url === 'string' && lanSourceProblem(s.url) === null ? s : null;
   }
 
+  /**
+   * Send a small diagnostics line to the owner's PC (the same paired build server as the private updates:
+   * POST <base>/diag). Only when a LAN source is set; 4 s timeout; every failure ignored. Callers mask URLs first.
+   */
+  async sendDiag(entry: Record<string, unknown>): Promise<void> {
+    const lan = this.lanSource();
+    if (!lan || !/\/ota\/manifest\.json$/.test(lan.url)) return;
+    const url = lan.url.replace(/ota\/manifest\.json$/, 'diag');
+    try {
+      await this.platform.http.request({ url, method: 'POST', timeoutMs: LAN_MANIFEST_TIMEOUT_MS, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry).slice(0, 60_000) });
+    } catch {
+      // the PC is off or away from home: diagnostics are best effort
+    }
+  }
+
   /** Save the PC's manifest URL (from the deep link). Throws with the reason when it isn't a LAN source. */
   setLanSource(url: string): void {
     const problem = lanSourceProblem(url);
