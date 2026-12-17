@@ -226,14 +226,14 @@ export async function startVaultMock(opts: { port?: number } = {}): Promise<Vaul
             if (!x.ref || x.item === undefined || !x.updatedAt) return error(res, 400, 'BAD_REQUEST', 'ref, item, updatedAt needed');
             const old = state.progress.get(k);
             // Like the server: kept as text, compared as text.
-            if (!old || String(x.updatedAt) > String(old.updatedAt)) state.progress.set(k, { scope: b.scope as Scope, ref: x.ref, item: String(x.item), position: x.position ?? null, updatedAt: String(x.updatedAt) });
+            if (!old || String(x.updatedAt) > String(old.updatedAt)) state.progress.set(k, { scope: b.scope as Scope, ref: x.ref, item: String(x.item), ...(typeof x.kind === 'string' ? { kind: x.kind } : {}), position: x.position ?? null, updatedAt: String(x.updatedAt) });
           }
           return send(res, 200, { ok: true });
         }
         const scope = u.searchParams.get('scope') ?? 'main';
         if (!needScope(scope)) return;
         const since = u.searchParams.get('since') ?? '';
-        const items = [...state.progress.values()].filter((p) => p.scope === scope && String(p.updatedAt) > since).map((p) => ({ ref: p.ref, item: p.item, position: p.position, updatedAt: String(p.updatedAt) }));
+        const items = [...state.progress.values()].filter((p) => p.scope === scope && String(p.updatedAt) > since).map((p) => ({ ref: p.ref, item: p.item, ...(p.kind ? { kind: p.kind } : {}), position: p.position, updatedAt: String(p.updatedAt) }));
         return send(res, 200, items);
       }
       case 'inventory': {
