@@ -42,6 +42,8 @@ describe('page-src: the relay address', () => {
     expect(pageRelayUrl({ index: 0, url: '', text: 'notes' }, true)).toBeNull();
     expect(pageRelayUrl({ index: 0, url: '', web: 'https://example.test/c/1' }, true)).toBeNull();
     expect(pageRelayUrl({ index: 0, url: 'data:image/png;base64,AAAA' }, true)).toBeNull();
+    // home server pages (Bearer token): the relay drops Authorization, so they load through the core
+    expect(pageRelayUrl({ index: 0, url: 'https://box.example.ts.net:8445/v1/file/main/manga/a/c/001.webp', headers: { Authorization: 'Bearer t' } }, true)).toBeNull();
   });
 
   it('falls back to the core path when a header cannot be encoded', () => {

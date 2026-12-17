@@ -8,6 +8,7 @@
  *   www/core/lib/media-host.js         lazy: Browse › Galleries media adapter host (personal flavor ONLY)
  *   www/core/lib/manga-host.js         lazy: Manhwa source engines, Aidoku WASM + JS adapters (personal flavor ONLY)
  *   www/core/lib/anime-host.js         lazy: the Anime engine (service, adapter host, subtitles) (personal flavor ONLY)
+ *   www/core/lib/vault-host.js         lazy: the home server client, sync, uploads and pulls (personal flavor ONLY)
  *   www/ui-manga.js, www/ui-anime.js   lazy UI: the Manhwa and Anime screens (personal flavor ONLY, tools/ui-chunk.ts)
  *   www/ui-{manga,anime}-{more,demo}.js  lazy UI below those: rarely used screens, Demo Sources (tools/ui-chunk.ts)
  *   www/ui-ero-home.js  lazy UI: ERO › Home, Direction A (personal flavor ONLY, tools/ui-chunk.ts)
@@ -27,7 +28,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import path from 'node:path';
 import { packagesFromInputs, readNotices, reflow } from './third-party.ts';
 import { appShellPlugin, corePatches, licensesPatch, PC_NARRATOR_PATCHES, phoneClientPlugin, root, v1AliasPlugin, v1PatchPlugin, v1Root, v1Src } from './v1.ts';
-import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_DEMO_ENGINE_CHUNK, ERO_HOME_CHUNK, ERO_LISTS_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, GENRE_CARDS_CHUNK, INSIGHTS_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_PLAYER_CHUNK, ANIME_SCRIPT, MANGA_BROWSE_CHUNK, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_READER_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, VOICE_LAB_CHUNK, inChunk, type UiChunk } from './ui-chunk.ts';
+import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_DEMO_ENGINE_CHUNK, ERO_HOME_CHUNK, ERO_LISTS_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, GENRE_CARDS_CHUNK, INSIGHTS_CHUNK, VAULT_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_PLAYER_CHUNK, ANIME_SCRIPT, MANGA_BROWSE_CHUNK, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_READER_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, VOICE_LAB_CHUNK, inChunk, type UiChunk } from './ui-chunk.ts';
 import { audioPatches } from './v1-audio.ts';
 import { tabPatches } from './v1-tabs.ts';
 import { chapterViewPatches } from './v1-chapter-view.ts';
@@ -106,7 +107,8 @@ const BUDGETS_KB: Record<string, number> = {
   // shared src/ui/discover/sources.tsx); 66.2 KB.
   [MANGA_BROWSE_CHUNK.script]: 70,
   // Demo Sources: the made-up sources and the download engine the demo runs (src/core/manga/downloads.ts; 31.5 KB).
-  [MANGA_DEMO_CHUNK.script]: 40,
+  // 40 → 42 (2026-12-17): downloads.ts gained the home server's doneChapters() + adopt() (src/core/vault); 40.4 KB.
+  [MANGA_DEMO_CHUNK.script]: 42,
   // The Manhwa reader (2026-12-11): the reader screen, page images, crop scan, auto-scroll and the image relay address,
   // moved out of ui-manga.js (161.2 KB, over its budget); fetched when the page is idle once ui-manga.js runs.
   [MANGA_READER_CHUNK.script]: 48,
@@ -147,6 +149,8 @@ const BUDGETS_KB: Record<string, number> = {
   [GENRE_CARDS_CHUNK.script]: 20,
   // More › Insights (2026-12-12, src/ui/insights, both flavors): out of index.html (~18 KB).
   [INSIGHTS_CHUNK.script]: 28,
+  // Settings › Home Server (2026-12-17, src/ui/vault, personal flavor): out of index.html.
+  [VAULT_CHUNK.script]: 16,
   'core/core.js': 900,
   'core/lib/declarative-host.js': 700,
   'core/lib/plugin-host.js': 1200,
@@ -155,6 +159,8 @@ const BUDGETS_KB: Record<string, number> = {
   'core/lib/manga-host.js': 760,
   // Anime engine (2026-12-10): cheerio + AES like media-host, the anime service and subtitle conversion.
   'core/lib/anime-host.js': 700,
+  // Home server (2026-12-17, src/core/vault): pairing, sync, uploads, chapter packs; loaded only once paired.
+  'core/lib/vault-host.js': 60,
 };
 
 export interface BuildInfo {
@@ -323,12 +329,13 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   const eroTasteChunk = personal ? await buildUiChunk(ERO_TASTE_CHUNK, info, opts, packages) : undefined;
   const eroListsChunk = personal ? await buildUiChunk(ERO_LISTS_CHUNK, info, opts, packages) : undefined;
   const eroPlayerChunk = personal ? await buildUiChunk(ERO_PLAYER_CHUNK, info, opts, packages) : undefined;
+  const vaultChunk = personal ? await buildUiChunk(VAULT_CHUNK, info, opts, packages) : undefined;
   // Both flavors: the Developer screens (the store flavor has them too).
   const voiceLabChunk = await buildUiChunk(VOICE_LAB_CHUNK, info, opts, packages);
   const genreCardsChunk = await buildUiChunk(GENRE_CARDS_CHUNK, info, opts, packages);
   const insightsChunk = await buildUiChunk(INSIGHTS_CHUNK, info, opts, packages);
   // One registry serves every script: the main-bundle modules any of them uses.
-  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? []), ...(eroHomeChunk?.shared ?? []), ...(eroTasteChunk?.shared ?? []), ...(eroListsChunk?.shared ?? []), ...(eroPlayerChunk?.shared ?? []), ...voiceLabChunk.shared, ...genreCardsChunk.shared, ...insightsChunk.shared, ...subs.flatMap((s) => s.built.shared)])].sort();
+  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? []), ...(eroHomeChunk?.shared ?? []), ...(eroTasteChunk?.shared ?? []), ...(eroListsChunk?.shared ?? []), ...(eroPlayerChunk?.shared ?? []), ...(vaultChunk?.shared ?? []), ...voiceLabChunk.shared, ...genreCardsChunk.shared, ...insightsChunk.shared, ...subs.flatMap((s) => s.built.shared)])].sort();
   const template = readFileSync(path.join(v1Src(), 'ui', 'index.html'), 'utf8');
   const licenses = readNotices().map(({ name, license, text }) => ({ name, license, text: reflow(text) }));
   const result = await esbuild.build({
@@ -369,6 +376,8 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   if (twiceGenre.length) throw new Error(`index.html imports files of ${GENRE_CARDS_CHUNK.script} (draw them through src/ui/genre-cards/lazy.tsx): ${twiceGenre.join(', ')}`);
   const twiceInsights = Object.keys(result.metafile.inputs).filter((f) => inChunk(path.resolve(root, f), INSIGHTS_CHUNK));
   if (twiceInsights.length) throw new Error(`index.html imports files of ${INSIGHTS_CHUNK.script} (open them through src/ui/insights/lazy.tsx): ${twiceInsights.join(', ')}`);
+  const twiceVault = Object.keys(result.metafile.inputs).filter((f) => inChunk(path.resolve(root, f), VAULT_CHUNK));
+  if (twiceVault.length) throw new Error(`index.html imports files of ${VAULT_CHUNK.script} (open them through src/ui/vault/lazy.tsx): ${twiceVault.join(', ')}`);
   const js = result.outputFiles.find((f) => f.path.endsWith('.js'))?.text ?? '';
   const css = result.outputFiles.find((f) => f.path.endsWith('.css'))?.text ?? '';
   const safeJs = js.replace(/<\/script/gi, '<\\/script');
@@ -406,6 +415,7 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   if (eroTasteChunk) scripts[ERO_TASTE_CHUNK.script] = eroTasteChunk.js;
   if (eroListsChunk) scripts[ERO_LISTS_CHUNK.script] = eroListsChunk.js;
   if (eroPlayerChunk) scripts[ERO_PLAYER_CHUNK.script] = eroPlayerChunk.js;
+  if (vaultChunk) scripts[VAULT_CHUNK.script] = vaultChunk.js;
   scripts[VOICE_LAB_CHUNK.script] = voiceLabChunk.js;
   scripts[GENRE_CARDS_CHUNK.script] = genreCardsChunk.js;
   scripts[INSIGHTS_CHUNK.script] = insightsChunk.js;
@@ -525,6 +535,7 @@ export async function buildAll(opts: BuildOptions, fixedInfo?: BuildInfo): Promi
     write('core/lib/media-host.js', await buildLazy(path.join(root, 'src', 'core', 'lazy', 'media-host.ts'), info, opts, packages));
     write('core/lib/manga-host.js', await buildLazy(path.join(root, 'src', 'core', 'lazy', 'manga-host.ts'), info, opts, packages));
     write('core/lib/anime-host.js', await buildLazy(path.join(root, 'src', 'core', 'lazy', 'anime-host.ts'), info, opts, packages));
+    write('core/lib/vault-host.js', await buildLazy(path.join(root, 'src', 'core', 'lazy', 'vault-host.ts'), info, opts, packages));
     const pluginsDir = path.join(v1Root(), 'plugins');
     const names: string[] = [];
     if (existsSync(pluginsDir)) {

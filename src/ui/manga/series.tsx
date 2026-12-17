@@ -389,6 +389,11 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
                     <span class="chapter-title ellipsis">{c.title}</span>
                     {sub && <span class="chapter-sub ellipsis">{sub}</span>}
                   </span>
+                  {c.onServer && !dl.saved.has(c.key) && (
+                    <span class="chapter-onserver" role="img" aria-label="On your home server" data-testid="manga-chapter-onserver">
+                      <Icon name="arrow.triangle.2.circlepath" size={13} />
+                    </span>
+                  )}
                   {c.bookmarked && <Icon name="bookmark.fill" size={14} class="chapter-bookmark" />}
                 </button>
                 <ChapterDlButton chapter={c} dl={dl} series={series} />

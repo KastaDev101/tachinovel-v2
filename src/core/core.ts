@@ -24,13 +24,13 @@ import { createForegroundGuard } from './downloads/foreground.ts';
 import { createCoreRunners, type CoreRunners } from './downloads/core-runners.ts';
 import { clearReports, type DiagnosticSummary, exportReports, listReports, recordPayload } from './diagnostics/metrickit.ts';
 import { voiceEndEntry, type VoiceEndLevel } from './diagnostics/voice-end.ts';
-import type { NativeHost } from './native-api.ts';
+import type { NativeHost, NativeHttpResponse } from './native-api.ts';
 import { htmlToBlocks, validateLexicon, type Lexicon } from '@v1tts/frontend.ts';
 import { emptyLexiconStore, lexiconsFor, paragraphMapper, speechScript, type LexiconStore, type SpeechScript } from './narration/speech-script.ts';
 import { htmlEmphasis, narrationScript, type NarrationParagraph } from './narration/text.ts';
 import { pcImport, validatePcDrop, type PcImportResult } from './narration/pc-voice.ts';
 import { pcSyncState, type PcSyncState } from './pc-sync.ts';
-import { type BrowserRenderResult, createNativePlatform, type NativePlatform } from './platform.ts';
+import { type BrowserRenderResult, call as nativeCall, createNativePlatform, type NativePlatform } from './platform.ts';
 import { createGatedLoader, jsPluginsAllowed } from './sources/gate.ts';
 import { createLanPoller } from './ota/lan-poller.ts';
 import { type ApplyResult, type CheckResult, Ota } from './ota/ota.ts';
@@ -49,6 +49,8 @@ import type { MangaHostLib } from './lazy/manga-host.ts';
 import type { AnimeMethods } from './anime/contract.ts';
 import type { AnimeService } from './anime/service.ts';
 import type { AnimeHostLib } from './lazy/anime-host.ts';
+import type { VaultHostLib } from './lazy/vault-host.ts';
+import { createVaultShim, type VaultShim } from './vault/shim.ts';
 import { animeWireError } from './anime/wire.ts';
 import { readExtras, restoredList, withExtras, type BackupExtras } from './backup-extras.ts';
 import { ALL_BACKUP_UI_KEYS } from './backup/ui-keys.ts';
@@ -546,6 +548,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     // The service's own cancellable timer: 20 s adapter call deadline, ~1.2 s lookup budget, batched writes.
     timer: host.timers,
   });
+  // Home server ("vault", src/core/vault): personal flavor only; its bundle loads once this iPhone is paired.
+  const vault: VaultShim | null = __FLAVOR__ === 'personal' ? createVaultHost() : null;
   // Manhwa: personal flavor only. Sources of every kind (Aidoku WASM packages, our JS adapters; PC later) run in the
   // lazy manga-host bundle; library/progress/history follow iCloud like the novel library.
   const manga = new MangaService({
@@ -606,6 +610,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     readBundled: (rel) => host.bundle.read(`manga-sources/${rel}`),
     sleep: (ms) => platform.sleep(ms),
     timer: host.timers,
+    ...(vault ? { vault: vault.manga } : {}),
   });
   // Manhwa › Downloads: the queue + saved chapters (device only), settings (synced, in backups); the page runs the
   // transfers natively into GalleryDownloads/mg-<hash>/. The engine (manga/downloads.ts) is in the lazy manga-host
@@ -664,6 +669,90 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       return cleanSettings(null);
     }
   };
+  /** The home server's view of the app (src/core/vault/service.ts deps): Manhwa, Web Novels, ERO's saved list. */
+  function createVaultHost(): VaultShim {
+    let adultIds: { at: number; ids: Promise<Set<string>> } | null = null;
+    const adultSources = (): Promise<Set<string>> => {
+      if (!adultIds || platform.now() - adultIds.at > 10 * 60_000) {
+        adultIds = { at: platform.now(), ids: manga.sources().then((l) => new Set(l.filter((x) => x.contentRating === 2).map((x) => x.id))) };
+      }
+      return adultIds.ids;
+    };
+    const novelServices = app.services;
+    return createVaultShim({
+      local: platform.local,
+      load: () => platform.importLazyModule<VaultHostLib>('vault-host'),
+      http: async (req) => {
+        const json = await nativeCall<string>((cb) => host.http(JSON.stringify(req), cb));
+        const r = JSON.parse(json) as NativeHttpResponse;
+        return { status: r.status, headers: r.headers ?? {}, ...(r.body !== undefined ? { body: r.body } : {}), ...(r.base64 !== undefined ? { base64: r.base64 } : {}) };
+      },
+      binaryBodies: host.info.httpBodyBase64 === true,
+      timers: { set: (ms, fn) => host.timers.set(ms, fn), clear: (id) => host.timers.clear(id) },
+      power: () => (transfers ? transfers.power() : Promise.resolve({})),
+      inForeground: () => transfers?.inForeground() ?? true,
+      confirm: async (title, message, action, destructive) => (await platform.native.alert({ title, message, actions: [{ title: action, ...(destructive ? { destructive: true } : {}) }], cancel: 'Cancel' })) === 0,
+      notice: (title, message) => void platform.native.alert({ title, message, actions: [{ title: 'OK' }] }).catch(() => undefined),
+      emit: (event, payload) => host.emit(event, JSON.stringify(payload)),
+      log: (level, message) => platform.log(level, message),
+      now: () => platform.now(),
+      deviceName: 'iPhone',
+      ...(typeof host.crypto.sha256Base64 === 'function' ? { hashBase64: (b64: string) => host.crypto.sha256Base64!(b64) } : {}),
+      manga: {
+        library: async () => {
+          const l = await manga.libraryGet();
+          return { categories: l.categories, entries: l.entries.map((e) => ({ sourceId: e.sourceId, key: e.key, title: e.title, ...(e.cover ? { cover: e.cover } : {}), categories: e.categories, addedAt: e.addedAt })) };
+        },
+        adult: async (sourceId) => (await adultSources()).has(sourceId),
+        progress: () => manga.progressAll(),
+        applyProgress: (sourceId, key, chapterKey, p) => manga.progressMerge(sourceId, key, chapterKey, p),
+        downloads: async () => (dlIdle() ? [] : (await mangaDl()).doneChapters()),
+        readFile: (id, name) => galleryFolder(host.fs, host.info.localRoot).readBase64(id, name),
+        adopt: async (a) => {
+          const ok = await (await mangaDl()).adopt(a);
+          if (ok) host.emit('vault.pulled', JSON.stringify({ section: 'manga', sourceId: a.sourceId, key: a.manga.key }));
+          return ok;
+        },
+        queueSite: async (sourceId, m, chapters) => (await (await mangaDl()).add({ sourceId, manga: m, chapters })).added,
+        chapters: (sourceId, m) => manga.chapters(sourceId, m),
+      },
+      novels: {
+        library: () => Promise.resolve(novelServices.library.all().map((e) => ({ key: e.key, name: e.name, ...(e.cover ? { cover: e.cover } : {}), categoryIds: e.categoryIds, addedAt: e.addedAt }))),
+        progress: async (key) => {
+          const p = await novelServices.progress.get(key);
+          const path = p.value.lastChapterPath;
+          if (!path || !p.value.lastReadAt) return null;
+          const pos = p.position(path) ?? { percent: 0, paragraph: 0 };
+          return { chapterPath: path, ...(p.value.lastChapterName ? { chapterName: p.value.lastChapterName } : {}), position: pos, read: p.read.has(path), at: p.value.lastReadAt };
+        },
+        applyProgress: async (key, r) => {
+          const p = await novelServices.progress.get(key);
+          if ((p.value.lastReadAt ?? 0) >= r.at) return false;
+          p.setPosition(r.chapterPath, r.position);
+          if (r.read) p.setRead([r.chapterPath], true);
+          p.touch(r.chapterPath, undefined, r.at);
+          novelServices.library.update(key, (e) => {
+            e.lastReadAt = r.at;
+            e.lastChapterPath = r.chapterPath;
+          });
+          return true;
+        },
+        downloaded: async (key) => [...(await novelServices.downloads.downloadedSet(key))],
+        read: async (key, path) => (await novelServices.downloads.read(key, path))?.html ?? null,
+        store: async (key, items) => {
+          const i = key.indexOf(':');
+          if (i <= 0 || !novelServices.library.has(key)) return [];
+          novelServices.downloads.enqueue({ pluginId: key.slice(0, i), path: key.slice(i + 1) }, items.map((x) => x.chapterPath));
+          await novelServices.downloads.idle();
+          const have = await novelServices.downloads.downloadedSet(key);
+          return items.map((x) => x.chapterPath).filter((p) => have.has(p));
+        },
+      },
+      ero: {
+        saved: async () => (await media.saved({ offset: 0, limit: 5000 })).map((x) => ({ sourceId: x.sourceId, id: x.post.id, ...(x.post.title ? { title: x.post.title } : {}), ...(x.post.cover ? { cover: x.post.cover } : {}), at: x.at })),
+      },
+    });
+  }
   /** A manga.downloads.* call: personal flavor only, errors on the wire like the other manga.* calls. */
   const md = <T,>(f: (d: MangaDownloads) => Promise<T>): Promise<T> =>
     mw(async () => {
@@ -1450,6 +1539,42 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     });
     runners = live;
     host.timers.set(1200, () => void live.start().catch((err: unknown) => platform.log('warn', `Downloads didn't start: ${errorMessage(err)}`)));
+  }
+  // Home server: its calls, a sync after library / progress changes, chapters of library novels read from it first.
+  if (vault) {
+    Object.assign(table, vault.handlers, {
+      // Named here too (tests/native-contracts.test.ts): the pairing link the Swift hands over when a
+      // tachinovel://vault?url=…&code=… link opens the app (SceneDelegate.swift).
+      'vault.pairLink': (args: unknown) => (vault.handlers['vault.pairLink'] as (a: unknown) => Promise<unknown>)(args),
+    });
+    const watch: Record<string, 'library' | 'progress' | 'downloads'> = {
+      'library.add': 'library',
+      'library.remove': 'library',
+      'library.setCategories': 'library',
+      'progress.save': 'progress',
+      'progress.markRead': 'progress',
+      'library.markRead': 'progress',
+      'manga.library.add': 'library',
+      'manga.library.remove': 'library',
+      'manga.library.setCategory': 'library',
+      'manga.progress.set': 'progress',
+      'manga.progress.mark': 'progress',
+      'manga.downloads.add': 'downloads',
+      'media.save': 'library',
+    };
+    for (const [method, kind] of Object.entries(watch)) {
+      const fn = table[method];
+      if (fn) table[method] = async (a: never) => {
+        const r = await fn(a);
+        vault.changed(kind);
+        return r;
+      };
+    }
+    const chapters = app.services.chapters;
+    const siteChapter = chapters.fetchChapter.bind(chapters);
+    chapters.fetchChapter = async (key, pluginId, chapterPath, title, cacheIt, lane) => (await vault.novelChapter(key, chapterPath, lane === 'interactive' ? 'interactive' : 'background').catch(() => null)) ?? siteChapter(key, pluginId, chapterPath, title, cacheIt, lane);
+    if (host.info.launchReason === 'ui') vault.start();
+    transfers?.on('foreground', () => vault.foreground());
   }
   // App builds whose core can't drive the native downloaders: the page runs those queues.
   table['downloads.runner'] ??= () => Promise.resolve({ gallery: false, manga: false, anime: false });

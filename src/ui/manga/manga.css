@@ -826,6 +826,14 @@ button.mg-transition {
   color: var(--tint);
 }
 
+/* "On your home server" (Settings › Home Server): same spot and size as the bookmark, in the secondary colour. */
+.chapter-onserver {
+  flex: none;
+  display: inline-flex;
+  margin-left: 6px;
+  color: var(--label-2);
+}
+
 .mg-select-more {
   min-width: 44px;
   min-height: 44px;

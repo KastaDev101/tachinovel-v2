@@ -32,6 +32,10 @@ export function resetRelay(): void {
 export function pageRelayUrl(p: MangaPageImage, native = Capacitor.isNativePlatform()): string | null {
   if (!native || p.local || p.text !== undefined || p.web || !/^https?:\/\//i.test(p.url)) return null;
   if (relay.ok === 0 && relay.failed >= RELAY_GIVE_UP) return null;
+  // Home server pages carry its Bearer token; the relay only forwards Referer/Origin/User-Agent/Accept, so the
+  // server would close the socket (a failed load per page, and the relay switched off for site pages after 3).
+  // They load through the core instead (manga.image → the vault client adds the token itself).
+  if (p.headers && Object.keys(p.headers).some((k) => k.toLowerCase() === 'authorization')) return null;
   try {
     const h = btoa(JSON.stringify(p.headers ?? {}));
     return `tnimg://i?u=${encodeURIComponent(p.url)}&h=${encodeURIComponent(h)}`;

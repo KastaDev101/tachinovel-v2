@@ -12,6 +12,8 @@ final class NativeHTTP {
         let method: String?
         let headers: [String: String]?
         let body: String?
+        /// A binary body (the home server's uploads, src/core/vault/transfer.ts); wins over `body`.
+        let bodyBase64: String?
         let timeoutMs: Double?
         let responseType: String?
     }
@@ -64,7 +66,10 @@ final class NativeHTTP {
             let value = k.lowercased() == "user-agent" && v == legacyUserAgent ? pluginUserAgent : v
             request.setValue(value, forHTTPHeaderField: k)
         }
-        if let body = req.body { request.httpBody = Data(body.utf8) }
+        if let b64 = req.bodyBase64 {
+            guard let data = Data(base64Encoded: b64) else { return completion(.failure(HTTPError.badRequest("bodyBase64 is not base64"))) }
+            request.httpBody = data
+        } else if let body = req.body { request.httpBody = Data(body.utf8) }
         let wantsBase64 = req.responseType == "base64"
 
         let lock = NSLock()

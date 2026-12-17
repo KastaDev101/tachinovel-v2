@@ -71,6 +71,9 @@ export interface MangaPage {
   headers?: Record<string, string>;
   /** Markdown text page (author notes); no image. */
   text?: string;
+  /** The image's size when known ahead (the home server's pages): the reader sizes the page before it loads. */
+  width?: number;
+  height?: number;
   /** Opaque per-page context for the source (Aidoku PageContext). */
   context?: Record<string, string>;
   /** A second (usually smaller) copy to load when `url` fails; manga.image tries it by itself. */
@@ -426,6 +429,8 @@ export interface MangaChapterWithState extends MangaChapter {
   pages?: number;
   /** Every page is saved on this phone (Manhwa › Downloads). */
   downloaded?: boolean;
+  /** The home server holds the chapter (Settings › Home Server; it opens from there first). */
+  onServer?: boolean;
   bookmarked?: boolean;
 }
 

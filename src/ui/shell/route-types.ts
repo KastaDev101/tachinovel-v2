@@ -23,6 +23,7 @@ export type V2Route =
   | { name: 'settingsManga' }
   | { name: 'settingsEro' }
   | { name: 'settingsSync' }
+  | { name: 'settingsVault' }
   | { name: 'mangaSource'; sourceId: string; query?: string; listing?: string }
   | { name: 'mangaSeries'; sourceId: string; key: string; preview?: MangaSummary }
   | { name: 'mangaReader'; sourceId: string; key: string; chapterKey: string; title?: string; atEnd?: boolean }

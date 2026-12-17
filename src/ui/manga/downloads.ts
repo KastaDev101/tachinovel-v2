@@ -147,6 +147,10 @@ export function startMangaDownloads(): void {
         .catch(() => undefined);
       void nx.addListener('galleryPowerState', takePower).catch(() => undefined);
     }
+    // A chapter the home server sent to this phone (Settings › Home Server) is a finished download: lists and badges.
+    onCoreEvent('vault.pulled', () => {
+      if (!mangaDemo.peek()) void refreshDownloads(true);
+    });
     // The page runner looks again after the manhwa data changed (an update check may have queued new chapters, delete
     // after reading may have removed some) and when the app comes back to the front. Debounced: the reader saves
     // progress every few seconds.

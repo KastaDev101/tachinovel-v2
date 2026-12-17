@@ -60,6 +60,15 @@ enum DeepLinks {
             CoreHost.shared.request("ota.setSource", args: ["url": source])
             return
         }
+        // tachinovel://vault?url=<home server>&code=<one-time code> (the homelab app's QR / link) → the core's
+        // `vault.pair`, which asks the owner first and accepts only a tailnet or home-network address (src/core/vault/url.ts).
+        if url.scheme == "tachinovel" && url.host == "vault" {
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            guard let server = items.first(where: { $0.name == "url" })?.value, !server.isEmpty,
+                  let code = items.first(where: { $0.name == "code" })?.value, !code.isEmpty else { return }
+            CoreHost.shared.request("vault.pairLink", args: ["url": server, "code": code])
+            return
+        }
         guard url.scheme == "tachinovel", let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return }
         var args: [String: Any] = [:]
         for item in items {

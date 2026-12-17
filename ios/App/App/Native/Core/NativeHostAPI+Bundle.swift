@@ -37,7 +37,13 @@ extension NativeHostAPI {
                   let key = try? Curve25519.Signing.PublicKey(rawRepresentation: keyData) else { return false }
             return key.isValidSignature(signatureData, for: Data(message.utf8))
         }
+        // The home server's chapter packs (src/core/vault/transfer.ts): JS hashing without a JIT is ~4 s per 15 MB.
+        let sha256Base64: @convention(block) (String) -> String = { b64 in
+            guard let data = Data(base64Encoded: b64) else { return "" }
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
         set(o, "sha256Hex", fn(sha256Hex))
+        set(o, "sha256Base64", fn(sha256Base64))
         set(o, "verifyEd25519", fn(verifyEd25519))
         return o
     }

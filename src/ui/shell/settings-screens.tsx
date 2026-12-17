@@ -119,6 +119,7 @@ export function SettingsHome(): VNode {
                   { id: 'settings-anime', title: 'Anime', icon: 'tv', run: () => pushV2({ name: 'settingsAnime' }) },
                   { id: 'settings-ero', title: 'ERO', icon: 'flame.fill', run: () => pushV2({ name: 'settingsEro' }) },
                   { id: 'settings-pcsync', title: 'PC Sync', icon: 'internaldrive', run: () => pushV2({ name: 'settingsSync' }) },
+                  { id: 'settings-vault', title: 'Home Server', icon: 'arrow.triangle.2.circlepath', run: () => pushV2({ name: 'settingsVault' }) },
                 ]
               : []),
           ],

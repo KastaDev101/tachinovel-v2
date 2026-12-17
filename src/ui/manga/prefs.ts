@@ -3,6 +3,7 @@
  * manhwa, right-to-left for manga) unless the user picked one for that series or changed the default.
  */
 import { signal } from '@preact/signals';
+import { callCore } from '../capacitor-client.ts';
 import { onBackupRestored } from '../shell/backup-restored.ts';
 import type { MangaViewer } from './types.ts';
 
@@ -104,6 +105,8 @@ onBackupRestored(() => (mangaPrefs.value = read()));
 
 export function setMangaPrefs(patch: Partial<MangaPrefs>): void {
   const next = { ...mangaPrefs.peek(), ...patch };
+  // The home server backs up ERO only while 18+ is on (src/core/vault): tell it when the switch moves.
+  if (patch.adult !== undefined && patch.adult !== mangaPrefs.peek().adult) void callCore('vault.adult', { on: patch.adult }).catch(() => undefined);
   mangaPrefs.value = next;
   try {
     localStorage.setItem(KEY, JSON.stringify(next));

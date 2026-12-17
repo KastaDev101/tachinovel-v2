@@ -871,6 +871,76 @@ export class MangaDownloads {
     return { id: item.id, pages };
   }
 
+  /**
+   * The chapters saved on this phone with their page file names (the home server's inventory and uploads,
+   * src/core/vault). Text pages have no file and are left out.
+   */
+  async doneChapters(): Promise<{ sourceId: string; key: string; chapterKey: string; id: string; names: string[]; bytes: number }[]> {
+    const f = await this.load();
+    return f.items
+      .filter((x) => x.status === 'done' && typeof x.exts === 'string')
+      .map((x) => ({
+        sourceId: x.sourceId,
+        key: x.key,
+        chapterKey: x.chapter.key,
+        id: x.id,
+        names: [...(x.exts as string)].flatMap((c, i) => (c === 't' ? [] : [pageName(i, EXT[c] ?? 'jpg')])),
+        bytes: x.bytes,
+      }));
+  }
+
+  /**
+   * A whole chapter that arrived in one piece (a home server pack, src/core/vault): its image files, in reading order,
+   * written into the chapter's folder exactly as a finished download (same folder id, page names, .chapter.json), so
+   * badges, offline reading, Storage and the delete rules treat it like any download. False when it was already saved
+   * or a file isn't an image.
+   */
+  async adopt(args: { sourceId: string; manga: { key: string; title: string; cover?: string }; chapter: { key: string; title?: string; number?: number }; files: { name: string; base64: string }[] }): Promise<boolean> {
+    const f = await this.load();
+    const { sourceId, manga, chapter, files } = args;
+    if (!sourceId || !manga?.key || !chapter?.key || !files.length) throw new DlError('A chapter with files is required');
+    const id = downloadId(sourceId, manga.key, chapter.key);
+    const old = f.items.find((x) => x.id === id);
+    if (old?.status === 'done') return false;
+    if (old?.status === 'running') return false; // the site download is on it; it finishes on its own
+    let exts = '';
+    let bytes = 0;
+    for (const [i, file] of files.entries()) {
+      const ext = extOf(file.name);
+      if (!/\.(jpe?g|png|webp|gif|avif|heic|bmp)$/i.test(file.name) || looksHtml(file.base64) || file.base64.length * 0.75 > MAX_PAGE_BYTES) {
+        this.removeFolder(id);
+        throw new DlError(`Page ${i + 1} isn’t an image`, 'HTML');
+      }
+      this.d.folder.write(id, pageName(i, ext), file.base64, true);
+      exts += CODE[ext] ?? 'j';
+      bytes += this.d.folder.size(id, pageName(i, ext));
+    }
+    if (old) f.items.splice(f.items.indexOf(old), 1);
+    const now = this.d.now();
+    const item: MangaDownload = {
+      id,
+      sourceId,
+      key: manga.key,
+      title: (manga.title || manga.key).slice(0, 300),
+      ...(manga.cover && manga.cover.length < 4096 && !manga.cover.startsWith('data:') ? { cover: manga.cover } : {}),
+      chapter: { key: chapter.key, ...(chapter.title ? { title: chapter.title.slice(0, 300) } : {}), ...(chapter.number !== undefined ? { number: chapter.number } : {}) },
+      status: 'done',
+      order: 0,
+      addedAt: now,
+      doneAt: now,
+      pages: exts.length,
+      saved: exts.length,
+      bytes,
+      tries: 0,
+      exts,
+    };
+    const { status: _s, order: _o, tries: _t, saved: _v, pages: _p, addedAt: _a, ...keep } = item;
+    this.d.folder.write(id, CHAPTER_FILE, JSON.stringify({ schemaVersion: 1, ...keep }), false);
+    f.items.push(item);
+    await this.save();
+    return true;
+  }
+
   /** A saved page as a data: URL (when the page can't load the file itself). */
   image(id: unknown, name: unknown): Promise<{ dataUrl: string }> {
     if (typeof id !== 'string' || !id.startsWith(MANGA_DL_PREFIX) || typeof name !== 'string' || !/^\d{4}\.[a-z0-9]{2,5}$/.test(name)) return Promise.reject(new DlError('A saved page is required'));

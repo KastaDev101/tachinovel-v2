@@ -65,6 +65,7 @@ export function describeRoute(r: Route | V2Route): string {
     case 'settingsAnime':
     case 'settingsEro':
     case 'settingsSync':
+    case 'settingsVault':
       return r.name;
     case 'anime': // no search text
       return describeAnime(r.to);

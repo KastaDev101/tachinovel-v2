@@ -232,6 +232,7 @@ function renderRoute(route: Route | V2Route): VNode {
     case 'settingsManga':
     case 'settingsEro':
     case 'settingsSync':
+    case 'settingsVault':
     case 'mangaSource':
     case 'mangaSeries':
     case 'mangaReader':

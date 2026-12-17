@@ -53,6 +53,8 @@ export interface NativeHttpRequest {
   method?: string;
   headers?: Record<string, string>;
   body?: string;
+  /** A binary body (base64). Only when `info.httpBodyBase64` is true (app builds from 2026-12-17); wins over `body`. */
+  bodyBase64?: string;
   timeoutMs?: number;
   /** 'text' (default): body decoded with the response charset (fallback UTF-8, then Latin-1). */
   responseType?: 'text' | 'base64';
@@ -119,12 +121,16 @@ export interface NativeHostInfo {
    * null or missing = the bundle shipped inside the app (src/core/ota/ota.ts).
    */
   webBundle?: string | null;
+  /** The native HTTP takes `bodyBase64` (binary uploads to the home server). Missing on older app builds. */
+  httpBodyBase64?: boolean;
 }
 
 /** CryptoKit, synchronous (small inputs). */
 export interface NativeCrypto {
   /** SHA-256 of the UTF-8 bytes of `text`, lowercase hex. */
   sha256Hex(text: string): string;
+  /** SHA-256 of the bytes `base64` stands for, lowercase hex ('' for bad base64). App builds from 2026-12-17 (home server packs). */
+  sha256Base64?(base64: string): string;
   /** Ed25519: is `signatureBase64` (64 bytes) a signature of the UTF-8 `message` under the raw 32-byte key? */
   verifyEd25519(publicKeyBase64: string, message: string, signatureBase64: string): boolean;
 }

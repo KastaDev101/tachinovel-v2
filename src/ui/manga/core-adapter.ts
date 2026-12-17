@@ -81,7 +81,7 @@ async function fillChapters(call: CoreCall, sourceId: string, a: Args): Promise<
   const series = ref(sourceId, str(a, 'key'));
   const m = chapterList(series) ?? new Map<string, CoreChapter>();
   for (const c of list) {
-    const { read: _read, page: _page, downloaded: _downloaded, ...plain } = c;
+    const { read: _read, page: _page, downloaded: _downloaded, onServer: _onServer, ...plain } = c;
     m.set(c.key, plain);
   }
   chapters.set(series, m);
@@ -247,6 +247,7 @@ function page(p: MangaPage, headers: Record<string, string> | undefined): MangaP
     index: p.index,
     url: p.url ?? '',
     ...(Object.keys(h).length ? { headers: h } : {}),
+    ...(p.width && p.height ? { width: p.width, height: p.height } : {}),
     ...(p.fallback ? { fallback: p.fallback } : {}),
     ...(p.text !== undefined ? { text: p.text } : {}),
     ...(p.web ? { web: p.web } : {}),
@@ -317,6 +318,7 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
           ...(read ? { read: true } : {}),
           ...(at !== undefined && !read ? { lastPage: at, ...(c.pages ? { pageCount: c.pages } : {}) } : {}),
           ...(downloaded ? { downloaded: true } : {}),
+          ...(c.onServer ? { onServer: true } : {}),
           ...(c.bookmarked ? { bookmarked: true } : {}),
         };
       });

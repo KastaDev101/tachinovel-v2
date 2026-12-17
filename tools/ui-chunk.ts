@@ -291,7 +291,18 @@ export const INSIGHTS_CHUNK: UiChunk = {
   mainCss: [path.join(v1Ui, 'styles', 'extras.css')],
 };
 
-export const UI_CHUNKS: readonly UiChunk[] = [INSIGHTS_CHUNK, MANGA_CHUNK, ANIME_CHUNK, ERO_HOME_CHUNK, ERO_LISTS_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, VOICE_LAB_CHUNK, GENRE_CARDS_CHUNK, ...SUB_CHUNKS];
+/** Settings › Home Server (2026-12-17, src/ui/vault; personal flavor): loaded when the screen opens. */
+const vaultDir = path.join(root, 'src', 'ui', 'vault');
+export const VAULT_CHUNK: UiChunk = {
+  name: 'vault',
+  entry: path.join(vaultDir, 'entry.ts'),
+  script: 'ui-vault.js',
+  dir: vaultDir,
+  mainSide: new Set(['lazy.tsx']),
+  also: [],
+};
+
+export const UI_CHUNKS: readonly UiChunk[] = [INSIGHTS_CHUNK, VAULT_CHUNK, MANGA_CHUNK, ANIME_CHUNK, ERO_HOME_CHUNK, ERO_LISTS_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, VOICE_LAB_CHUNK, GENRE_CARDS_CHUNK, ...SUB_CHUNKS];
 
 const posix = (p: string): string => p.replace(/\\/g, '/');
 const inside = (dir: string, file: string): string | null => {

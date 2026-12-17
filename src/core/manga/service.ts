@@ -92,6 +92,23 @@ export interface MangaServiceDeps {
   timer?: RateTimer;
   /** A state file couldn't be saved (a full iPhone): core.ts tells the owner once (v1's storage alarm). */
   writeFailed?(err: unknown): void;
+  /** The home server (src/core/vault, personal flavor, paired only): chapters it holds open from it first. */
+  vault?: MangaVaultHooks;
+}
+
+/** What the manga service asks of the home server (core.ts wires them to the lazy vault bundle). Never throws. */
+export interface MangaVaultHooks {
+  /** The chapter's pages from the server (its own file URLs, with its auth header), or null: the site then. */
+  pages(sourceId: string, key: string, chapterKey: string): Promise<MangaPage[] | null>;
+  /** The URL is one of the server's files. */
+  owns(url: string): boolean;
+  image(url: string): Promise<{ base64: string; type: string }>;
+  /** Where a server page came from: its site page at the same index is the fallback. */
+  pageSource(url: string): { sourceId: string; key: string; chapterKey: string; index: number } | null;
+  /** Chapter keys the server holds ("On server" marks); null when unknown. */
+  onServer(sourceId: string, key: string): Promise<Set<string> | null>;
+  /** The server's chapter list when the site can't list (offline, site down); null when it has none. */
+  chapterList(sourceId: string, key: string): Promise<MangaChapter[] | null>;
 }
 
 interface SourceRow extends MangaSourceInfo {
@@ -821,10 +838,12 @@ export class MangaService {
     try {
       list = newestFirst(await this.browse(sourceId, () => this.memo(src, 'chapters', m.key, MANGA_CACHE.chapters, () => src.getChapterList(m))));
     } catch (err) {
-      // Offline (or the site unreachable): the chapters saved on this phone still open.
+      // Offline (or the site unreachable): the chapters saved on this phone still open, and those on the home server.
       const saved = transportError(err) ? await this.dl?.offlineChapters(sourceId, m.key) : undefined;
-      if (!saved?.length) throw err;
-      [list, offline] = [newestFirst(saved), true];
+      const server = transportError(err) ? await this.d.vault?.chapterList(sourceId, m.key).catch(() => null) : null;
+      if (!saved?.length && !server?.length) throw err;
+      const keys = new Set((saved ?? []).map((c) => c.key));
+      [list, offline] = [newestFirst([...(saved ?? []), ...(server ?? []).filter((c) => !keys.has(c.key))]), true];
     }
     const ref = mangaRef(sourceId, m.key);
     const prog = (await this.progress.get()).series[ref];
@@ -834,11 +853,11 @@ export class MangaService {
       this.rememberChapters(ref, list);
       await this.noteChapters(ref, list, false);
     }
-    const saved = (await this.dl?.savedKeys(sourceId, m.key).catch(() => null)) ?? null;
+    const [saved, server] = await Promise.all([this.dl?.savedKeys(sourceId, m.key).catch(() => null) ?? null, this.d.vault?.onServer(sourceId, m.key).catch(() => null) ?? null]);
     const marks = prog?.bookmarks?.length ? new Set(prog.bookmarks) : null;
     return list.map((c) => {
       const p = prog?.chapters[c.key];
-      return { ...c, read: p?.read === true, ...(p && !p.read && p.page > 0 ? { page: p.page, ...(p.pages ? { pages: p.pages } : {}) } : {}), ...(saved?.has(c.key) ? { downloaded: true } : {}), ...(marks?.has(c.key) ? { bookmarked: true } : {}) };
+      return { ...c, read: p?.read === true, ...(p && !p.read && p.page > 0 ? { page: p.page, ...(p.pages ? { pages: p.pages } : {}) } : {}), ...(saved?.has(c.key) ? { downloaded: true } : {}), ...(server?.has(c.key) ? { onServer: true } : {}), ...(marks?.has(c.key) ? { bookmarked: true } : {}) };
     });
   }
 
@@ -918,6 +937,8 @@ export class MangaService {
    */
   async downloadImage(sourceId: string, url: unknown, headers?: Record<string, string>): Promise<{ base64: string; type: string }> {
     const u = needString(url, 'url');
+    const v = await this.vaultImage(u, false);
+    if (v) return v;
     if (!/^https?:\/\//i.test(u)) throw new MangaError('Only http(s) images can be loaded');
     const src = await this.source(needString(sourceId, 'sourceId'));
     const box: { got: { base64: string; headers: Record<string, string> } | null } = { got: null };
@@ -937,7 +958,36 @@ export class MangaService {
     return { base64: got.base64, type };
   }
 
+  /** A chapter's pages: from the home server when it holds the chapter (2.5 s at most), else from the site. */
   async pages(sourceId: string, manga: unknown, chapter: unknown): Promise<MangaPage[]> {
+    const c = needChapter(chapter);
+    if (c.locked) throw new MangaError('This chapter is locked on the site', 'LOCKED');
+    const fromServer = this.d.vault ? await this.d.vault.pages(needString(sourceId, 'sourceId'), needEntry(manga).key, c.key).catch(() => null) : null;
+    if (fromServer?.length) return fromServer;
+    return this.sitePages(sourceId, manga, c);
+  }
+
+  /**
+   * A home server page image (bytes); when the server can't give it, the site's page at the same index (its own
+   * headers: the server's token never goes to a site). Null for any other URL.
+   */
+  private async vaultImage(u: string, owner: boolean): Promise<{ base64: string; type: string } | null> {
+    const v = this.d.vault;
+    if (!v?.owns(u)) return null;
+    try {
+      return await v.image(u);
+    } catch (err) {
+      const at = v.pageSource(u);
+      if (!at) throw err instanceof Error ? err : new MangaError('The home server didn’t send the page', 'NETWORK');
+      const site = await this.sitePages(at.sourceId, { key: at.key, title: at.key }, { key: at.chapterKey });
+      const p = site.find((x) => x.index === at.index) ?? site[at.index];
+      if (!p?.url) throw new MangaError('The home server didn’t send the page', 'NETWORK');
+      return owner ? this.imageBytes(at.sourceId, p.url, p.headers) : this.downloadImage(at.sourceId, p.url, p.headers);
+    }
+  }
+
+  /** A chapter's pages from the site (the reader's fallback when the server can't serve it). */
+  async sitePages(sourceId: string, manga: unknown, chapter: unknown): Promise<MangaPage[]> {
     const c = needChapter(chapter);
     if (c.locked) throw new MangaError('This chapter is locked on the site', 'LOCKED');
     const src = await this.source(needString(sourceId, 'sourceId'));
@@ -983,6 +1033,8 @@ export class MangaService {
   /** An image's original bytes through the source's pacing and headers (the reader's manga.image, downloads' fill). */
   async imageBytes(sourceId: string, url: unknown, headers?: Record<string, string>): Promise<{ base64: string; type: string }> {
     const u = needString(url, 'url');
+    const v = await this.vaultImage(u, true);
+    if (v) return v;
     if (!/^https?:\/\//i.test(u)) throw new MangaError('Only http(s) images can be loaded');
     const src = await this.source(needString(sourceId, 'sourceId'));
     const box: { got: { base64: string; headers: Record<string, string> } | null } = { got: null };
@@ -1135,6 +1187,43 @@ export class MangaService {
   }
 
   // ---- progress / history ----
+
+  /** Every series' progress (the home server's sync, src/core/vault). */
+  async progressAll(): Promise<{ sourceId: string; key: string; chapters: Record<string, MangaChapterProgress> }[]> {
+    const lib = await this.library.get();
+    const out: { sourceId: string; key: string; chapters: Record<string, MangaChapterProgress> }[] = [];
+    for (const [ref, p] of Object.entries((await this.progress.get()).series)) {
+      const e = lib.entries[ref];
+      const i = ref.indexOf('\u0001');
+      if (i <= 0) continue;
+      out.push({ sourceId: e?.sourceId ?? ref.slice(0, i), key: e?.key ?? ref.slice(i + 1), chapters: p.chapters });
+    }
+    return out;
+  }
+
+  /**
+   * A position read elsewhere (the home server: the PC reader, another device), kept only when newer than this phone's
+   * (newest `at` wins). Updates the series' last chapter, its library entry's last read and unread count.
+   */
+  async progressMerge(sourceId: string, key: string, chapterKey: string, p: { page: number; pages?: number; read: boolean; at: number }): Promise<boolean> {
+    const ref = mangaRef(needString(sourceId, 'sourceId'), needString(key, 'key'));
+    const store = await this.progress.get();
+    const series = (store.series[ref] ??= { chapters: {} });
+    const before = series.chapters[chapterKey];
+    if (before && before.at >= p.at) return false;
+    series.chapters[chapterKey] = { ...(before ?? {}), read: p.read || before?.read === true, page: Math.max(0, Math.floor(p.page)), at: p.at, ...(p.pages ? { pages: Math.floor(p.pages) } : {}) };
+    const newest = Object.entries(series.chapters).reduce((a, b) => (b[1].at > a[1].at ? b : a));
+    series.lastChapterKey = newest[0];
+    void this.progress.save();
+    const lib = await this.library.get();
+    const entry = lib.entries[ref];
+    if (entry) {
+      entry.lastReadAt = Math.max(entry.lastReadAt ?? 0, p.at);
+      await this.recount(ref, entry);
+      void this.library.save();
+    }
+    return true;
+  }
 
   async progressGet(sourceId: string, key: string): Promise<MangaProgress> {
     return (await this.progress.get()).series[mangaRef(needString(sourceId, 'sourceId'), needString(key, 'key'))] ?? { chapters: {} };

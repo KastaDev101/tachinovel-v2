@@ -81,7 +81,7 @@ export interface NativePlatform extends Platform {
   /** Free-sideload layout (synced store in Documents) when there is no iCloud; null with iCloud. */
   readonly layout: LayoutResult | null;
   /** Lazy bundle by name (v1's importLazy covers plugin-host only): media-host is Browse › Galleries (personal flavor). */
-  importLazyModule<T>(name: 'plugin-host' | 'media-host' | 'manga-host' | 'anime-host'): Promise<T>;
+  importLazyModule<T>(name: 'plugin-host' | 'media-host' | 'manga-host' | 'anime-host' | 'vault-host'): Promise<T>;
   /** One cookie of an https URL's site ('' when none or the app is too old). */
   cookie(url: string, name: string): string;
   /** Sign out of a site: its cookies everywhere. */
@@ -324,7 +324,7 @@ export function createNativePlatform(host: NativeHost): NativePlatform {
   }
 
   /** Loads a lazy bundle; any failure (including the store-flavor refusal) is a rejected promise. */
-  function importLazy<T>(name: 'plugin-host' | 'media-host' | 'manga-host' | 'anime-host'): Promise<T> {
+  function importLazy<T>(name: 'plugin-host' | 'media-host' | 'manga-host' | 'anime-host' | 'vault-host'): Promise<T> {
     try {
       // Store builds ship no JS plugin host at all; refuse explicitly (defense in depth for 2.5.2).
       if (__FLAVOR__ === 'store') throw new Error(`${name} is not part of this build`);

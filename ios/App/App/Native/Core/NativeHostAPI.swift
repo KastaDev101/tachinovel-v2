@@ -219,6 +219,8 @@ final class NativeHostAPI {
         set(o, "documentsRoot", host.documentsRoot.path)
         set(o, "webBundle", WebBundle.runningId.map { $0 as Any } ?? NSNull())
         set(o, "launchReason", launchReason)
+        // The native HTTP takes a binary body (`bodyBase64`): the core uploads to the home server only when this is set.
+        set(o, "httpBodyBase64", true)
         return o
     }
 

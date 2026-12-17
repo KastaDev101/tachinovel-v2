@@ -131,6 +131,8 @@ export interface MangaChapter {
   pageCount?: number;
   /** Every page is saved on this phone (Manhwa › Downloads). */
   downloaded?: boolean;
+  /** The home server holds it (Settings › Home Server): it opens from there first. */
+  onServer?: boolean;
   /** Bookmarked (the chapter list's Bookmarked filter). */
   bookmarked?: boolean;
 }
