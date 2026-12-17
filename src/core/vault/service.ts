@@ -507,7 +507,7 @@ export class VaultService {
         if (!scopes.includes(scope)) continue;
         for (const [chapterKey, p] of Object.entries(s.chapters)) {
           if (p.at <= (pushed[scope] ?? 0)) continue;
-          items[scope].push({ ref: mangaVaultRef(s.sourceId, s.key), item: chapterKey, kind: 'manga', position: { page: p.page, ...(p.pages ? { pages: p.pages } : {}), read: p.read }, updatedAt: isoTime(p.at) });
+          items[scope].push({ ref: mangaVaultRef(s.sourceId, s.key), item: chapterKey, kind: 'manga', position: { page: p.page, ...(p.pages ? { pages: p.pages, ratio: p.pages > 1 ? Math.min(1, p.page / (p.pages - 1)) : 1 } : {}), read: p.read, done: p.read }, updatedAt: isoTime(p.at) });
           newest[scope] = Math.max(newest[scope], p.at);
         }
       }
@@ -516,7 +516,7 @@ export class VaultService {
       for (const n of await this.d.novels.library()) {
         const p = await this.d.novels.progress(n.key).catch(() => null);
         if (!p || p.at <= (pushed.main ?? 0)) continue;
-        items.main.push({ ref: n.key, item: p.chapterPath, kind: 'novel', position: { ...p.position, read: p.read }, updatedAt: isoTime(p.at) });
+        items.main.push({ ref: n.key, item: p.chapterPath, kind: 'novel', position: { ...p.position, ratio: Math.min(1, Math.max(0, p.position.percent)), read: p.read, done: p.read }, updatedAt: isoTime(p.at) });
         newest.main = Math.max(newest.main, p.at);
       }
     }
@@ -545,11 +545,31 @@ export class VaultService {
     const i = ref.indexOf(':');
     if (i <= 0) return;
     const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0);
-    const isManga = kind === 'manga' || (kind === undefined && typeof pos.page === 'number');
+    // The PC reader writes {ratio, done, by:"pc"} (contract Changes 2026-12-17); the phone writes page/percent and ratio.
+    const ratio = typeof pos.ratio === 'number' && Number.isFinite(pos.ratio) ? Math.min(1, Math.max(0, pos.ratio)) : null;
+    const read = pos.read === true || pos.done === true;
+    const sourceId = ref.slice(0, i);
+    const key = ref.slice(i + 1);
+    // GET /v1/progress carries no kind (server api.mjs getProgress), and the PC writes no page: a ref the phone knows
+    // as a manga series (library or progress) is manga, anything else a novel.
+    const knownManga = async (): Promise<boolean> => {
+      if (!this.d.manga) return false;
+      const lib = await this.d.manga.library();
+      if (lib.entries.some((e) => e.sourceId === sourceId && e.key === key)) return true;
+      return (await this.d.manga.progress()).some((s) => s.sourceId === sourceId && s.key === key);
+    };
+    const isManga = kind === 'manga' || (kind === undefined && (typeof pos.page === 'number' || (await knownManga())));
     if (isManga && this.d.manga) {
-      await this.d.manga.applyProgress(ref.slice(0, i), ref.slice(i + 1), item, { page: Math.floor(num(pos.page)), ...(num(pos.pages) ? { pages: Math.floor(num(pos.pages)) } : {}), read: pos.read === true, at });
+      let pages = Math.floor(num(pos.pages));
+      let page = Math.floor(num(pos.page));
+      if (typeof pos.page !== 'number' && ratio !== null) {
+        if (!pages) pages = (await this.d.manga.progress()).find((s) => s.sourceId === sourceId && s.key === key)?.chapters[item]?.pages ?? 0;
+        page = pages > 1 ? Math.round(ratio * (pages - 1)) : 0;
+      }
+      await this.d.manga.applyProgress(sourceId, key, item, { page, ...(pages ? { pages } : {}), read, at });
     } else if ((kind === 'novel' || kind === undefined) && this.d.novels) {
-      await this.d.novels.applyProgress(ref, { chapterPath: item, position: { percent: Math.min(1, num(pos.percent)), paragraph: Math.floor(num(pos.paragraph)), ...(typeof pos.offset === 'number' ? { offset: pos.offset } : {}) }, read: pos.read === true, at });
+      const percent = typeof pos.percent === 'number' ? Math.min(1, num(pos.percent)) : (ratio ?? 0);
+      await this.d.novels.applyProgress(ref, { chapterPath: item, position: { percent, paragraph: Math.floor(num(pos.paragraph)), ...(typeof pos.offset === 'number' ? { offset: pos.offset } : {}) }, read, at });
     }
   }
 

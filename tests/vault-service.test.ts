@@ -172,6 +172,23 @@ describe('vault sync', () => {
     // and the server keeps the phone's newer c2
     expect(mock.state.progress.get('main\u0001src:s1\u0001c2')?.updatedAt).toBe(new Date(2000).toISOString()); // ISO-8601 UTC, as the server compares text
   });
+
+  it("progress: reads the PC reader's {ratio, done} and writes ratio back", async () => {
+    mock = await startVaultMock();
+    const manga = fakeManga();
+    manga.entries.push({ sourceId: 'src', key: 's1', title: 'Demo', categories: [], addedAt: 1 });
+    manga.prog.set('src:s1', { c1: { page: 0, pages: 21, read: false, at: 1000 }, c3: { page: 5, pages: 11, read: false, at: 1500 } });
+    const novels = fakeNovels();
+    const { s } = service(mock, { manga, novels });
+    await s.pair(mock.url, mock.code());
+    await s.settings({ keepNext: 0 });
+    mock.state.progress.set('main\u0001src:s1\u0001c1', { scope: 'main', ref: 'src:s1', item: 'c1', kind: 'manga', position: { ratio: 0.5, done: false, by: 'pc' }, updatedAt: new Date(3000).toISOString() });
+    mock.state.progress.set('main\u0001nov:book-1\u0001ch-4', { scope: 'main', ref: 'nov:book-1', item: 'ch-4', kind: 'novel', position: { ratio: 0.75, done: true, by: 'pc' }, updatedAt: new Date(4000).toISOString() });
+    await s.syncNow();
+    expect(manga.prog.get('src:s1')?.c1).toMatchObject({ page: 10, read: false, at: 3000 }); // 0.5 of 21 pages
+    expect(novels.pos.get('nov:book-1')).toMatchObject({ chapterPath: 'ch-4', position: { percent: 0.75 }, read: true, at: 4000 });
+    expect(mock.state.progress.get('main\u0001src:s1\u0001c3')?.position).toMatchObject({ page: 5, pages: 11, ratio: 0.5, done: false });
+  });
 });
 
 describe('vault uploads', () => {
