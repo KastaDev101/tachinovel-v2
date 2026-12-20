@@ -42,12 +42,18 @@ struct HLSVariant {
     var shortSide = 0
     /// CODECS, lowercased ("" when absent).
     var codecs = ""
+    /// FRAME-RATE (0 when absent): at the same size a 60 fps version beats a 30 fps one.
+    var frameRate = 0.0
 
     /// The highest-quality version: the most pixels first (a 1080p stream beats a 720p one even when the 720p one
-    /// claims a higher peak rate), then the highest peak BANDWIDTH, then AVERAGE-BANDWIDTH.
+    /// claims a higher peak rate), then the highest FRAME-RATE (a 1080p60 copy beats a 1080p30 one even when the 30
+    /// fps copy claims a higher peak), then the highest peak BANDWIDTH, then AVERAGE-BANDWIDTH. Same order as the
+    /// core's topRung (src/core/media/variants.ts).
     static func best(_ variants: [HLSVariant]) -> HLSVariant? {
         variants.max { a, b in
-            (a.pixels, a.bandwidth, a.averageBandwidth) < (b.pixels, b.bandwidth, b.averageBandwidth)
+            if a.pixels != b.pixels { return a.pixels < b.pixels }
+            if a.frameRate != b.frameRate { return a.frameRate < b.frameRate }
+            return (a.bandwidth, a.averageBandwidth) < (b.bandwidth, b.averageBandwidth)
         }
     }
 
@@ -189,6 +195,7 @@ enum HLSPlaylist {
                 variant.shortSide = HLSVariant.size(a["RESOLUTION"]).map { min($0.0, $0.1) } ?? 0
                 variant.codecs = (a["CODECS"] ?? "").lowercased()
                 variant.averageBandwidth = Int(a["AVERAGE-BANDWIDTH"] ?? "") ?? 0
+                if let rate = Double(a["FRAME-RATE"] ?? ""), rate > 0, rate <= 1000 { variant.frameRate = rate }
                 out.variants.append(variant)
             }
         }

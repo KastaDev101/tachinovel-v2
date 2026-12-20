@@ -118,5 +118,23 @@ check(refusal("#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"https://k.demo.invalid/k\"") =
 check(refusal("#EXT-X-KEY:METHOD=AES-128,URI=\"https://k.demo.invalid/k\"\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://x\",KEYFORMAT=\"com.apple.streamingkeydelivery\"") == "ok", "AES-128 identity key wins over an extra DRM key")
 check(refusal("#EXT-X-KEY:METHOD=AES-128,URI=\"http://k.demo.invalid/k\"") == "parse", "key at a non-https address refused")
 
+// Version pick: most pixels, then FRAME-RATE, then bandwidth (a 1080p60 copy beats a 1080p30 one with a higher peak).
+func picked(_ body: String) -> String? {
+    guard case .multivariant(let m)? = try? HLSPlaylist.parse(Data(body.utf8), base: base) else { return nil }
+    return HLSVariant.best(m.variants)?.url.lastPathComponent
+}
+let ladder = """
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=9000000,RESOLUTION=1920x1080,FRAME-RATE=30.000
+p1080_30.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080,FRAME-RATE=59.940
+p1080_60.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=6000000,RESOLUTION=1280x720,FRAME-RATE=60
+p720_60.m3u8
+"""
+check(picked(ladder) == "p1080_60.m3u8", "1080p60 beats 1080p30 with a higher peak")
+check(picked(ladder.replacingOccurrences(of: ",FRAME-RATE=30.000", with: "").replacingOccurrences(of: ",FRAME-RATE=59.940", with: "")) == "p1080_30.m3u8", "no FRAME-RATE: highest peak at the same size")
+check(picked("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1920x1080,FRAME-RATE=24\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2,RESOLUTION=1280x720,FRAME-RATE=60\nb.m3u8\n") == "a.m3u8", "more pixels still beat a higher frame rate")
+
 print(failures == 0 ? "PASS hls-crypto" : "FAIL hls-crypto: \(failures)")
 exit(failures == 0 ? 0 : 1)

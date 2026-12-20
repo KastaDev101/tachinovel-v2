@@ -213,9 +213,11 @@ describe('one-time clean-up of the removed Enhance feature', () => {
 });
 
 describe('best variant', () => {
-  it('HLS downloads take the version with the most pixels, then the highest peak and average bandwidth', () => {
+  it('HLS downloads take the version with the most pixels, then the highest frame rate, then peak and average bandwidth', () => {
     const hls = read(`${SHELL}/GalleryHLS.swift`) + read(`${SHELL}/GalleryHLSPlaylist.swift`);
-    expect(hls).toMatch(/\(a\.pixels, a\.bandwidth, a\.averageBandwidth\) < \(b\.pixels, b\.bandwidth, b\.averageBandwidth\)/);
+    // Order checked on real playlists by tests/swift/hls-crypto (ci/hls-crypto-check.sh): 1080p60 beats 1080p30.
+    expect(hls).toMatch(/if a\.pixels != b\.pixels \{ return a\.pixels < b\.pixels \}\s+if a\.frameRate != b\.frameRate \{ return a\.frameRate < b\.frameRate \}\s+return \(a\.bandwidth, a\.averageBandwidth\) < \(b\.bandwidth, b\.averageBandwidth\)/);
+    expect(hls).toMatch(/variant\.frameRate = rate/);
     // The best version the iPhone can save (VP9/VP8, and AV1 without a decoder, are passed over: tests/gallery-hls-save.test.ts).
     expect(hls).toMatch(/guard let top = HLSVariant\.best\(playlist\.variants\)/);
     expect(hls).toMatch(/guard let pick = HLSVariant\.best\(usable\)/);
