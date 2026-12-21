@@ -386,6 +386,8 @@ export interface SavedEntry {
 }
 
 export const MAX_SAVED = 5000;
+/** Marker: downloads made before "a download is also in Saved" were copied into Saved (once). */
+export const DL_SAVED_MARK = 'media/dl-saved.json';
 
 export const MAX_HISTORY = 300;
 const INDEX = 'media/sources/index.json';
@@ -3119,8 +3121,16 @@ export class MediaService {
     if (p.photoCount !== undefined) keep.photoCount = p.photoCount;
     const entry: DownloadEntry = { sourceId, post: keep, at: this.d.now(), id, files: list };
     const s = await this.loadState();
+    await this.savedFromDownloads(s);
     s.downloads = [entry, ...(s.downloads ?? []).filter((x) => x.id !== id)];
-    await this.saveState('downloads');
+    // A download is also in Saved (owner, 2026-12-20): added once, kept where it is when already there. No extra taste
+    // signal (the download counts already).
+    const parts: StatePart[] = ['downloads'];
+    if (!(s.saved ?? []).some((x) => x.sourceId === sourceId && x.post.id === p.id)) {
+      s.saved = [{ sourceId, post: { ...keep }, at: entry.at }, ...(s.saved ?? [])].slice(0, MAX_SAVED);
+      parts.push('saved');
+    }
+    await this.saveState(...parts);
     // Taste: a download counts +1.5.
     await this.tasteSignal('dl', sourceId, p).catch(() => undefined);
     return entry;
@@ -3235,8 +3245,28 @@ export class MediaService {
   }
 
   /** My Saved list, newest first (sources since removed are left out, their entries kept). */
+  /**
+   * Once per install (marker file DL_SAVED_MARK): posts downloaded before "a download is also in Saved" go into Saved,
+   * each at its download time, newest first with the rest. Runs before Saved is first read.
+   */
+  private dlSavedChecked = false;
+  private async savedFromDownloads(s: MediaState): Promise<void> {
+    if (this.dlSavedChecked) return;
+    this.dlSavedChecked = true;
+    if (this.d.local.exists(DL_SAVED_MARK)) return;
+    const have = new Set((s.saved ?? []).map((x) => postKey(x.sourceId, x.post.id)));
+    const add = (s.downloads ?? []).filter((d) => !have.has(postKey(d.sourceId, d.post.id))).map((d) => ({ sourceId: d.sourceId, post: { ...d.post }, at: d.at }));
+    if (add.length) {
+      s.saved = [...(s.saved ?? []), ...add].sort((a, b) => b.at - a.at).slice(0, MAX_SAVED);
+      await this.saveState('saved');
+    }
+    this.d.local.mkdirp('media');
+    await this.d.local.writeText(DL_SAVED_MARK, JSON.stringify({ at: this.d.now(), added: add.length }));
+  }
+
   async saved(range?: { offset?: unknown; limit?: unknown }): Promise<SavedEntry[]> {
     const s = await this.loadState();
+    await this.savedFromDownloads(s);
     const live = new Set((await this.index()).map((e) => e.id));
     const all = (s.saved ?? []).filter((x) => live.has(x.sourceId));
     // A page of it (the Saved grid pages as it scrolls); no range = the whole list, as before.
@@ -3259,6 +3289,7 @@ export class MediaService {
     const want = (Array.isArray(keys) ? keys : []).filter((k): k is string => typeof k === 'string' && k.length < 400).slice(0, 2000);
     if (!want.length) return [];
     const s = await this.loadState();
+    await this.savedFromDownloads(s);
     const have = new Set((s.saved ?? []).map((x) => postKey(x.sourceId, x.post.id)));
     return want.filter((k) => have.has(k));
   }
@@ -3269,6 +3300,8 @@ export class MediaService {
     const p = cleanPost(post);
     if (!p) throw invalid('post is required');
     const s = await this.loadState();
+    // The one-time copy runs first, so an unsave right here is never undone by it.
+    await this.savedFromDownloads(s);
     const rest = (s.saved ?? []).filter((x) => !(x.sourceId === sourceId && x.post.id === p.id));
     if (on === true) {
       const keep: SavedEntry['post'] = { id: p.id, title: p.title, hasVideo: p.hasVideo };

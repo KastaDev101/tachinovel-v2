@@ -185,6 +185,7 @@ function downloadIdOf(sourceId: string, postId: string): string {
  */
 async function downloadPost(source: MediaSourceInfo, post: MediaPost, d: MediaPostDetail, dlId: string, onFraction: (f: number) => void): Promise<{ skipped: number; reason?: string; note?: string }> {
   const r = enqueueDownload({ source, post, id: dlId, detail: d });
+  saveForDownload(source.id, post);
   if (r.status === 'queued') toast('Already in line');
   else if (r.inLine > 1) toast(`Added to downloads · ${r.inLine} in line`);
   const stop = watchDownload(dlId, onFraction);
@@ -194,9 +195,32 @@ async function downloadPost(source: MediaSourceInfo, post: MediaPost, d: MediaPo
     stop();
   }
 }
-// Every screen showing Downloads redraws when a post lands (also posts the queue resumed after a restart).
+/**
+ * A download is also in Saved (owner, 2026-12-20): the tap saves the post at once (bookmarks fill in everywhere). The
+ * core adds it again when the download lands (media.downloadAdd), which covers downloads the queue resumed after a
+ * restart. Only when the saved list is known, so an already-saved post never jumps to the top of Saved.
+ */
+function saveForDownload(sourceId: string, post: MediaPost): void {
+  const key = `${sourceId}|${post.id}`;
+  if (!savedKnown || savedTiles.has(key)) return;
+  savedTiles.add(key);
+  drawTileSaves(key);
+  void callCore<SaveResult>('media.save', { sourceId, post, on: true })
+    .then((r) => {
+      noteSaveCount(r);
+      savedChanged({ key, on: true }, refreshTileSaves);
+    })
+    .catch(() => {
+      savedTiles.delete(key);
+      drawTileSaves(key);
+    });
+}
+// Every screen showing Downloads redraws when a post lands (also posts the queue resumed after a restart); the
+// bookmarks and Saved too, since the core put the post in Saved.
 onDownloadFinished(() => {
   for (const w of downloadWatchers) w();
+  refreshTileSaves();
+  for (const w of savedWatchers) w();
 });
 // …and again once its videos were measured (the quality pill), which now runs beside the queue.
 onDownloadMeasured(() => {

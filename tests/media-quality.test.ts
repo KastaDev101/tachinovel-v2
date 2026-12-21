@@ -321,3 +321,39 @@ describe('media.video + media.measured (core)', () => {
     await expect(svc.measured('q', 'a', { how: 'play', width: 0, height: 1080 })).rejects.toThrow();
   });
 });
+
+describe('a download is also in Saved (owner, 2026-12-20)', () => {
+  it('downloadAdd saves the post once; an unsave stays; a later download of it saves it again', async () => {
+    const { svc } = setup();
+    await svc.add({ code: ADAPTER }, { silent: true });
+    const items = (await svc.latest('q', 1, 'all')).items;
+    await svc.downloadAdd('q', items[1], 'q_b', [{ name: 'v.mp4', kind: 'video', bytes: 1 }]);
+    expect((await svc.savedKeys()).keys).toEqual(['q|b']);
+    // already saved: a second download keeps its place, no duplicate
+    await svc.save('q', items[0], true);
+    await svc.downloadAdd('q', items[1], 'q_b', [{ name: 'v.mp4', kind: 'video', bytes: 1 }]);
+    expect((await svc.savedKeys()).keys).toEqual(['q|a', 'q|b']);
+    // unsaved by hand: stays out (the one-time copy of old downloads never brings it back)
+    await svc.save('q', items[1], false);
+    expect((await svc.savedKeys()).keys).toEqual(['q|a']);
+    expect(await svc.savedHas(['q|b'])).toEqual([]);
+  });
+
+  it('downloads made before this change are copied into Saved once, by download time', async () => {
+    const { svc } = setup();
+    await svc.add({ code: ADAPTER }, { silent: true });
+    const items = (await svc.latest('q', 1, 'all')).items;
+    // Old install: downloads recorded without Saved (written straight into the state, as builds before this did).
+    const st = await (svc as unknown as { loadState(): Promise<{ downloads?: unknown[]; saved?: unknown[] }> }).loadState();
+    st.downloads = [
+      { sourceId: 'q', post: { id: 'c', title: 'c', hasVideo: true }, at: 3000, id: 'q_c', files: [{ name: 'v.mp4', kind: 'video', bytes: 1 }] },
+      { sourceId: 'q', post: { id: 'b', title: 'b', hasVideo: true }, at: 1000, id: 'q_b', files: [{ name: 'v.mp4', kind: 'video', bytes: 1 }] },
+    ];
+    st.saved = [{ sourceId: 'q', post: { id: items[0]!.id, title: 'a', hasVideo: true }, at: 2000 }];
+    expect((await svc.savedKeys()).keys).toEqual(['q|c', 'q|a', 'q|b']);
+    // once: unsaving one afterwards sticks
+    await svc.save('q', items[2], false);
+    expect((await svc.savedKeys()).keys).toEqual(['q|a', 'q|b']);
+  });
+});
+
