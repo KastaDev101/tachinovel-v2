@@ -22,7 +22,7 @@ import { createDownloadActivity, type DownloadKind, isDownloadKind, watchNovelDo
 import { createAnimeTransfers, createTransfers } from './downloads/transfers.ts';
 import { createForegroundGuard } from './downloads/foreground.ts';
 import { createCoreRunners, type CoreRunners } from './downloads/core-runners.ts';
-import { clearReports, type DiagnosticSummary, exportReports, listReports, recordPayload } from './diagnostics/metrickit.ts';
+import { clearReports, type DiagnosticSummary, exportReports, listReports, recordPayload, unsentReports } from './diagnostics/metrickit.ts';
 import { voiceEndEntry, type VoiceEndLevel } from './diagnostics/voice-end.ts';
 import type { NativeHost, NativeHttpResponse } from './native-api.ts';
 import { htmlToBlocks, validateLexicon, type Lexicon } from '@v1tts/frontend.ts';
@@ -467,6 +467,22 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     // A quiet check once the app has settled (paced to every 6 h; a launch for background work skips it).
     if (host.info.launchReason === 'ui') host.timers.set(20_000, () => void ota.check({ now: Date.now() }));
   }
+  // Crash / hang reports (MetricKit, delivered on the next launch) also go to the owner's PC, once each, so a crash
+  // on the phone can be read and fixed without him exporting anything.
+  const forwardCrashReports = async (): Promise<void> => {
+    if (!ota) return;
+    try {
+      const { lines, mark } = await unsentReports(platform.local, `${__BUILD_VERSION__} ${__BUILD_TIME__}`);
+      if (lines.length === 0) return;
+      // Marked sent only when the PC took every line (it is off or the phone is away: tried again next launch).
+      let all = true;
+      for (const line of lines) if (!(await ota.sendDiag(line))) all = false;
+      if (all) await mark();
+    } catch (err) {
+      platform.log('warn', `Crash report forward: ${errorMessage(err)}`);
+    }
+  };
+  if (ota && host.info.launchReason === 'ui') host.timers.set(8_000, () => void forwardCrashReports());
 
   const v1 = app.handlers as unknown as Record<string, AnyHandler>;
 
@@ -1218,7 +1234,10 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'diagnostics.metricPayload': async (args) => {
       if (!args || typeof args.json !== 'string') throw Object.assign(new Error('json is required'), { code: 'INVALID_ARGS' });
       const added = await recordPayload(platform.local, args.json, platform.now(), (level, message) => platform.log(level, message));
-      if (added > 0) await platform.flushLogs({ mirror: false });
+      if (added > 0) {
+        await platform.flushLogs({ mirror: false });
+        void forwardCrashReports();
+      }
       return { added };
     },
     'diagnostics.voiceEnd': async (args) => {
@@ -1226,6 +1245,9 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       if (!entry) throw Object.assign(new Error('message is required'), { code: 'INVALID_ARGS' });
       platform.log(entry.level, entry.message);
       await platform.flushLogs({ mirror: false });
+      // An end the app can't explain (killed for memory, a crash) also goes to the owner's PC: memory kills leave no
+      // MetricKit crash report.
+      if (ota && entry.level !== 'info') void ota.sendDiag({ kind: 'last-run', build: `${__BUILD_VERSION__} ${__BUILD_TIME__}`, level: entry.level, message: entry.message });
     },
     'diagnostics.videoEffects': async (args) => {
       const message = typeof args?.message === 'string' ? args.message.replace(/[\r\n]+/g, ' ').trim().slice(0, 300) : '';

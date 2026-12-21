@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { FileStore } from '@v1/shared/contracts/platform.ts';
-import { clearReports, EXPORT_FILE, exportReports, hash, listReports, logLine, MAX_REPORTS, parsePayload, recordPayload, REPORTS_DIR, topFrames } from '../src/core/diagnostics/metrickit.ts';
+import { clearReports, EXPORT_FILE, exportReports, hash, listReports, logLine, MAX_REPORTS, parsePayload, recordPayload, REPORTS_DIR, SENT_FILE, topFrames, unsentReports } from '../src/core/diagnostics/metrickit.ts';
 import { VOICE_END_MAX, voiceEndEntry } from '../src/core/diagnostics/voice-end.ts';
 import { buildAll } from '../tools/build.ts';
 import { startCoreInVm } from './helpers/native-mock.ts';
@@ -129,6 +129,28 @@ describe('MetricKit report store', () => {
     expect(listed).toHaveLength(MAX_REPORTS);
     expect(listed[0]!.title).toBe(`Hang: ${MAX_REPORTS + 4} sec`);
     expect(listed.some((s) => s.title === 'Hang: 0 sec')).toBe(false);
+  });
+
+  it('hands each report to the PC once, whole when small, cut when huge; nothing marked until mark()', async () => {
+    const store = memoryStore();
+    await recordPayload(store, PAYLOAD, NOW, () => undefined);
+    const first = await unsentReports(store, 'b1');
+    expect(first.lines).toHaveLength(5);
+    expect(first.lines.every((l) => typeof l.kind === 'string' && String(l.kind).startsWith('metrickit-') && l.build === 'b1')).toBe(true);
+    expect(first.lines.some((l) => l.kind === 'metrickit-crash' && l.diagnostic !== undefined)).toBe(true);
+    // not marked yet (the PC was away): offered again
+    expect((await unsentReports(store, 'b1')).lines).toHaveLength(5);
+    await first.mark();
+    expect(store.files.has(SENT_FILE)).toBe(true);
+    expect((await unsentReports(store, 'b1')).lines).toHaveLength(0);
+    // a new, huge one: only it is offered, with the call stack cut to fit the PC's line limit
+    const big = JSON.stringify({ timeStampEnd: '2026-10-07 10:00:00', crashDiagnostics: [{ diagnosticMetaData: { exceptionType: 1, signal: 11, pad: 'x'.repeat(80_000) } }] });
+    expect(await recordPayload(store, big, NOW, () => undefined)).toBe(1);
+    const next = await unsentReports(store, 'b1');
+    expect(next.lines).toHaveLength(1);
+    expect(next.lines[0]!.diagnostic).toBeUndefined();
+    expect(String(next.lines[0]!.diagnosticCut).length).toBeLessThanOrEqual(56_000);
+    expect(JSON.stringify(next.lines[0]).length).toBeLessThan(60_000);
   });
 
   it('skips damaged report files', async () => {

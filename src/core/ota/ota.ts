@@ -294,16 +294,18 @@ export class Ota {
 
   /**
    * Send a small diagnostics line to the owner's PC (the same paired build server as the private updates:
-   * POST <base>/diag). Only when a LAN source is set; 4 s timeout; every failure ignored. Callers mask URLs first.
+   * POST <base>/diag). Only when a LAN source is set; 4 s timeout; never throws: true when the PC took it. Callers mask URLs first.
    */
-  async sendDiag(entry: Record<string, unknown>): Promise<void> {
+  async sendDiag(entry: Record<string, unknown>): Promise<boolean> {
     const lan = this.lanSource();
-    if (!lan || !/\/ota\/manifest\.json$/.test(lan.url)) return;
+    if (!lan || !/\/ota\/manifest\.json$/.test(lan.url)) return false;
     const url = lan.url.replace(/ota\/manifest\.json$/, 'diag');
     try {
-      await this.platform.http.request({ url, method: 'POST', timeoutMs: LAN_MANIFEST_TIMEOUT_MS, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry).slice(0, 60_000) });
+      const res = await this.platform.http.request({ url, method: 'POST', timeoutMs: LAN_MANIFEST_TIMEOUT_MS, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(entry).slice(0, 60_000) });
+      return res.status >= 200 && res.status < 300;
     } catch {
       // the PC is off or away from home: diagnostics are best effort
+      return false;
     }
   }
 

@@ -199,6 +199,40 @@ export async function recordPayload(local: FileStore, json: string, now: number,
   return added;
 }
 
+export const SENT_FILE = 'logs/metrickit-sent.json';
+/** The PC's diag endpoint takes 64 KB a line; the whole report goes when it fits, else the summary + a cut call stack. */
+const SEND_LIMIT = 56_000;
+
+/**
+ * Stored reports not yet sent to the owner's PC (ota.sendDiag), each as one diag line (no URLs in MetricKit JSON:
+ * binary names, addresses, OS/app versions), plus a mark() that records them as sent once the send was attempted.
+ */
+export async function unsentReports(local: FileStore, build: string): Promise<{ lines: Record<string, unknown>[]; mark: () => Promise<void> }> {
+  let sent: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse((await local.readText(SENT_FILE)) ?? '[]');
+    if (Array.isArray(parsed)) sent = parsed.filter((x): x is string => typeof x === 'string');
+  } catch {
+    sent = [];
+  }
+  const known = new Set(sent);
+  const fresh = (await readReports(local)).filter((r) => !known.has(r.summary.id)).reverse();
+  const lines = fresh.map((r) => {
+    const whole = JSON.stringify(r.diagnostic);
+    const line: Record<string, unknown> = { kind: `metrickit-${r.summary.kind}`, build, summary: r.summary };
+    if (whole.length <= SEND_LIMIT) line.diagnostic = r.diagnostic;
+    else line.diagnosticCut = whole.slice(0, SEND_LIMIT);
+    return line;
+  });
+  return {
+    lines,
+    mark: async () => {
+      const ids = [...sent, ...fresh.map((r) => r.summary.id)].slice(-MAX_REPORTS * 2);
+      await local.writeText(SENT_FILE, JSON.stringify(ids));
+    },
+  };
+}
+
 /** Newest first. */
 function reportFiles(local: FileStore): string[] {
   return local
