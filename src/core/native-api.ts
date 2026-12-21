@@ -174,6 +174,29 @@ export interface NativeTransfers {
   active(cb: NativeCallback<string>): void;
   /** A saved video's size and frame rate: JSON {width, height, duration, fps}. */
   videoInfo(id: string, name: string, cb: NativeCallback<string>): void;
+  /**
+   * "Save Videos at 60 fps" (GalleryFps60*.swift; src/core/media/fps60.ts drives it). Missing in app builds before it:
+   * the core then says the feature needs the next app build.
+   *
+   * Whether this iPhone can make 60 fps copies: JSON {supported, why?} (iOS 26 VideoToolbox frame interpolation).
+   */
+  fps60Caps?(cb: NativeCallback<string>): void;
+  /**
+   * Makes a 60 fps copy of a saved video and puts it in place of the original (GalleryDownloads/<id>/<name>), only when
+   * the copy came out whole. Success JSON {ok: true, fps: 60, width, height, bytes, seconds}. Failure = the callback's
+   * error JSON {message, code}, code one of UNSUPPORTED | ALREADY | HDR | NOT_CHARGING | HOT | PAUSED | BUSY | FAILED |
+   * INVALID_ARGS | NOT_FOUND. One at a time.
+   */
+  fps60Convert?(id: string, name: string, cb: NativeCallback<string>): void;
+  /** The running copy: JSON {id, name, done: 0-1}, or {} when none runs. */
+  fps60Progress?(cb: NativeCallback<string>): void;
+  /** Stops the running copy (the original stays): JSON {cancelled}. */
+  fps60Cancel?(cb: NativeCallback<string>): void;
+  /**
+   * A video file on the web, read from its first bytes only (headers = JSON object): JSON {width, height, fps}. Error
+   * {code: FAILED | INVALID_ARGS}.
+   */
+  remoteVideoInfo?(url: string, headersJson: string, cb: NativeCallback<string>): void;
   /** JSON {thermal, lowPower, cellular, networkKnown, constrained}; changes then arrive as event "power". */
   power(cb: NativeCallback<string>): void;
   /** The app is on screen (UIApplication active or inactive), read on the core thread without waiting. */

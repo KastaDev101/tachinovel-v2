@@ -32,9 +32,20 @@ export interface TransfersControl {
   emit(event: string, payload: Record<string, unknown>): void;
   /** Settles a held files() request. */
   release(id: string): void;
+  /** videoInfo's frame rate per "id/name" (default 30). */
+  readonly fps: Map<string, number>;
+  /** fps60Convert calls ("id/name"), when made with `{ fps60: true }`. */
+  readonly converts: string[];
+  /** Answer an fps60Convert call: an error JSON {message, code}, or undefined = made (videoInfo then reads 60). */
+  onConvert?: (id: string, name: string) => { message: string; code: string } | undefined;
 }
 
-export function mockTransfers(): { transfers: NativeTransfers; animeTransfers: NativeAnimeTransfers; control: TransfersControl } {
+export interface MockTransfersOptions {
+  /** Add the 60 fps members (fps60Caps/Convert/Progress/Cancel, remoteVideoInfo): builds that have them. */
+  fps60?: boolean;
+}
+
+export function mockTransfers(opts: MockTransfersOptions = {}): { transfers: NativeTransfers; animeTransfers: NativeAnimeTransfers; control: TransfersControl } {
   let listener: ((event: string, json: string) => void) | null = null;
   const held = new Map<string, (cancelled?: boolean) => void>();
   const running = new Set<string>();
@@ -52,6 +63,8 @@ export function mockTransfers(): { transfers: NativeTransfers; animeTransfers: N
       held.delete(id);
       fn?.();
     },
+    fps: new Map(),
+    converts: [],
   };
   const later = (fn: () => void): void => void setImmediate(fn);
   const transfers: NativeTransfers = {
@@ -85,8 +98,8 @@ export function mockTransfers(): { transfers: NativeTransfers; animeTransfers: N
     active(cb) {
       later(() => cb(null, JSON.stringify([...running])));
     },
-    videoInfo(_id, _name, cb) {
-      later(() => cb(null, JSON.stringify({ width: 1920, height: 1080, duration: 60, fps: 30 })));
+    videoInfo(id, name, cb) {
+      later(() => cb(null, JSON.stringify({ width: 1920, height: 1080, duration: 60, fps: control.fps.get(`${id}/${name}`) ?? 30 })));
     },
     power(cb) {
       later(() => cb(null, JSON.stringify({ thermal: 'nominal', lowPower: false, cellular: false, networkKnown: true, constrained: false })));
@@ -96,6 +109,23 @@ export function mockTransfers(): { transfers: NativeTransfers; animeTransfers: N
       listener = cb;
     },
   };
+  if (opts.fps60) {
+    Object.assign(transfers, {
+      fps60Caps: (cb: (e: string | null, r: string | null) => void) => later(() => cb(null, '{"supported":true}')),
+      fps60Convert: (id: string, name: string, cb: (e: string | null, r: string | null) => void) => {
+        control.converts.push(`${id}/${name}`);
+        const err = control.onConvert?.(id, name);
+        later(() => {
+          if (err) return cb(JSON.stringify(err), null);
+          control.fps.set(`${id}/${name}`, 60);
+          cb(null, JSON.stringify({ ok: true, fps: 60, width: 1920, height: 1080, bytes: 2000, seconds: 1 }));
+        });
+      },
+      fps60Progress: (cb: (e: string | null, r: string | null) => void) => later(() => cb(null, '{}')),
+      fps60Cancel: (cb: (e: string | null, r: string | null) => void) => later(() => cb(null, '{"cancelled":false}')),
+      remoteVideoInfo: (_url: string, _headers: string, cb: (e: string | null, r: string | null) => void) => later(() => cb(null, JSON.stringify({ width: 1920, height: 1080, fps: 30 }))),
+    });
+  }
   const animeTransfers: NativeAnimeTransfers = {
     start(json, cb) {
       const req = JSON.parse(json) as { id: string; url: string };

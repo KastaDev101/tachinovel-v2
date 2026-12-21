@@ -16,7 +16,8 @@
 import type { MediaPost } from '../../core/media/contract.ts';
 import { queueLog } from './queue-log.ts';
 
-export type ProblemOutcome = 'retrying' | 'gave-up' | 'partial';
+/** 'fps60': the post is saved; its 60 fps version couldn't be made (core media/fps60.ts). */
+export type ProblemOutcome = 'retrying' | 'gave-up' | 'partial' | 'fps60';
 
 export interface DownloadProblem {
   /** Unique key of this record. */
@@ -150,7 +151,7 @@ export function recordDownloadProblem(p: Omit<DownloadProblem, 'key' | 'at'> & {
  */
 export function failedDownloads(): DownloadProblem[] {
   const latest = new Map<string, DownloadProblem>();
-  for (const p of downloadProblems()) if (!latest.has(p.id) && p.outcome !== 'partial') latest.set(p.id, p);
+  for (const p of downloadProblems()) if (!latest.has(p.id) && p.outcome !== 'partial' && p.outcome !== 'fps60') latest.set(p.id, p);
   return [...latest.values()].filter((p) => p.outcome === 'gave-up' && !p.dismissed && !p.legacy && p.post);
 }
 
@@ -230,7 +231,7 @@ export function problemText(p: DownloadProblem): string {
   const lines = [
     `Download problem · ${when.toLocaleString()} (${when.toISOString()})`,
     `Post: ${p.title || '(untitled)'} · ${p.id} (source ${p.sourceId || '?'}, post ${p.postId || '?'})`,
-    `Outcome: ${p.outcome === 'gave-up' ? 'left out' : p.outcome === 'partial' ? 'saved, some videos left out' : 'tried again'}${p.tries ? ` · try ${p.tries}` : ''}`,
+    `Outcome: ${p.outcome === 'gave-up' ? 'left out' : p.outcome === 'partial' ? 'saved, some videos left out' : p.outcome === 'fps60' ? 'saved, no 60 fps version' : 'tried again'}${p.tries ? ` · try ${p.tries}` : ''}`,
     `Code: ${p.code}`,
     `Message: ${p.message}`,
   ];

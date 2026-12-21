@@ -37,6 +37,8 @@ import { completeIds, downloadQueue, downloadQueued, enqueueDownload, onDownload
 import { clearDownloadProblems, dismissFailed, downloadProblems, failedDownloads, findProblem, PROBLEMS_CHANGED, problemDetailOf, problemsText, recordDownloadProblem } from './download-problems.ts';
 import { closeProblemToast, copyToClipboard, failedSectionHtml, problemListHtml, problemText, problemToast } from './download-problems-ui.ts';
 import { decorateTile, type DownloadFileInfo, drawCard, ensureDownloadsStyle, headHtml, wireHead, wireLongPress } from './downloads-ui.ts';
+import { fps60BlockHtml, fps60Status, queueFps60, upgradable, watchFps60 } from './fps60-ui.ts';
+import type { Fps60Status } from '../../core/media/fps60.ts';
 import { smoothMotionOn } from '../native/smooth-motion.ts';
 import { watchEroImmersive } from './ero-immersive.ts';
 import { prefetchLevel } from '../net-policy.ts';
@@ -4861,8 +4863,33 @@ export function openDownloads(): Panel {
   const p = mediaPanel('Downloads', 'media-downloads');
   let list: DownloadEntry[] = [];
   // "Download on", the download queue card, then the grid (downloads-ui.ts).
-  p.body.innerHTML = `<div data-dl-head>${headHtml()}</div><div data-dl-card hidden></div><div data-dl-failed></div><div data-dl-list></div>`;
+  p.body.innerHTML = `<div data-dl-head>${headHtml()}</div><div data-dl-f60></div><div data-dl-card hidden></div><div data-dl-failed></div><div data-dl-list></div>`;
   const head = p.body.querySelector('[data-dl-head]') as HTMLElement;
+  // Save Videos at 60 fps (fps60-ui.ts; the work is the core's media/fps60.ts): Upgrade button, status line.
+  const f60Host = p.body.querySelector('[data-dl-f60]') as HTMLElement;
+  let f60: Fps60Status | null = null;
+  const drawF60 = (): void => {
+    f60Host.innerHTML = fps60BlockHtml(list, f60);
+  };
+  p.onClose(
+    watchFps60((s) => {
+      f60 = s;
+      if (f60Host.isConnected) drawF60();
+    }),
+  );
+  void fps60Status().then((s) => {
+    f60 = s;
+    drawF60();
+  });
+  const upgrade = async (items: { id: string; name: string }[]): Promise<void> => {
+    const n = await queueFps60(items);
+    toast(n ? `${n} video${n === 1 ? '' : 's'} in line for 60 fps` : 'Already in line');
+  };
+  f60Host.addEventListener('click', (ev) => {
+    if (!(ev.target as Element).closest('[data-f60-all]') || !tapOk()) return;
+    haptic();
+    void upgrade(upgradable(list, f60)).catch((err: unknown) => toast(errText(err), true));
+  });
   const card = p.body.querySelector('[data-dl-card]') as HTMLElement;
   const failedHost = p.body.querySelector('[data-dl-failed]') as HTMLElement;
   const host = p.body.querySelector('[data-dl-list]') as HTMLElement;
@@ -4914,6 +4941,7 @@ export function openDownloads(): Panel {
     try {
       list = await callCore<DownloadEntry[]>('media.downloads');
       drawFailed();
+      drawF60();
       const usage = await TachiNative.downloadsUsage().catch(() => ({ bytes: list.reduce((a, x) => a + x.files.reduce((b, f) => b + f.bytes, 0), 0) }));
       stopPg?.();
       stopPg = null;
@@ -4959,6 +4987,10 @@ export function openDownloads(): Panel {
     (x) => removeOne(x as DownloadEntry),
     haptic,
     (err: unknown) => toast(errText(err), true),
+    (x) => {
+      const items = f60?.available && f60.supported ? upgradable([x], f60) : [];
+      return items.length ? () => upgrade(items) : null;
+    },
   );
   host.addEventListener('click', (ev) => {
     if (held()) {

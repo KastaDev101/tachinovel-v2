@@ -231,6 +231,9 @@ jobs:
       - name: Download speed rules (swiftc unit check)
         if: ${{ !cancelled() }}
         run: bash ci/download-plan-check.sh
+      - name: 60 fps converter timing (swiftc unit check)
+        if: ${{ !cancelled() }}
+        run: bash ci/fps60-check.sh
       - name: Swift warnings (new ones fail)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tools/swift-quality.ts warnings build/xcodebuild.log

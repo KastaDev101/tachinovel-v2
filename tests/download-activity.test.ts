@@ -167,7 +167,11 @@ describe('download activity: native side (Swift sources)', () => {
 
   it('every queue reports (core runners, the page runner of older builds, core.ts), and items that move feed the stall check', () => {
     expect(read('src/ui/media/download-queue.ts')).toMatch(/callCore\('downloads\.active', \{ kind: 'gallery', active: on \}\)/);
-    expect(read('src/core/downloads/core-runners.ts')).toContain("busy: (on) => d.activity.set('gallery', on)");
+    // ERO: its download line OR a 60 fps job (media/fps60.ts) keeps the one 'gallery' flag on.
+    const runners = read('src/core/downloads/core-runners.ts');
+    expect(runners).toContain("busy: (on) => galleryBusy('downloads', on)");
+    expect(runners).toContain("busy: (on) => galleryBusy('fps60', on)");
+    expect(runners).toMatch(/d\.activity\.set\('gallery', galleryWork\.downloads \|\| galleryWork\.fps60\)/);
     const core = read('src/core/core.ts');
     expect(core).toMatch(/busy: \(on\) => \{\s*downloadActivity\.set\('manga', on\);/);
     expect(core).toMatch(/downloadsBusy: \(on\) => \{\s*downloadActivity\.set\('anime', on\);/);

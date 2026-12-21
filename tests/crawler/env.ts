@@ -96,6 +96,11 @@ export interface EnvOptions {
    * (nativeHook first, then the mock), recorded in `coreTransferCalls`.
    */
   coreDownloads?: boolean;
+  /**
+   * With coreDownloads: the build's `transfers` also has the 60 fps members (fps60Caps/Convert/Progress/Cancel,
+   * remoteVideoInfo; NativeHostAPI+Fps60.swift), answered like the rest (nativeHook first, then the mock).
+   */
+  fps60?: boolean;
 }
 
 /** In-page Date/Math.random determinism (also used in the core's vm context). */
@@ -362,6 +367,16 @@ export class CrawlEnv {
       listen: (cb) => {
         this.coreTransferListener = cb;
       },
+      ...(this.opts.fps60
+        ? {
+            fps60Caps: (cb: (error: string | null, result: string | null) => void) => answer(ask('fps60Caps', {}), cb, (r) => JSON.stringify(typeof obj(r).supported === 'boolean' ? r : { supported: true })),
+            fps60Convert: (id: string, name: string, cb: (error: string | null, result: string | null) => void) => answer(ask('fps60Convert', { id, name }), cb, (r) => JSON.stringify(r)),
+            fps60Progress: (cb: (error: string | null, result: string | null) => void) => answer(ask('fps60Progress', {}), cb, (r) => JSON.stringify(obj(r))),
+            fps60Cancel: (cb: (error: string | null, result: string | null) => void) => answer(ask('fps60Cancel', {}), cb, (r) => JSON.stringify({ cancelled: obj(r).cancelled === true })),
+            remoteVideoInfo: (url: string, headersJson: string, cb: (error: string | null, result: string | null) => void) =>
+              answer(ask('remoteVideoInfo', { url, headers: headersJson }), cb, (r) => JSON.stringify(r)),
+          }
+        : {}),
     };
   }
 

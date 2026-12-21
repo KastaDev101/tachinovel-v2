@@ -188,6 +188,7 @@ extension NativeHostAPI {
         }
         set(o, "active", fn(active))
         addTransferExtras(to: o)
+        addFps60(to: o) // fps60Caps / fps60Convert / fps60Progress / fps60Cancel / remoteVideoInfo (NativeHostAPI+Fps60.swift)
         return o
     }
 

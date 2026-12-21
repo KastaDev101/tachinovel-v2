@@ -66,7 +66,63 @@ export interface PowerState {
   constrained?: boolean;
 }
 
+/** A measured video (native videoInfo / remoteVideoInfo). */
+export interface VideoFacts {
+  width: number;
+  height: number;
+  duration?: number;
+  fps?: number;
+}
+/** A finished 60 fps copy (fps60Convert). */
+export interface Fps60Made {
+  ok: boolean;
+  fps?: number;
+  width?: number;
+  height?: number;
+  bytes?: number;
+  seconds?: number;
+}
+/**
+ * The 60 fps copy maker (GalleryFps60*.swift) as promises. Null on app builds without it (each member is checked with
+ * typeof, never called blind). Refusals reject with a TransferError whose code is the native one.
+ */
+export interface Fps60Native {
+  caps(): Promise<{ supported: boolean; why?: string }>;
+  convert(id: string, name: string): Promise<Fps60Made>;
+  progress(): Promise<{ id?: string; name?: string; done?: number }>;
+  cancel(): Promise<{ cancelled: boolean }>;
+  /** Null when this build can't read a remote file's header (remoteVideoInfo missing). */
+  remoteInfo: ((url: string, headers: Record<string, string>) => Promise<VideoFacts | null>) | null;
+}
+
+/** `transfers`' 60 fps members, or null when the app build has no fps60Convert (older builds: no crash, a clear note). */
+export function createFps60Native(t: NativeTransfers | undefined | null): Fps60Native | null {
+  if (!t || typeof t.fps60Convert !== 'function' || typeof t.fps60Caps !== 'function' || typeof t.fps60Progress !== 'function' || typeof t.fps60Cancel !== 'function') return null;
+  const caps = t.fps60Caps.bind(t);
+  const convert = t.fps60Convert.bind(t);
+  const progress = t.fps60Progress.bind(t);
+  const cancel = t.fps60Cancel.bind(t);
+  const remote = typeof t.remoteVideoInfo === 'function' ? t.remoteVideoInfo.bind(t) : null;
+  return {
+    caps: async () => {
+      const r = parse<{ supported?: unknown; why?: unknown } | null>(await ask<string>((cb) => caps(cb)), null);
+      return { supported: r?.supported === true, ...(typeof r?.why === 'string' && r.why ? { why: r.why } : {}) };
+    },
+    convert: async (id, name) => parse<Fps60Made>(await ask<string>((cb) => convert(id, name, cb)), { ok: false }),
+    progress: async () => parse<{ id?: string; name?: string; done?: number }>(await ask<string>((cb) => progress(cb)), {}),
+    cancel: async () => parse<{ cancelled: boolean }>(await ask<string>((cb) => cancel(cb)), { cancelled: false }),
+    remoteInfo: remote
+      ? async (url, headers) => {
+          const r = parse<VideoFacts | null>(await ask<string>((cb) => remote(url, JSON.stringify(headers), cb)), null);
+          return r && r.width > 0 && r.height > 0 ? r : null;
+        }
+      : null,
+  };
+}
+
 export interface CoreTransfers extends GalleryTransfers {
+  /** The 60 fps copy maker, or null (app builds before it). */
+  fps60: Fps60Native | null;
   power(): Promise<PowerState>;
   /** The app is on screen (older native sides: always true). */
   inForeground(): boolean;
@@ -131,6 +187,7 @@ export function createTransfers(host: Pick<NativeHost, 'transfers'>): CoreTransf
     status: async (id) => parse<NativeStatus>(await ask<string>((cb) => t.status(id, cb)), { active: false, done: 0, total: 0, fraction: 0, files: [] }),
     active: async () => parse<string[]>(await ask<string>((cb) => t.active(cb)), []),
     videoInfo: async (id, name) => parse<{ width: number; height: number; duration?: number; fps?: number } | null>(await ask<string>((cb) => t.videoInfo(id, name, cb)), null),
+    fps60: createFps60Native(t),
     power: async () => parse<PowerState>(await ask<string>((cb) => t.power(cb)), {}),
     inForeground: () => {
       try {

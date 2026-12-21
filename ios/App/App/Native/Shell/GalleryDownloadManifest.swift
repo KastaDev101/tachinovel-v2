@@ -91,6 +91,8 @@ enum GalleryDownloadFolder {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
         for name in names where name.hasSuffix(".part") || isHalfWritten(name) {
+            // The file a 60 fps conversion is writing right now (GalleryFps60.swift) is not a leftover.
+            if GalleryFps60.shared.isWriting(folder: dir.lastPathComponent, name: name) { continue }
             try? fm.removeItem(at: dir.appendingPathComponent(name, isDirectory: false))
         }
     }
@@ -112,6 +114,7 @@ enum GalleryDownloadFolder {
         for folder in (try? fm.contentsOfDirectory(atPath: root.path)) ?? [] where !skip.contains(folder) {
             let dir = root.appendingPathComponent(folder, isDirectory: true)
             for name in (try? fm.contentsOfDirectory(atPath: dir.path)) ?? [] where isHalfWritten(name) {
+                if GalleryFps60.shared.isWriting(folder: folder, name: name) { continue } // a 60 fps conversion running now
                 let url = dir.appendingPathComponent(name, isDirectory: false)
                 let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
                 if (try? fm.removeItem(at: url)) != nil {

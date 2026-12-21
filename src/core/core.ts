@@ -42,6 +42,7 @@ import { MangaService, mangaWireError } from './manga/service.ts';
 import type { MangaDownloads } from './manga/downloads.ts';
 import { cleanSettings } from './manga/download-settings.ts';
 import { galleryFolder, storeSlot } from './manga/download-folder.ts';
+import { fps60Folder, NEEDS_BUILD, type Fps60Status } from './media/fps60.ts';
 import { bytesToBase64 } from './manga/aidoku/package.ts';
 import { base64ToBytes as b64Bytes, type RenderOptions, utf8Decode, utf8Encode } from './media/host.ts';
 import { wasmProbeReport } from './manga/wasm-probe.ts';
@@ -265,9 +266,13 @@ export interface V2Methods extends MangaMethods, AnimeMethods {
   'media.downloadAdd': { args: { sourceId: string; post: MediaPost; id: string; files: { name: string; kind: 'photo' | 'video'; bytes: number }[] }; result: DownloadEntry };
   'media.downloadRemove': { args: { id: string }; result: { removed: boolean } };
   'media.downloadUpdate': {
-    args: { id: string; name: string; bytes?: number; width?: number; height?: number; fps?: number };
+    args: { id: string; name: string; bytes?: number; width?: number; height?: number; fps?: number; made60?: boolean };
     result: { updated: boolean; entry?: DownloadEntry };
   };
+  /** Save Videos at 60 fps (media/fps60.ts): the line of 60 fps jobs (null: not loaded on this build). */
+  'media.fps60Status': { args: void; result: Fps60Status | null };
+  /** Upgrade to 60 fps: queues these downloaded videos (those under 50 fps). */
+  'media.fps60Queue': { args: { items: { id: string; name: string }[] }; result: { queued: number; status: Fps60Status } };
   /** One time: drops what the removed offline Enhance feature left (queue, file marks, settings); downloads stay.
    *  REMOVE AFTER 2027-03-01 (added 2026-12-10) (see MediaService.clearEnhanceState). */
   'media.clearEnhanceState': { args: void; result: EnhanceCleanup };
@@ -1289,6 +1294,14 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'media.downloadAdd': (args) => (personal(), media.downloadAdd(sid(args), args.post, args.id, args.files)),
     'media.downloadRemove': (args) => (personal(), media.downloadRemove(args.id)),
     'media.downloadUpdate': (args) => (personal(), media.downloadUpdate(args.id, args.name, args)),
+    // App builds whose core can't drive the downloader (no `__native.transfers`): no 60 fps copies, the page says the
+    // next app build is needed. Builds that can replace both (downloads/core-runners.ts → media/fps60.ts).
+    'media.fps60Status': async () => {
+      personal();
+      const s: Fps60Status = { available: false, supported: false, on: (await media.prefs()).saveAt60, waiting: 0, queued: [], done: 0, failed: 0, why: NEEDS_BUILD };
+      return s;
+    },
+    'media.fps60Queue': () => (personal(), Promise.reject(Object.assign(new Error(NEEDS_BUILD), { code: 'UNSUPPORTED' }))),
     'media.clearEnhanceState': () => (personal(), media.clearEnhanceState()),
     'media.downloadPace': (args) => (personal(), media.downloadPace(sid(args))),
     'media.sourceRate': (args) => (personal(), media.sourceRate(sid(args))),
@@ -1530,6 +1543,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       activity: downloadActivity,
       foreground,
       local: platform.local,
+      folder: fps60Folder(host.fs, host.info.localRoot),
       log: (level, message) => platform.log(level, message),
       now: () => platform.now(),
       mangaInUse: () => !dlIdle(),
@@ -1578,6 +1592,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   }
   // App builds whose core can't drive the native downloaders: the page runs those queues.
   table['downloads.runner'] ??= () => Promise.resolve({ gallery: false, manga: false, anime: false });
+
 
   async function handle(requestJson: string): Promise<string> {
     let env: RequestEnvelope;

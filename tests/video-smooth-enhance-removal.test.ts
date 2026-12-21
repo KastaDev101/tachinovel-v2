@@ -250,6 +250,33 @@ describe('nothing of the offline Enhance feature is left', () => {
     expect(prelude).not.toMatch(/enhance\??:/);
   });
 
+  it('the 60 fps copy maker (Save Videos at 60 fps) is allowed: named Fps60, never Enhance, and it never upscales', () => {
+    // GalleryFps60*.swift + NativeHostAPI+Fps60.swift (frame-rate conversion only), core media/fps60.ts, page fps60-ui.ts.
+    const fps60 = [
+      ...readdirSync(path.join(root, SHELL)).filter((n) => /^GalleryFps60\w*\.swift$/.test(n)).map((n) => `${SHELL}/${n}`),
+      'ios/App/App/Native/Core/NativeHostAPI+Fps60.swift',
+      'src/core/media/fps60.ts',
+      'src/ui/media/fps60-ui.ts',
+    ].filter((rel) => {
+      try {
+        return statSync(path.join(root, rel)).isFile();
+      } catch {
+        return false; // the Swift side not written yet: the page and core still must pass
+      }
+    });
+    expect(fps60).toContain('src/core/media/fps60.ts');
+    for (const rel of fps60) {
+      const text = read(rel);
+      expect(text, rel).not.toMatch(/[Ee]nhance/);
+      expect(text, rel).not.toMatch(/SuperResolution|superRes|[Uu]pscal/);
+    }
+    expect(read('ios/App/App.xcodeproj/project.pbxproj')).not.toMatch(/Enhance/);
+    // The setting row says 60 fps, and its markup carries no old Enhance hooks.
+    const ero = read('src/ui/media/ero-section.ts');
+    expect(ero).toContain('Save Videos at 60 fps');
+    expect(ero).not.toMatch(/Enhance|data-enhance|data-enh-/);
+  });
+
   it('the core keeps only the one-time clean-up handler', () => {
     const core = read('src/core/core.ts');
     const handlers = [...core.matchAll(/^\s+'(media\.[\w]*[Ee]nhance[\w]*)':/gm)].map((m) => m[1]);

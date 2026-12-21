@@ -195,6 +195,12 @@ export interface MediaPrefs {
    * low and climbs, and sizes to the box on screen). A top version that keeps stalling falls back to auto by itself.
    */
   videoQuality: 'wifi' | 'always' | 'auto';
+  /**
+   * Settings › ERO › Save Videos at 60 fps (fps60.ts): a downloaded video measured at 31 fps or less gets a 60 fps
+   * version: the site's own higher-frame-rate copy when it has one (downloaded again, swapped in only once it measures
+   * right), else a copy made on this iPhone while it charges. On by default.
+   */
+  saveAt60: boolean;
   /** People/series I never want to see (by source + id) and genres (by name, every source). */
   hidden: HiddenEntry[];
   /**
@@ -360,6 +366,8 @@ export interface DownloadFile {
   width?: number;
   height?: number;
   fps?: number;
+  /** Its 60 fps was made on this iPhone (fps60.ts convert), not the site's own: the stream's facts never learn it. */
+  made60?: boolean;
 }
 
 export interface DownloadEntry {
@@ -2282,6 +2290,7 @@ export class MediaService {
         feedEnd: raw?.feedEnd === 'loop' || raw?.feedEnd === 'shuffle' ? raw.feedEnd : 'next',
         searchOrder: raw?.searchOrder === 'match' ? 'match' : 'popular',
         videoQuality: raw?.videoQuality === 'always' || raw?.videoQuality === 'auto' ? raw.videoQuality : 'wifi',
+        saveAt60: raw?.saveAt60 !== false,
         hidden: Array.isArray(raw?.hidden) ? raw.hidden.filter((h) => h && typeof h.name === 'string' && GROUP_KINDS.includes(h.kind)).slice(0, 2000) : [],
         home: homeChoices(raw),
       };
@@ -2296,6 +2305,7 @@ export class MediaService {
     if (o.feedEnd === 'loop' || o.feedEnd === 'next' || o.feedEnd === 'shuffle') p.feedEnd = o.feedEnd;
     if (o.searchOrder === 'popular' || o.searchOrder === 'match') p.searchOrder = o.searchOrder;
     if (o.videoQuality === 'wifi' || o.videoQuality === 'always' || o.videoQuality === 'auto') p.videoQuality = o.videoQuality;
+    if (typeof o.saveAt60 === 'boolean') p.saveAt60 = o.saveAt60;
     this.prefsCache = p;
     this.d.local.mkdirp('media');
     await this.d.local.writeText(PREFS, JSON.stringify(p));
@@ -3126,7 +3136,9 @@ export class MediaService {
 
   /**
    * Updates one downloaded file after it was measured: bytes, width, height, fps (positive numbers). Unknown download
-   * or file: { updated: false }.
+   * or file: { updated: false }. `made60: true`: the file is now a 60 fps copy made on this iPhone (fps60.ts): marked
+   * so, and the stream's facts (truth.ts) are left alone (its frame rate is not the site's); `made60: false`: the file
+   * was replaced by the site's own copy (the mark goes).
    */
   async downloadUpdate(id: unknown, name: unknown, patch: unknown): Promise<{ updated: boolean; entry?: DownloadEntry }> {
     if (typeof id !== 'string' || typeof name !== 'string') throw invalid('id and name are required');
@@ -3144,9 +3156,12 @@ export class MediaService {
     if (height !== undefined) file.height = Math.round(height);
     const fps = num(o.fps, 1000);
     if (fps !== undefined) file.fps = Math.round(fps * 100) / 100;
+    const made = o.made60 === true;
+    if (made) file.made60 = true;
+    else if (o.made60 === false) delete file.made60;
     // The saved file is the stream's best version, measured: the post's badge everywhere follows it (truth.ts). A post
     // with several videos only ever raises it.
-    if (width !== undefined && height !== undefined) {
+    if (width !== undefined && height !== undefined && !made) {
       const videos = entry.files.filter((f) => f.kind === 'video');
       const index = videos.length > 1 ? 1 : 0;
       await this.measured(entry.sourceId, entry.post.id, { how: 'file', width, height, index, ...(fps !== undefined ? { fps } : {}) }).catch(() => undefined);

@@ -299,6 +299,21 @@ describe('media.video + media.measured (core)', () => {
     await svc.downloadUpdate('q_c', 'v.mp4', { width: 1920, height: 1080, fps: 30 });
     expect(heightsOf((await svc.latest('q', 1, 'all')).items).c).toBe('1080');
   });
+  it('a 60 fps copy made on the phone keeps its mark and never becomes the post’s truth; prefs keep Save Videos at 60 fps', async () => {
+    const { svc } = setup();
+    await svc.add({ code: ADAPTER }, { silent: true });
+    const post = (await svc.latest('q', 1, 'all')).items[2];
+    await svc.downloadAdd('q', post, 'q_c', [{ name: 'v.mp4', kind: 'video', bytes: 1 }]);
+    await svc.downloadUpdate('q_c', 'v.mp4', { width: 640, height: 360, fps: 60, bytes: 9, made60: true });
+    expect((await svc.downloads()).find((x) => x.id === 'q_c')?.files[0]).toMatchObject({ fps: 60, made60: true, bytes: 9 });
+    expect(heightsOf((await svc.latest('q', 1, 'all')).items).c).toBe('720'); // the site's claim stands
+    // The site's own 60 fps copy downloaded again: the mark goes, and its facts are the post's.
+    await svc.downloadUpdate('q_c', 'v.mp4', { width: 1280, height: 720, fps: 60, made60: false });
+    expect((await svc.downloads()).find((x) => x.id === 'q_c')?.files[0]?.made60).toBeUndefined();
+    expect((await svc.prefs()).saveAt60).toBe(true);
+    expect((await svc.setPrefs({ saveAt60: false })).saveAt60).toBe(false);
+    expect((await svc.prefs()).saveAt60).toBe(false);
+  });
   it('rejects junk reports', async () => {
     const { svc } = setup();
     await svc.add({ code: ADAPTER }, { silent: true });

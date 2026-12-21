@@ -15,6 +15,7 @@
  *   media.dlq.finished  {id, result}: a post landed in Downloads
  *   media.dlq.measured  {id}: its videos were measured
  *   media.dlq.outbox    Download Problems records / queue log lines to collect (media.dlq.drain)
+ *   media.fps60         Fps60Status: the 60 fps copies' line changed (media/fps60.ts), at most ~5 a second
  *   manga.dl            {changed, saved, progress: {id: 0-1}, blocked}
  *   anime.dl            {changed, progress: {id: 0-1}, notices: AnimeNotice[]}
  */
@@ -25,6 +26,7 @@ import type { DlItem, DlResult, DlState } from '../media/download-queue.ts';
 import { createGalleryRunner, problemDetailOf, type GalleryRunner, type ProblemNote, type QueueLogKind } from '../media/download-runner.ts';
 import { createMangaRunner, type MangaRunner } from '../manga/runner.ts';
 import { createAnimeRunner, type AnimeNotice, type AnimeRunner } from '../anime/runner.ts';
+import { createFps60Queue, FPS60_FILE, NEEDS_BUILD, type Fps60Folder, type Fps60Queue } from '../media/fps60.ts';
 import type { CoreAnimeTransfers, CoreTransfers, PowerState } from './transfers.ts';
 import type { DownloadActivity } from '../download-activity.ts';
 import type { ForegroundGuard } from './foreground.ts';
@@ -64,6 +66,8 @@ export interface CoreRunnersDeps {
   activity: DownloadActivity;
   foreground: ForegroundGuard;
   local: FileStore;
+  /** The downloads folder for the 60 fps re-download swap (null: no swap, the 60 fps copies are made on the phone). */
+  folder?: Fps60Folder | null;
   log(level: 'info' | 'warn', message: string): void;
   now(): number;
   /** The manga engine is loaded or has a queue file (else it isn't loaded just to look). */
@@ -103,6 +107,12 @@ export function createCoreRunners(d: CoreRunnersDeps) {
   };
   const power: PowerState = {};
   const moved = (): void => d.activity.moved();
+  // The ERO keep-alive is on while its download queue OR a 60 fps job has work (one native flag for both).
+  const galleryWork = { downloads: false, fps60: false };
+  const galleryBusy = (part: keyof typeof galleryWork, on: boolean): void => {
+    galleryWork[part] = on;
+    d.activity.set('gallery', galleryWork.downloads || galleryWork.fps60);
+  };
 
   // ---- ERO (gallery) ----
 
@@ -180,7 +190,12 @@ export function createCoreRunners(d: CoreRunnersDeps) {
     }
     if (gallery) return gallery;
     const r = createGalleryRunner({
-      call: (m, a) => call(m, a),
+      // A video measured after its download (media.downloadUpdate with its fps): Save Videos at 60 fps looks at it.
+      call: async (m, a) => {
+        const out = await call<never>(m, a);
+        if (m === 'media.downloadUpdate') fps60Measured(a);
+        return out;
+      },
       transfers: t,
       store: {
         load: () => ({ items: file.items, paused: file.paused }),
@@ -201,9 +216,12 @@ export function createCoreRunners(d: CoreRunnersDeps) {
         file.problems = [...file.problems, p].slice(-OUTBOX_MAX);
         outboxChanged();
       },
-      busy: (on) => d.activity.set('gallery', on),
+      busy: (on) => galleryBusy('downloads', on),
       moved,
-      finished: (id, result) => emit('media.dlq.finished', { id, result }),
+      finished: (id, result) => {
+        emit('media.dlq.finished', { id, result });
+        fps60?.poke();
+      },
       measured: (id) => {
         file.measured = [...file.measured.filter((x) => x !== id), id].slice(-OUTBOX_MAX);
         outboxChanged();
@@ -331,6 +349,81 @@ export function createCoreRunners(d: CoreRunnersDeps) {
     },
   };
 
+  // ---- Save Videos at 60 fps (media/fps60.ts) ----
+
+  let fps60: Fps60Queue | null = null;
+  let fps60Timer: unknown = null;
+  const fps60Changed = (): void => {
+    if (fps60Timer !== null) return;
+    fps60Timer = d.timers.set(200, () => {
+      fps60Timer = null;
+      void fps60?.status().then((s) => emit('media.fps60', s), () => undefined);
+    });
+  };
+  /** The queue, made once (the ERO download line loads first: its Wi-Fi setting and posts decide when jobs go). */
+  let fps60Made: Promise<Fps60Queue | null> | null = null;
+  const startFps60 = (): Promise<Fps60Queue | null> => {
+    const t = d.transfers;
+    if (!t) return Promise.resolve(null);
+    fps60Made ??= (async () => {
+      const g = await startGallery();
+      const q = createFps60Queue({
+        call: (m, a) => call(m, a),
+        native: t.fps60,
+        transfers: t,
+        folder: d.folder ?? null,
+        store: {
+          read: () => d.local.readText(FPS60_FILE),
+          write: async (text) => {
+            d.local.mkdirp('media');
+            await d.local.writeText(FPS60_FILE, text);
+          },
+        },
+        timers: d.timers,
+        now: () => d.now(),
+        downloading: (id) => g?.queue.has(id) === true,
+        wifiBlocked: () => file.wifiOnly && power.cellular === true,
+        cellularOk: () => !file.wifiOnly,
+        problem: (p) => {
+          file.problems = [...file.problems, p].slice(-OUTBOX_MAX);
+          outboxChanged();
+        },
+        log: (level, message) => d.log(level, message),
+        changed: fps60Changed,
+        measured: (id) => {
+          file.measured = [...file.measured.filter((x) => x !== id), id].slice(-OUTBOX_MAX);
+          outboxChanged();
+          emit('media.dlq.measured', { id });
+        },
+        busy: (on) => galleryBusy('fps60', on),
+        moved,
+      });
+      fps60 = q;
+      await q.start();
+      return q;
+    })();
+    return fps60Made;
+  };
+  /** media.downloadUpdate went through (the runner's measuring, the page's, a remeasure): a new slow video gets a job. */
+  const fps60Measured = (a: unknown): void => {
+    const o = (a ?? {}) as { id?: unknown; name?: unknown; fps?: unknown; made60?: unknown };
+    if (typeof o.id !== 'string' || typeof o.name !== 'string' || typeof o.fps !== 'number' || o.made60 === true) return;
+    const item = { id: o.id, name: o.name };
+    void startFps60()
+      .then((q) => q?.add([item], true))
+      .catch(() => undefined);
+  };
+  const fps60Methods: Record<string, Handler> = {
+    'media.fps60Status': async () => (await startFps60())?.status() ?? null,
+    'media.fps60Queue': async (args: never) => {
+      const q = await startFps60();
+      if (!q) throw Object.assign(new Error(NEEDS_BUILD), { code: 'UNSUPPORTED' });
+      const items = (args as { items?: unknown } | null)?.items;
+      const list = Array.isArray(items) ? items.filter((x): x is { id: string; name: string } => isObj(x) && typeof x.id === 'string' && typeof x.name === 'string') : [];
+      return q.add(list, false);
+    },
+  };
+
   // ---- Manhwa ----
 
   const mangaView = { changed: false, saved: false, progress: new Map<string, number>(), blocked: null as string | null };
@@ -452,7 +545,16 @@ export function createCoreRunners(d: CoreRunnersDeps) {
       };
     };
   if (d.transfers) {
-    Object.assign(d.table, galleryMethods);
+    Object.assign(d.table, galleryMethods, fps60Methods);
+    after('media.downloadUpdate', (_r, a) => fps60Measured(a));
+    after('media.downloadRemove', async (_r, a) => {
+      const id = (a as { id?: unknown } | null)?.id;
+      if (typeof id === 'string') await (await startFps60())?.removed(id);
+    });
+    after('media.setPrefs', async (_r, a) => {
+      const on = (a as { saveAt60?: unknown } | null)?.saveAt60;
+      if (typeof on === 'boolean') await (await startFps60())?.setting(on);
+    });
     for (const m of ['manga.downloads.add', 'manga.downloads.resume', 'manga.downloads.retry', 'manga.downloads.settings']) after(m, () => mangaPump());
     after('manga.downloads.pause', async (r) => {
       if (!manga) await startManga();
@@ -528,6 +630,7 @@ export function createCoreRunners(d: CoreRunnersDeps) {
       const was = power.cellular === true;
       Object.assign(power, p);
       gallery?.power(power);
+      fps60?.poke();
       if (was && power.cellular !== true) mangaPump();
     });
     t.on('cancelled', (p) => {
@@ -536,6 +639,8 @@ export function createCoreRunners(d: CoreRunnersDeps) {
     t.on('foreground', () => {
       // Back on screen: whatever waited for the app goes now, and the page catches up on every queue.
       gallery?.queue.appInFront();
+      fps60?.poke();
+      if (fps60) fps60Changed();
       void d.wakeManga().then((n) => (n ? mangaPump() : undefined), () => undefined);
       void d.wakeAnime().then((n) => (n ? animeKick() : undefined), () => undefined);
       d.timers.set(50, () => {
@@ -562,6 +667,7 @@ export function createCoreRunners(d: CoreRunnersDeps) {
     async start(): Promise<void> {
       if (t) Object.assign(power, await t.power().catch(() => ({})));
       if (t && d.local.exists(GALLERY_QUEUE_FILE)) await startGallery();
+      if (t && d.local.exists(FPS60_FILE)) await startFps60();
       if (t && d.mangaInUse()) await startManga();
       if (d.animeNative && d.animeInUse()) await startAnime();
     },

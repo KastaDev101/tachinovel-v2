@@ -72,7 +72,8 @@ export interface ProblemNote {
   message: string;
   detail: Record<string, string>;
   tries: number;
-  outcome: 'retrying' | 'gave-up' | 'partial';
+  /** 'fps60': the post is saved; making its 60 fps version failed (fps60.ts). */
+  outcome: 'retrying' | 'gave-up' | 'partial' | 'fps60';
   post: MediaPost;
   at: number;
 }

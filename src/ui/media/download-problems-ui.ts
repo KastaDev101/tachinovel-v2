@@ -84,6 +84,7 @@ const OUTCOME: Record<DownloadProblem['outcome'], string> = {
   'gave-up': 'Left out',
   retrying: 'Failed try',
   partial: 'Saved without this video',
+  fps60: 'No 60 fps version',
 };
 
 const SUB = 'display:block;font-size:var(--fs-footnote,13px);color:var(--label-2)';
@@ -116,7 +117,7 @@ export function problemListHtml(list: DownloadProblem[], open: ReadonlySet<strin
     .map((p) => {
       const where = problemSummary(p);
       const shown = open.has(p.key);
-      return `<div class="row" data-prob="${esc(p.key)}" style="align-items:flex-start"><span style="flex:1;min-width:0"><span style="display:block"><span style="font-weight:600">${esc(OUTCOME[p.outcome])}</span> · ${esc(p.sourceId || 'unknown source')} · ${esc(p.code)}</span><span style="display:block" class="ellipsis">${esc(p.title || `post ${p.postId}`)}</span><span style="display:block;margin-top:2px">${esc(p.message)}</span>${where ? `<span style="${SUB}">${esc(where)}</span>` : ''}<span style="${SUB}">${esc(problemWhen(p.at))}${p.tries ? ` · try ${p.tries}` : ''}${p.legacy ? ' · from an earlier build' : ''}</span>${shown ? problemDetailHtml(p) : ''}<span style="display:flex;gap:18px;margin-top:8px"><button type="button" class="link" data-prob-toggle="${esc(p.key)}">${shown ? 'Less' : 'More'}</button><button type="button" class="link" data-prob-copy="${esc(p.key)}">Copy Details</button>${p.post && !p.legacy && p.outcome !== 'retrying' ? `<button type="button" class="link" data-prob-retry="${esc(p.key)}">Retry</button>` : ''}</span></span></div>`;
+      return `<div class="row" data-prob="${esc(p.key)}" style="align-items:flex-start"><span style="flex:1;min-width:0"><span style="display:block"><span style="font-weight:600">${esc(OUTCOME[p.outcome])}</span> · ${esc(p.sourceId || 'unknown source')} · ${esc(p.code)}</span><span style="display:block" class="ellipsis">${esc(p.title || `post ${p.postId}`)}</span><span style="display:block;margin-top:2px">${esc(p.message)}</span>${where ? `<span style="${SUB}">${esc(where)}</span>` : ''}<span style="${SUB}">${esc(problemWhen(p.at))}${p.tries ? ` · try ${p.tries}` : ''}${p.legacy ? ' · from an earlier build' : ''}</span>${shown ? problemDetailHtml(p) : ''}<span style="display:flex;gap:18px;margin-top:8px"><button type="button" class="link" data-prob-toggle="${esc(p.key)}">${shown ? 'Less' : 'More'}</button><button type="button" class="link" data-prob-copy="${esc(p.key)}">Copy Details</button>${p.post && !p.legacy && p.outcome !== 'retrying' && p.outcome !== 'fps60' ? `<button type="button" class="link" data-prob-retry="${esc(p.key)}">Retry</button>` : ''}</span></span></div>`;
     })
     .join('')}</div>`;
 }

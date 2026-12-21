@@ -61,7 +61,11 @@ function interfaceMembers(src: string, name: string): string[] {
 const sorted = (xs: Iterable<string>): string[] => [...new Set(xs)].sort();
 /** The `__native` object's Swift: NativeHostAPI.swift plus its extension file (bundle, crypto). */
 const hostApiSwift = (): string =>
-  [`${NATIVE}/Core/NativeHostAPI.swift`, `${NATIVE}/Core/NativeHostAPI+Bundle.swift`, `${NATIVE}/Core/NativeHostAPI+Transfers.swift`].map(read).join('\n');
+  // NativeHostAPI+Fps60.swift: the 60 fps members of `transfers` (addFps60(to: o)), when that Swift is in the tree.
+  [`${NATIVE}/Core/NativeHostAPI.swift`, `${NATIVE}/Core/NativeHostAPI+Bundle.swift`, `${NATIVE}/Core/NativeHostAPI+Transfers.swift`, `${NATIVE}/Core/NativeHostAPI+Fps60.swift`]
+    .filter((rel) => existsSync(path.join(root, rel)))
+    .map(read)
+    .join('\n');
 
 describe('packed sources: where they are packed, read and found', () => {
   const bundledFn = braceBody(hostApiSwift(), hostApiSwift().indexOf('static func bundled('));

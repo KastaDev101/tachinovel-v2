@@ -2,7 +2,8 @@
  * ERO › Downloads, on screen: the "Download on" picker (Wi-Fi only / Wi-Fi and cellular) at the top; the download queue
  * card ("Downloading 6 at once · 42 of 300 · 18 MB/s · about 9 min left", a bar per running post, the posts in line
  * with Move to Front / Remove, Pause / Resume and Stop All; download-queue.ts); each video tile's real quality pill
- * ("1080p · 30", read from the saved file: download-measure.ts) and the long-press sheet (size, Remove Download). The
+ * ("1080p · 30", read from the saved file: download-measure.ts) and the long-press sheet (size, Upgrade to 60 fps,
+ * Remove Download; 60 fps copies: fps60-ui.ts). The
  * work itself is in the queue; this file only draws it and turns taps into queue calls.
  */
 import { actionSheet } from '@v1/ui/state/actions.ts';
@@ -18,6 +19,8 @@ export interface DownloadFileInfo {
   width?: number;
   height?: number;
   fps?: number;
+  /** Made 60 fps on this iPhone (core media/fps60.ts), not the site's own frame rate. */
+  made60?: boolean;
 }
 
 /** The parts of a download this file reads. */
@@ -55,6 +58,9 @@ const CSS = `
 .tn-m-dlbtns{display:flex;gap:8px}
 .tn-m-dlpct{flex:none;font-style:normal;font-size:var(--fs-footnote,13px);color:var(--label-2);font-variant-numeric:tabular-nums}
 .tn-m-dlrow{position:absolute;left:0;bottom:0;height:2px;background:var(--tint);border-radius:1px}
+.tn-m-f60{margin-top:12px}
+.tn-v .tn-m-f60 .btn{width:auto;margin:0;min-height:34px;padding:0 14px}
+.tn-m-f60note{margin:8px 0 0;font-size:var(--fs-footnote,13px);color:var(--label-2)}
 `;
 let style: HTMLStyleElement | null = null;
 
@@ -233,14 +239,20 @@ export function wireHead(head: HTMLElement, redraw: () => void): void {
   });
 }
 
-/** The long-press sheet of a Downloads tile: what it is, and Remove Download. */
-export async function tileSheet(x: ShownDownload, remove: () => Promise<void>): Promise<void> {
+/**
+ * The long-press sheet of a Downloads tile: what it is, Upgrade to 60 fps (when `upgrade` is given: a video of it is
+ * under 50 fps and not in line yet), and Remove Download.
+ */
+export async function tileSheet(x: ShownDownload, remove: () => Promise<void>, upgrade?: (() => Promise<void>) | null): Promise<void> {
   const f = tileFile(x);
   const pill = f ? qualityPill(f) : null;
   const bytes = x.files.reduce((a, v) => a + v.bytes, 0);
-  const message = `${pill ? `${pill} · ` : ''}${bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`}`;
-  const pick = await actionSheet({ title: x.post.title || 'Download', message, actions: [{ title: 'Remove Download', destructive: true }], cancel: 'Cancel' });
-  if (pick !== 0) return;
+  const made = videosOf(x).some((v) => v.made60);
+  const message = `${pill ? `${pill} · ` : ''}${bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1e6))} MB`}${made ? ' · 60 fps made on this iPhone' : ''}`;
+  const actions = [...(upgrade ? [{ title: 'Upgrade to 60 fps' }] : []), { title: 'Remove Download', destructive: true }];
+  const pick = await actionSheet({ title: x.post.title || 'Download', message, actions, cancel: 'Cancel' });
+  if (upgrade && pick === 0) return upgrade();
+  if (pick !== (upgrade ? 1 : 0)) return;
   if (await confirmStep('Remove Download?', 'The files are deleted from this phone.', 'Remove')) await remove();
 }
 
@@ -254,6 +266,7 @@ export function wireLongPress(
   remove: (x: ShownDownload) => Promise<void>,
   onHold: () => void,
   onError: (err: unknown) => void,
+  upgradeOf?: (x: ShownDownload) => (() => Promise<void>) | null,
 ): () => boolean {
   let timer = 0;
   let sx = 0;
@@ -275,7 +288,7 @@ export function wireLongPress(
       if (!x) return;
       suppressUntil = Date.now() + 800;
       onHold();
-      void tileSheet(x, () => remove(x)).catch(onError);
+      void tileSheet(x, () => remove(x), upgradeOf?.(x) ?? null).catch(onError);
     }, LONG_PRESS_MS);
   });
   root.addEventListener('pointermove', (ev) => {
