@@ -234,6 +234,9 @@ jobs:
       - name: 60 fps converter timing (swiftc unit check)
         if: ${{ !cancelled() }}
         run: bash ci/fps60-check.sh
+      - name: Download events listener stays one call deep (swiftc unit check)
+        if: ${{ !cancelled() }}
+        run: bash ci/transfer-sink-check.sh
       - name: Swift warnings (new ones fail)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tools/swift-quality.ts warnings build/xcodebuild.log
@@ -325,6 +328,14 @@ jobs:
           path: ${{ steps.ipa.outputs.ipa }}
           archive: false
           retention-days: ${{ github.event_name == 'pull_request' && 7 || 30 }}
+      # The App binary's debug symbols (line numbers) for the owner's crash reports (MetricKit frames: App +offset).
+      - name: Upload the dSYM
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: app-dsym-${{ github.run_number }}
+          path: build/DerivedData-device/Build/Products/Release-iphoneos/App.app.dSYM
+          if-no-files-found: warn
+          retention-days: 90
       - name: Size report
         run: bash ci/ipa-size.sh "${{ steps.ipa.outputs.ipa }}" build/DerivedData-device/Build/Products/Release-iphoneos/App.app
       - name: Keep the build log

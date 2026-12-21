@@ -119,6 +119,7 @@
 		E06058BEDEB3DD44702C07FD /* GalleryFps60Frames.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5D5DE174B8ABF10A6660E56 /* GalleryFps60Frames.swift */; };
 		54682590B01B64EEB09724C3 /* GalleryFps60Remote.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB29146E9DE4E98A5E5EB4AD /* GalleryFps60Remote.swift */; };
 		0D6B03DEB4D6AC1CEA9A194A /* GalleryFps60Run.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93C75C12EE1D218E6713C437 /* GalleryFps60Run.swift */; };
+		6EE8E4AA8589609300BF6500 /* CoreTransferSink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 281033E52090DB6C65BCCBED /* CoreTransferSink.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -245,6 +246,7 @@
 		C5D5DE174B8ABF10A6660E56 /* GalleryFps60Frames.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryFps60Frames.swift"; sourceTree = "<group>"; };
 		BB29146E9DE4E98A5E5EB4AD /* GalleryFps60Remote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryFps60Remote.swift"; sourceTree = "<group>"; };
 		93C75C12EE1D218E6713C437 /* GalleryFps60Run.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Shell/GalleryFps60Run.swift"; sourceTree = "<group>"; };
+		281033E52090DB6C65BCCBED /* CoreTransferSink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "Core/CoreTransferSink.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -408,6 +410,7 @@
 				C5D5DE174B8ABF10A6660E56 /* GalleryFps60Frames.swift */,
 				BB29146E9DE4E98A5E5EB4AD /* GalleryFps60Remote.swift */,
 				93C75C12EE1D218E6713C437 /* GalleryFps60Run.swift */,
+				281033E52090DB6C65BCCBED /* CoreTransferSink.swift */,
 			);
 			path = Native;
 			sourceTree = "<group>";
@@ -637,6 +640,7 @@
 				E06058BEDEB3DD44702C07FD /* GalleryFps60Frames.swift in Sources */,
 				54682590B01B64EEB09724C3 /* GalleryFps60Remote.swift in Sources */,
 				0D6B03DEB4D6AC1CEA9A194A /* GalleryFps60Run.swift in Sources */,
+				6EE8E4AA8589609300BF6500 /* CoreTransferSink.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

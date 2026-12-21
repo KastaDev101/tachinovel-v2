@@ -15,26 +15,28 @@ import UIKit
 
 /// The core's listener for the downloaders' events (from any thread; the listener hops to the core queue).
 final class CoreTransferEvents: Sendable {
-    typealias Sink = @Sendable (String, String) -> Void
+    typealias Sink = CoreTransferSink.Sink
 
     static let shared = CoreTransferEvents()
-    private let sink = OSAllocatedUnfairLock<Sink?>(initialState: nil)
+    /// Boxed (CoreTransferSink.swift): a closure kept straight in a generic lock grew two thunks per event and
+    /// overflowed the stack mid-download (builds 441-445).
+    private let sink = CoreTransferSink()
     /// The app is on screen (active or inactive), kept by notifications so the core thread reads it without waiting.
     private let front = OSAllocatedUnfairLock<Bool>(initialState: true)
     private let watching = OSAllocatedUnfairLock<Bool>(initialState: false)
 
     func listen(_ next: Sink?) {
-        sink.withLock { $0 = next }
+        sink.set(next)
     }
 
     var inForeground: Bool { front.withLock { $0 } }
 
     /// `data` as JSON to the core's listener, if one is set.
     static func send(_ event: String, _ data: [String: Any]) {
-        guard let target = shared.sink.withLock({ $0 }) else { return }
+        guard shared.sink.isSet else { return }
         guard JSONSerialization.isValidJSONObject(data), let body = try? JSONSerialization.data(withJSONObject: data),
               let json = String(data: body, encoding: .utf8) else { return }
-        target(event, json)
+        shared.sink.send(event, json)
     }
 
     /// Follows the app's place (front or back) once; back in front sends "foreground" (queued steps that need the
