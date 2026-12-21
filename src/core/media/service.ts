@@ -3261,7 +3261,7 @@ export class MediaService {
       await this.saveState('saved');
     }
     this.d.local.mkdirp('media');
-    await this.d.local.writeText(DL_SAVED_MARK, JSON.stringify({ at: this.d.now(), added: add.length }));
+    await this.d.local.writeText(DL_SAVED_MARK, JSON.stringify({ v: 1 }));
   }
 
   async saved(range?: { offset?: unknown; limit?: unknown }): Promise<SavedEntry[]> {
