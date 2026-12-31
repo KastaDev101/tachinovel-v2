@@ -380,7 +380,7 @@ describe('the queue', () => {
   });
 
   it('PAUSED says why: unplugged waits for the charger, hot for the phone to cool', async () => {
-    for (const [reason, wait] of [['unplugged', 'charger'], ['hot', 'heat'], ['background', 'paused']] as const) {
+    for (const [reason, wait] of [['unplugged', 'charger'], ['hot', 'heat'], ['background', 'paused'], ['crashed', 'crashed']] as const) {
       const w = world();
       w.convert = () => Promise.reject(Object.assign(refusal('PAUSED'), { detail: { reason } }));
       const { q } = queueFor(w);
@@ -388,6 +388,22 @@ describe('the queue', () => {
       await flush();
       expect(await q.status()).toMatchObject({ waiting: 1, wait });
     }
+  });
+
+  it('while the phone makes the copy nothing keeps the app running (it holds off screen); the check before it does', async () => {
+    const w = world();
+    let during: boolean | undefined;
+    const plain = w.convert;
+    w.convert = (id, name) => {
+      during = w.busy.at(-1);
+      return plain(id, name);
+    };
+    const { q } = queueFor(w);
+    await q.add([{ id: 's1_p1', name: 'v01.mp4' }], false);
+    await flush();
+    expect(w.busy[0]).toBe(true);
+    expect(during).toBe(false);
+    expect(await q.status()).toMatchObject({ done: 1 });
   });
 
   it('a swap cut off by the app ending: the old file is put back at the next start, the side folder goes', async () => {

@@ -146,6 +146,8 @@ final class Fps60Run: @unchecked Sendable {
     private let lock = NSLock()
     private var stopReason: GalleryDownloadFailure?
     private var completed = false
+    /// The app was off screen during this run (iOS may have closed its decoder and encoder).
+    private var away = false
     private var reader: AVAssetReader?
     private var writer: AVAssetWriter?
     private var videoOut: AVAssetReaderTrackOutput?
@@ -180,9 +182,9 @@ final class Fps60Run: @unchecked Sendable {
             } catch let problem as GalleryDownloadFailure {
                 return abort(problem)
             } catch {
-                return abort(GalleryFps60.shared.trouble("The video couldn't be opened (\(error.localizedDescription))"))
+                return abort(trouble("The video couldn't be opened (\(error.localizedDescription))"))
             }
-            guard let videoIn = self.videoIn else { return abort(GalleryFps60.shared.trouble("The video couldn't be opened")) }
+            guard let videoIn = self.videoIn else { return abort(trouble("The video couldn't be opened")) }
             group.enter()
             videoIn.requestMediaDataWhenReady(on: videoQueue) { [self] in pumpVideo() }
             if let audioIn = self.audioIn {
@@ -200,6 +202,24 @@ final class Fps60Run: @unchecked Sendable {
             if stopReason == nil { stopReason = reason }
         }
         videoQueue.asyncAfter(deadline: .now() + 2) { [self] in abort(reason) }
+    }
+
+    /// The app left the screen: the picture loop holds at the gate.
+    func wentAway() {
+        lock.withLock { away = true }
+    }
+
+    /// The app is back. If iOS closed the reader or the writer meanwhile, the picture loop may never be asked for a
+    /// frame again, so the run is ended here (PAUSED: the queue starts it over).
+    func cameBack() {
+        videoQueue.asyncAfter(deadline: .now() + 1) { [self] in
+            guard !isStopped, let writer, writer.status == .failed || reader?.status == .failed else { return }
+            abort(trouble("The video was closed while the app was away"))
+        }
+    }
+
+    private func trouble(_ message: String) -> GalleryDownloadFailure {
+        GalleryFps60.shared.trouble(message, away: lock.withLock { away })
     }
 
     // MARK: Setup (videoQueue)
@@ -233,7 +253,7 @@ final class Fps60Run: @unchecked Sendable {
         }
         guard writer.startWriting() else {
             reader.cancelReading()
-            throw GalleryFps60.shared.trouble("The new video couldn't be started (\(writer.error?.localizedDescription ?? "unknown"))")
+            throw trouble("The new video couldn't be started (\(writer.error?.localizedDescription ?? "unknown"))")
         }
         writer.startSession(atSourceTime: .zero)
         self.reader = reader
@@ -263,27 +283,31 @@ final class Fps60Run: @unchecked Sendable {
                 endVideo()
                 return abort(reason)
             }
-            if outbox.isEmpty {
-                switch refill() {
-                case .more: continue
-                case .end: return endVideo()
-                case .failed(let why):
-                    endVideo()
-                    return abort(GalleryFps60.shared.trouble(why))
-                }
-            }
-            let next = outbox.removeFirst()
+            // Off screen: hold here, looking again at the reasons to stop every quarter second.
+            guard GalleryFps60.shared.gate.enter(wait: 0.25) else { continue }
+            GalleryFps60.shared.working(job)
             let began = ProcessInfo.processInfo.systemUptime
-            let ok = autoreleasepool { render(next) }
-            if !ok {
+            let step = autoreleasepool { advance() }
+            GalleryFps60.shared.gate.leave()
+            switch step {
+            case .more: break
+            case .end: return endVideo()
+            case .failed(let why):
                 endVideo()
-                return abort(GalleryFps60.shared.trouble("A frame couldn't be written (\(writer?.error?.localizedDescription ?? "unknown"))"))
+                return abort(trouble(why))
             }
             pace(ProcessInfo.processInfo.systemUptime - began)
         }
     }
 
-    /// A warm phone (thermal state fair): a pause after each frame of about half its work time. Serious or worse
+    /// One step, inside the gate: the next output frame written, or the next interval's frames made.
+    private func advance() -> Fill {
+        guard !outbox.isEmpty else { return refill() }
+        if render(outbox.removeFirst()) { return .more }
+        return .failed("A frame couldn't be written (\(writer?.error?.localizedDescription ?? "unknown"))")
+    }
+
+    /// A warm phone (thermal state fair): a pause after each step of about half its work time. Serious or worse
     /// stops the run (blocker); the core's queue tries again once the phone has cooled down.
     private func pace(_ worked: TimeInterval) {
         guard ProcessInfo.processInfo.thermalState == .fair else { return }
@@ -400,7 +424,7 @@ final class Fps60Run: @unchecked Sendable {
         if let reason = lock.withLock({ stopReason }) { return abort(reason) }
         guard reader?.status != .failed, let writer = self.writer, writer.status == .writing else {
             let why = writer?.error?.localizedDescription ?? reader?.error?.localizedDescription ?? "unknown"
-            return abort(GalleryFps60.shared.trouble("The new video couldn't be written (\(why))"))
+            return abort(trouble("The new video couldn't be written (\(why))"))
         }
         let length = source.duration
         if length.isValid, length.seconds > 0 { writer.endSession(atSourceTime: length) }
@@ -412,7 +436,7 @@ final class Fps60Run: @unchecked Sendable {
     private func written() {
         guard !isStopped else { return abort(lock.withLock { stopReason } ?? Fps60Failures.cancelled) }
         guard writer?.status == .completed else {
-            return abort(GalleryFps60.shared.trouble("The new video couldn't be saved (\(writer?.error?.localizedDescription ?? "unknown"))"))
+            return abort(trouble("The new video couldn't be saved (\(writer?.error?.localizedDescription ?? "unknown"))"))
         }
         let temp = job.temp
         let expected = source.duration.seconds

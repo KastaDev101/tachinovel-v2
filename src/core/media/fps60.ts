@@ -9,7 +9,7 @@
  *      measures 50+ fps at the same or a larger size is it put in place of the old file (the old file stays on any
  *      failure). Its facts are the site's own: the post's badge follows them (media.downloadUpdate made60: false).
  *   3. Otherwise the iPhone MAKES a 60 fps copy in place (native fps60Convert, iOS 26 frame interpolation; native only
- *      runs it while charging and cool). Marked made60 so the stream's facts never take its frame rate.
+ *      runs it while charging, cool and with the app on screen). Marked made60 so the stream's facts never take its frame rate.
  *   After either, the file is measured again and media.downloadUpdate gets the new numbers: the Downloads quality pill
  *   reads "1080p · 60".
  *
@@ -50,10 +50,10 @@ export const NEEDS_BUILD = 'Making 60 fps copies needs the next app build.';
 export const UNSUPPORTED_DEFAULT = 'This iPhone can’t make 60 fps copies (needs iOS 26 and a supported chip).';
 
 /** Why the next job waits. */
-export type Fps60Wait = 'charger' | 'heat' | 'paused' | 'busy' | 'wifi' | 'download';
+export type Fps60Wait = 'charger' | 'heat' | 'paused' | 'busy' | 'wifi' | 'download' | 'crashed';
 const WAIT_CODES: Record<string, Fps60Wait> = { NOT_CHARGING: 'charger', HOT: 'heat', PAUSED: 'paused', BUSY: 'busy' };
 /** PAUSED mid-copy says why in detail.reason (GalleryFps60.swift): the wait the page shows. */
-const PAUSE_REASONS: Record<string, Fps60Wait> = { hot: 'heat', unplugged: 'charger', background: 'paused', cancelled: 'paused' };
+const PAUSE_REASONS: Record<string, Fps60Wait> = { hot: 'heat', unplugged: 'charger', background: 'paused', cancelled: 'paused', crashed: 'crashed' };
 
 export interface Fps60Job {
   id: string;
@@ -217,7 +217,7 @@ function cleanJobs(v: unknown): Fps60Job[] {
     const key = `${x.id}/${x.name}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const wait = typeof x.wait === 'string' && ['charger', 'heat', 'paused', 'busy', 'wifi', 'download'].includes(x.wait) ? (x.wait as Fps60Wait) : undefined;
+    const wait = typeof x.wait === 'string' && ['charger', 'heat', 'paused', 'busy', 'wifi', 'download', 'crashed'].includes(x.wait) ? (x.wait as Fps60Wait) : undefined;
     out.push({
       id: x.id,
       name: x.name,
@@ -529,6 +529,9 @@ export function createFps60Queue(d: Fps60Deps) {
     if (!native) return waitJob(job, 'busy');
     run.step = 'convert';
     run.done = 0;
+    // Copies are made only while the app is on screen (iOS refuses the GPU elsewhere), so off screen there is nothing
+    // to keep the app running for: it sleeps with the copy held, and carries on when it is opened again.
+    d.busy(false);
     notify();
     const r = run;
     const poll = (): void => {

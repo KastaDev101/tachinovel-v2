@@ -139,6 +139,45 @@ check(Fps60Plan.bitRate(width: 1920, height: 1080) == 8_400_000 && Fps60Plan.bit
 check(Fps60Plan.done(at: 5, length: 10) == 0.5 && Fps60Plan.done(at: 12, length: 10) == 0.99 && Fps60Plan.done(at: 1, length: .nan) == 0,
       "progress share 0-0.99")
 
+// The gate: closed, nothing starts; a step in progress is waited for; reopened, work goes on.
+let gate = Fps60Gate()
+check(gate.enter(wait: 0) && !gate.drain(limit: 0.05), "a running step: drain waits, then says it is still running")
+gate.close()
+DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { gate.leave() }
+check(gate.drain(limit: 5), "closing: the running step is finished first")
+check(!gate.enter(wait: 0.05) && gate.drain(limit: 0), "closed: no step starts")
+DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { gate.reopen() }
+check(gate.enter(wait: 5), "reopened: the waiting step starts")
+gate.leave()
+
+// The crash guard: only an app that ended in the middle of a step counts.
+let guardFile = FileManager.default.temporaryDirectory.appendingPathComponent("fps60-guard-\(UUID().uuidString).json")
+func launch(_ build: String = "447") -> Fps60Guard { Fps60Guard(file: guardFile, build: build) }
+var session = launch()
+session.working("a/v01.mp4")
+session.idle()
+session = launch()
+check(session.verdict("a/v01.mp4") == .go, "ended while held: no strike")
+session.working("a/v01.mp4")
+session = launch()
+check(session.verdict("a/v01.mp4") == .go, "one strike: tried again")
+session.working("a/v01.mp4")
+session = launch()
+check(session.verdict("a/v01.mp4") == .skip && session.verdict("b/v01.mp4") == .go, "two strikes: that video is left as it is")
+session.working("b/v01.mp4")
+session = launch()
+check(session.verdict("c/v01.mp4") == .stop, "three in a row: no conversions")
+check(launch().verdict("c/v01.mp4") == .stop, "still stopped at the next launch")
+session = launch("448")
+check(session.verdict("a/v01.mp4") == .go && session.verdict("c/v01.mp4") == .go, "another build starts afresh")
+session.working("a/v01.mp4")
+session = launch("448")
+session.succeeded("a/v01.mp4")
+session.working("a/v01.mp4")
+session = launch("448")
+check(session.verdict("a/v01.mp4") == .go, "a success clears the strikes")
+try? FileManager.default.removeItem(at: guardFile)
+
 if failures > 0 {
     print("\(failures) check(s) failed")
     exit(1)

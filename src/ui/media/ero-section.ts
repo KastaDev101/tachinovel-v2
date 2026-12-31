@@ -183,7 +183,7 @@ export function setEroPrivacy(on: boolean): void {
 }
 
 /** Settings › ERO › Save Videos at 60 fps: what the row says while the phone can do it. */
-const SAVE60_NOTE = 'Downloads at 30 fps or less get the site’s 60 fps copy, or one made while charging';
+const SAVE60_NOTE = 'Downloads at 30 fps or less get the site’s 60 fps copy, or one made while charging with the app open';
 
 /** Settings › ERO: the gallery settings group (v1's grouped-list markup), wired to media.prefs. */
 export function buildEroSettings(): HTMLElement {
@@ -224,7 +224,7 @@ export function buildEroSettings(): HTMLElement {
       .catch(() => (smooth.checked = !want));
   });
   // Save Videos at 60 fps (core media/fps60.ts): a downloaded video at 30 fps or less is swapped for the site's own
-  // 60 fps copy when there is one, otherwise the iPhone makes one while charging. Stored in media.prefs (in backups).
+  // 60 fps copy when there is one, otherwise the iPhone makes one while charging, with the app on screen. Stored in media.prefs (in backups).
   // Builds without the native copy maker, or iPhones that can't (iOS 26 + chip), say so and the switch is off.
   const save60 = q<HTMLInputElement>('[data-save60]');
   const save60Note = q<HTMLElement>('[data-save60-note]');

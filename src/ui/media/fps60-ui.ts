@@ -29,10 +29,11 @@ export function upgradable(list: readonly Slow[], status: Pick<Fps60Status, 'que
 const WAITS: Record<Fps60Wait, string> = {
   charger: 'waits for the charger',
   heat: 'waits for the phone to cool down',
-  paused: 'paused by the phone',
+  paused: 'goes on while the app is open',
   busy: 'waits for the phone',
   wifi: 'waits for Wi-Fi',
   download: 'waits for its download to finish',
+  crashed: 'stopped until the next app build (it closed the app 3 times)',
 };
 
 /** "Making 60 fps copies: 3 left · waits for the charger", or null when nothing is in line. */

@@ -11,8 +11,9 @@
 //  Refused without touching the file: HDR pictures ("HDR"), sources already at 50 fps or more ("ALREADY"), phones
 //  without the converter ("UNSUPPORTED"). Polite: it starts only while the phone charges (or is full) and isn't hot
 //  (thermal nominal or fair), and stops ("PAUSED", reason in detail.reason) when it gets hot, the charger comes out,
-//  it is cancelled, or iOS ends the background time a UIApplication background task asked for; failures while the app
-//  is in the background are PAUSED too (iOS may refuse GPU and encoder work there). The core's queue tries again later.
+//  or it is cancelled. Frames are made only while the app is on screen (GalleryFps60Gate.swift: iOS refuses the GPU
+//  elsewhere and Apple's frame engine then ends the app): leaving the app holds the run where it is and coming back
+//  carries on; if iOS closed its files meanwhile it is PAUSED and starts over. The core's queue tries again later.
 //  Core side: `__native.transfers.fps60Caps / fps60Convert / fps60Progress / fps60Cancel` (NativeHostAPI+Fps60.swift).
 //  The run itself: GalleryFps60Run.swift; its frame stages: GalleryFps60Frames.swift.
 //
@@ -54,7 +55,10 @@ enum Fps60Failures {
     static let cancelled = make("Stopped: the 60 fps conversion was cancelled (the original is kept)", "PAUSED", reason: "cancelled")
     static let hot = make("Paused: the phone got hot (the original is kept)", "PAUSED", reason: "hot")
     static let unplugged = make("Paused: the charger was unplugged (the original is kept)", "PAUSED", reason: "unplugged")
-    static let background = make("Paused: iOS ended the app's background time (the original is kept)", "PAUSED", reason: "background")
+    static let background = make("Paused: the app isn't on screen (the original is kept)", "PAUSED", reason: "background")
+    static let crashed = make("Stopped until the next app build: making 60 fps copies closed the app 3 times (the originals are kept)", "PAUSED",
+                              reason: "crashed")
+    static let skipped = make("Making this copy closed the app twice, so the video is left as it was", "FAILED")
 
     /// `failure` with a code from the contract.
     static func contract(_ failure: GalleryDownloadFailure) -> GalleryDownloadFailure {
@@ -96,9 +100,22 @@ final class GalleryFps60: @unchecked Sendable {
     /// A stop asked for before the run was made (cancel, background time over).
     private var stopped: GalleryDownloadFailure?
     private var charging = false
-    private var expired = false
+    /// Open while the app is on screen (Fps60Stage).
+    let gate = Fps60Gate()
+    /// Which video was being worked on if the app ended in the middle of it.
+    private let guardian = Fps60Guard(file: GalleryFps60.guardFile, build: GalleryFps60.build)
 
     private init() {}
+
+    private static var build: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
+    }
+
+    private static var guardFile: URL {
+        let fm = FileManager.default
+        let dir = (try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)) ?? fm.temporaryDirectory
+        return dir.appendingPathComponent("fps60-guard.json", isDirectory: false)
+    }
 
     static func caps() -> (supported: Bool, why: String?) {
         Fps60Engine.caps()
@@ -110,6 +127,11 @@ final class GalleryFps60: @unchecked Sendable {
     func convert(id: String, name: String, completion: @escaping Completion) {
         let caps = Self.caps()
         guard caps.supported else { return completion(.failure(Fps60Failures.make(caps.why ?? "This iPhone can't make videos 60 fps", "UNSUPPORTED"))) }
+        switch guardian.verdict("\(id)/\(name)") {
+        case .go: break
+        case .skip: return completion(.failure(Fps60Failures.skipped))
+        case .stop: return completion(.failure(Fps60Failures.crashed))
+        }
         guard let dir = try? GalleryDownloadStore.folder(for: id) else {
             return completion(.failure(Fps60Failures.make("The downloads folder is unavailable", "FAILED")))
         }
@@ -127,11 +149,12 @@ final class GalleryFps60: @unchecked Sendable {
             tempName = temp.lastPathComponent
             fraction = 0
             stopped = nil
-            expired = false
             return true
         }
         guard claimed else { return completion(.failure(Fps60Failures.make("Another video is being made 60 fps", "BUSY"))) }
+        let guardian = self.guardian
         let job = Fps60Job(id: id, name: name, original: original, temp: temp, began: ProcessInfo.processInfo.systemUptime) { [weak self] result in
+            if case .success = result { guardian.succeeded("\(id)/\(name)") } else { guardian.idle() }
             self?.release()
             Fps60Hold.end()
             completion(result)
@@ -171,20 +194,24 @@ final class GalleryFps60: @unchecked Sendable {
         lock.withLock { fraction = value }
     }
 
-    /// Why a running conversion must stop now, if it must: background time over, a hot phone, the charger unplugged.
+    /// Before each step of the run (inside the gate): this video is being worked on.
+    func working(_ job: Fps60Job) {
+        guardian.working("\(job.id)/\(job.name)")
+    }
+
+    /// Why a running conversion must stop now, if it must: a hot phone, the charger unplugged.
     func pauseReason() -> GalleryDownloadFailure? {
-        let (plugged, over) = lock.withLock { (charging, expired) }
-        if over { return Fps60Failures.background }
+        let plugged = lock.withLock { charging }
         let heat = ProcessInfo.processInfo.thermalState
         if heat == .serious || heat == .critical { return Fps60Failures.hot }
         if !plugged { return Fps60Failures.unplugged }
         return nil
     }
 
-    /// A failure of the run: PAUSED while the app is in the background (iOS may refuse GPU and encoder work there, so
-    /// the next try on screen may well work), else FAILED.
-    func trouble(_ message: String) -> GalleryDownloadFailure {
-        if !CoreTransferEvents.shared.inForeground {
+    /// A failure of the run: PAUSED when the app is or was off screen during it (`away`: iOS may close the decoder and
+    /// the encoder there, so the next try may well work), else FAILED.
+    func trouble(_ message: String, away: Bool = false) -> GalleryDownloadFailure {
+        if away || !gate.isOpen {
             return Fps60Failures.make("Paused in the background: \(message) (the original is kept)", "PAUSED", reason: "background")
         }
         return Fps60Failures.make(message, "FAILED")
@@ -198,14 +225,32 @@ final class GalleryFps60: @unchecked Sendable {
         run?.cancel(Fps60Failures.unplugged)
     }
 
-    /// iOS is ending the background task: the run stops cleanly now.
-    func expire() {
-        let run: Fps60Run? = lock.withLock {
-            expired = true
-            if busyId != nil, stopped == nil { stopped = Fps60Failures.background }
-            return self.run
-        }
-        run?.cancel(Fps60Failures.background)
+    /// The app stops being active (a call, Control Center, the way out): no new frame from here on.
+    func resign() {
+        gate.close()
+        DispatchQueue.global(qos: .userInitiated).async { [self] in settle(limit: 10) }
+    }
+
+    /// The app left the screen. Called on the main thread before iOS takes the GPU away, and returns only once the
+    /// frame being made is done (at most 4 s; a frame takes well under one).
+    func leaveScreen() {
+        gate.close()
+        lock.withLock { run }?.wentAway()
+        settle(limit: 4)
+    }
+
+    /// The app is active again: a held run carries on.
+    func returnToScreen() {
+        gate.reopen()
+        let found: (busy: Bool, run: Fps60Run?) = lock.withLock { (busyId != nil, run) }
+        guard found.busy else { return }
+        Fps60Hold.begin()
+        found.run?.cameBack()
+    }
+
+    /// Waits for the running step; with none running, the app may be ended without a strike for the video.
+    private func settle(limit: TimeInterval) {
+        if gate.drain(limit: limit), !gate.isOpen { guardian.idle() }
     }
 
     // MARK: Steps
@@ -214,6 +259,7 @@ final class GalleryFps60: @unchecked Sendable {
     @MainActor
     private func begin(_ job: Fps60Job) {
         Fps60Power.watch()
+        Fps60Stage.watch()
         let plugged = Fps60Power.charging
         setCharging(plugged)
         let heat = ProcessInfo.processInfo.thermalState
@@ -245,7 +291,12 @@ final class GalleryFps60: @unchecked Sendable {
         }
         let width = Fps60Plan.even(source.width)
         let height = Fps60Plan.even(source.height)
-        guard let maker = Fps60Engine.inbetweener(width: width, height: height) else {
+        // Setting the engine up is GPU work too. A job sent as the app opens waits the moment until it is active.
+        guard gate.enter(wait: 5) else { return job.finish(.failure(Fps60Failures.background)) }
+        working(job)
+        let made = Fps60Engine.inbetweener(width: width, height: height)
+        gate.leave()
+        guard let maker = made else {
             return job.finish(.failure(Fps60Failures.make("A \(width)x\(height) video can't be made 60 fps on this phone", "UNSUPPORTED")))
         }
         let run = Fps60Run(job: job, source: source, inbetween: maker)
@@ -294,8 +345,25 @@ enum Fps60Power {
     }
 }
 
-/// Keeps the app running while a conversion runs if it is sent to the background (a UIApplication background task);
-/// when iOS ends that time, the run stops cleanly (PAUSED, reason "background").
+/// The app's place on screen, watched from the first conversion on. No queue: UIKit posts these on the main thread, and
+/// leaving the screen must be answered before the notification returns.
+@MainActor
+enum Fps60Stage {
+    private static var watching = false
+
+    static func watch() {
+        guard !watching else { return }
+        watching = true
+        let nc = NotificationCenter.default
+        _ = nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: nil) { _ in GalleryFps60.shared.resign() }
+        _ = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { _ in GalleryFps60.shared.leaveScreen() }
+        _ = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: nil) { _ in GalleryFps60.shared.returnToScreen() }
+        if UIApplication.shared.applicationState != .active { GalleryFps60.shared.gate.close() }
+    }
+}
+
+/// Asks iOS for a little time when the app is sent to the background during a conversion (a UIApplication background
+/// task), so the last steps of a finished copy can be written. When iOS ends that time the held run just sleeps.
 @MainActor
 enum Fps60Hold {
     private static var task = UIBackgroundTaskIdentifier.invalid
@@ -311,13 +379,8 @@ enum Fps60Hold {
     private static func start() {
         guard task == .invalid else { return }
         task = UIApplication.shared.beginBackgroundTask(withName: "gallery-fps60") {
-            Task { @MainActor in Fps60Hold.expired() }
+            Task { @MainActor in Fps60Hold.stop() }
         }
-    }
-
-    private static func expired() {
-        GalleryFps60.shared.expire()
-        stop()
     }
 
     private static func stop() {

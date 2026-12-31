@@ -159,6 +159,10 @@ final class Fps60Interpolator: Fps60Inbetweener, @unchecked Sendable {
     /// The last frame laid out for the processor (the next interval's first frame is this interval's next one).
     private var cached: Fps60Frame?
     private var cachedInput: CVPixelBuffer?
+    /// The last request's next frame: the next request is `.sequential` only when it starts there. After a skipped
+    /// interval (a real frame on every tick, a long gap) and for the first one it is `.random`, which clears the
+    /// processor's own cache of earlier frames.
+    private var reached: CMTime?
 
     private init(input: Fps60Fitter, output: Fps60Fitter) {
         self.input = input
@@ -199,11 +203,14 @@ final class Fps60Interpolator: Fps60Inbetweener, @unchecked Sendable {
             outs.append(out)
             destinations.append(frame)
         }
+        let follows = reached.map { CMTimeCompare($0, first.time) == 0 } ?? false
+        reached = nil
         let parameters: VTFrameRateConversionParameters? = VTFrameRateConversionParameters(
             sourceFrame: source, nextFrame: following, opticalFlow: nil, interpolationPhase: phases,
-            submissionMode: .sequential, destinationFrames: destinations
+            submissionMode: follows ? .sequential : .random, destinationFrames: destinations
         )
         guard let parameters, Fps60Wait.run(processor, parameters) else { return nil }
+        reached = next.time
         for out in outs { CVBufferPropagateAttachments(first.buffer, out) }
         return outs
     }
