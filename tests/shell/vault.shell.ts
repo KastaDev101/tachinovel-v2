@@ -1,7 +1,8 @@
 /**
  * Settings › Home Server in the built UI (PC shell, personal flavor). The "server" is a made-up in-process answer
  * table for one .ts.net address (no network, no real site): pairing with a pasted link, the status rows, every
- * switch reaching the core's vault settings, the ERO section following Show 18+ Titles, and Unpair.
+ * switch reaching the core's vault settings, the ERO section following Show 18+ Titles, a refused web-update key
+ * (401 on /v1/app/ota/manifest.json) shown as one quiet line, and Unpair.
  */
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -25,6 +26,8 @@ function server(req: NativeHttpRequest): Route | undefined {
   const method = req.method ?? 'GET';
   const auth = req.headers?.Authorization ?? req.headers?.authorization ?? '';
   seen.push({ method, path: p, auth });
+  // Web updates from the server (src/core/ota/vault-source.ts): this made-up server refuses them (a revoked key).
+  if (p === '/v1/app/ota/manifest.json') return json(401, { error: { code: 'UNAUTHORIZED', message: 'unknown token' } });
   if (method === 'POST' && p === '/v1/pair') return (JSON.parse(req.body ?? '{}') as { code?: string }).code === '424242' ? json(200, { token: TOKEN, scopes: ['main'] }) : json(401, { error: { code: 'UNAUTHORIZED', message: 'pairing code wrong or expired' } });
   if (auth !== `Bearer ${TOKEN}`) return json(401, { error: 'unauthorized' });
   if (p === '/v1/health') return json(200, { ok: true, version: 'shell-1', freeBytes: 500 * 1024 ** 3, capBytes: 2 * 1024 ** 4 });
@@ -124,6 +127,18 @@ describe('Settings › Home Server (PC shell, made-up server)', () => {
     await screen.getByTestId('vault-upload').waitFor({ timeout: 5000 });
     expect(await screen.getByTestId('vault-ero').count()).toBe(0);
     await expect.poll(async () => (await shell.core.call<Status>('vault.status')).settings.adult, { timeout: 5000 }).toBe(false);
+  });
+
+  it('a refused web-update key shows one quiet line under Server', async () => {
+    // Pairing started the update check by itself (the token went with it, to this server only).
+    await expect.poll(async () => (await shell.core.call<{ vault?: { refused?: boolean } }>('ota.status')).vault?.refused, { timeout: 15_000 }).toBe(true);
+    expect(seen.some((r) => r.path === '/v1/app/ota/manifest.json' && r.auth === `Bearer ${TOKEN}`)).toBe(true);
+    await back();
+    const screen = await openVault();
+    const line = screen.getByTestId('vault-ota-ended');
+    await line.waitFor({ timeout: 5000 });
+    expect(await line.textContent()).toBe('Pairing ended. Pair again to get updates from the server.');
+    expect(await screen.textContent()).not.toContain(TOKEN);
   });
 
   it('Unpair forgets the server (after the confirm)', async () => {

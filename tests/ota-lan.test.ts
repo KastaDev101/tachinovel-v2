@@ -359,8 +359,8 @@ describe('the LAN poller', () => {
     const events: { auto: boolean; id: string }[] = [];
     const poller = createLanPoller({
       ota: {
-        lanConfigured: true,
-        checkLan: () => Promise.resolve({ status: result, message: '' }),
+        privateConfigured: true,
+        checkPrivate: () => Promise.resolve({ status: result, message: '' }),
         pending: () => ({ id: 'b1', version: '2.0.1', build: 'pc', builtAt: '', nativeLevel: 2, stagedAt: 0 }),
       },
       timers,

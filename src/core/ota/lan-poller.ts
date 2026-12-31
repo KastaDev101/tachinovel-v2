@@ -1,8 +1,9 @@
 /**
- * When the core asks the owner's PC for a private web update (lan.ts, Ota.checkLan): soon after a launch, at every
- * return to the app, and every LAN_POLL_MS while the app is on screen (LAN_RETRY_MS after a failure: away from home,
- * PC off). Never while the app is in the background. A check is one small request to a LAN address (4 s timeout,
- * silent on failure).
+ * When the core asks for a private web update (Ota.checkPrivate: the paired home server first, vault-source.ts, then
+ * the owner's PC, lan.ts): soon after a launch, at every return to the app, and every LAN_POLL_MS while the app is on
+ * screen (LAN_RETRY_MS after a failure: away from home, PC off). Never while the app is in the background. A check is
+ * one small request per source (4 s timeout, silent on failure; a home server that didn't answer is skipped for a
+ * while, Ota's backoff). Pairing or unpairing the home server takes effect at the next check by itself.
  *
  * When an update is staged and newer than what runs, the UI hears `ota.ready` once per return to the app
  * ({id, version, build, auto}): `auto` = it arrived within AUTO_WINDOW_MS of the launch or the return to the app and no
@@ -18,7 +19,7 @@ export const AUTO_WINDOW_MS = 10_000;
 export const LAUNCH_DELAY_MS = 1_500;
 
 export interface LanPollerDeps {
-  ota: Pick<Ota, 'lanConfigured' | 'checkLan' | 'pending'>;
+  ota: Pick<Ota, 'privateConfigured' | 'checkPrivate' | 'pending'>;
   timers: { set(ms: number, cb: () => void): number; clear(id: number): void };
   inForeground(): boolean;
   busy(): boolean;
@@ -60,11 +61,11 @@ export function createLanPoller(d: LanPollerDeps): LanPoller {
 
   const tick = (): Promise<void> => {
     running ??= (async () => {
-      if (!d.ota.lanConfigured || !d.inForeground()) return;
-      const r = await d.ota.checkLan({ now: d.now() }).catch(() => ({ status: 'error' as const }));
+      if (!d.ota.privateConfigured || !d.inForeground()) return;
+      const r = await d.ota.checkPrivate({ now: d.now() }).catch(() => ({ status: 'error' as const }));
       announce();
       // Still configured and on screen: the next check (a failure waits longer; a return to the app checks at once).
-      if (d.ota.lanConfigured && d.inForeground()) schedule(r.status === 'error' ? LAN_RETRY_MS : LAN_POLL_MS);
+      if (d.ota.privateConfigured && d.inForeground()) schedule(r.status === 'error' ? LAN_RETRY_MS : LAN_POLL_MS);
     })().finally(() => {
       running = null;
     });

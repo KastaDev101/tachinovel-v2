@@ -3,6 +3,8 @@
  * reachable and how full it is, sync now, and the switches the core's sync obeys (src/core/vault): Upload My
  * Downloads, Also on Cellular, Keep Next N for a favorites category, Back Up ERO (only while Settings › Manhwa ›
  * Show 18+ Titles is on). Every switch is a `vault.settings` patch the core reads on its next round.
+ * Web updates come from the paired server too (src/core/ota/vault-source.ts): when it refused this iPhone's key (401),
+ * one quiet line under Server says so (core `ota.status` → vault.refused).
  */
 import type { VNode } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
@@ -51,6 +53,9 @@ export function adultOn(): boolean {
 
 const KEEP = [0, 1, 2, 3, 5, 10, 20];
 
+/** Under Server when the home server refused this iPhone's key for web updates (401). */
+export const OTA_ENDED = 'Pairing ended. Pair again to get updates from the server.';
+
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 export function VaultScreen(): VNode {
@@ -59,16 +64,27 @@ export function VaultScreen(): VNode {
   const [busy, setBusy] = useState<'' | 'sync' | 'pair' | 'unpair'>('');
   const [link, setLink] = useState('');
   const [categories, setCategories] = useState<string[]>([]);
+  const [otaEnded, setOtaEnded] = useState(false);
   const adult = adultOn();
+  const otaCheck = (): void => {
+    callCore<{ vault?: { refused?: unknown } } | null>('ota.status').then(
+      (o) => setOtaEnded(o?.vault?.refused === true),
+      () => setOtaEnded(false),
+    );
+  };
 
   useEffect(() => {
     void callCore('vault.adult', { on: adult }).catch(() => undefined);
     callCore<VaultStatusView>('vault.status').then(setSt, (err: unknown) => setError(message(err)));
+    otaCheck();
     callCore<{ categories?: string[] }>('manga.library.get').then(
       (l) => setCategories(Array.isArray(l?.categories) ? l.categories : []),
       () => setCategories([]),
     );
-    return onCoreEvent('vault.status', (p) => setSt(p as unknown as VaultStatusView));
+    return onCoreEvent('vault.status', (p) => {
+      setSt(p as unknown as VaultStatusView);
+      otaCheck();
+    });
   }, []);
 
   const run = async (kind: 'sync' | 'pair' | 'unpair', call: () => Promise<VaultStatusView>): Promise<void> => {
@@ -81,6 +97,7 @@ export function VaultScreen(): VNode {
       setError(message(err));
     } finally {
       setBusy('');
+      otaCheck();
     }
   };
   const set = (patch: Partial<VaultSettingsView>): void => {
@@ -126,7 +143,20 @@ export function VaultScreen(): VNode {
             <Row title={busy === 'pair' ? 'Pairing…' : 'Pair'} tint disabled={!link.trim() || busy !== ''} onClick={() => void run('pair', () => callCore<VaultStatusView>('vault.pair', { link: link.trim() }))} testId="vault-pair" />
           </Section>
         ) : (
-          <Section header="Server" footer={st.lastError ?? (activity || undefined)}>
+          <Section
+            header="Server"
+            footer={
+              otaEnded ? (
+                <>
+                  {st.lastError ?? activity}
+                  {(st.lastError ?? activity) ? ' ' : ''}
+                  <span data-testid="vault-ota-ended">{OTA_ENDED}</span>
+                </>
+              ) : (
+                (st.lastError ?? (activity || undefined))
+              )
+            }
+          >
             <Row title="Server" value={st.server} testId="vault-server" />
             <Row title="Status" value={reach} testId="vault-reach" />
             <Row title="Space" value={space} testId="vault-space" />

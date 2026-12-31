@@ -4,7 +4,9 @@
  *   update), whether private updates from the PC are on, and a check for a newer one (core `ota.check`, which downloads
  *   and verifies it). A staged update offers "Update Now" (core `ota.apply`: the app switches to it without a relaunch
  *   where the native side can, src/core/ota/ota.ts), else "Restart Now" (the app closes; it opens on the update).
- *   With private updates on, the row also offers "Turn Off Private Updates".
+ *   With private updates on, the row also offers "Turn Off Private Updates" (the PC source; the home server's follows
+ *   its pairing, Settings › Home Server). The row says where the last update came from: "Updates: Home Server" or
+ *   "Updates: This PC" (core `ota.status` lastSource).
  * - The core's `ota.ready` (src/core/ota/lan-poller.ts): an update from the PC is staged. Right after a launch or a
  *   return to the app (`auto`) and while nothing plays, the app switches to it at once; otherwise a small banner at the
  *   bottom says so with "Update Now" (it never blocks the screen; × closes it).
@@ -18,7 +20,7 @@ interface Staged {
   version: string;
   build?: string;
   builtAt: string;
-  source?: 'github' | 'lan';
+  source?: 'github' | 'lan' | 'vault';
 }
 
 interface OtaStatus {
@@ -28,6 +30,8 @@ interface OtaStatus {
   pending?: Staged | null;
   lastError: string | null;
   lan?: { on: boolean; pc: string | null };
+  vault?: { on: boolean; refused: boolean };
+  lastSource?: 'github' | 'lan' | 'vault' | null;
   canApplyNow?: boolean;
 }
 
@@ -69,11 +73,20 @@ export function pendingOf(s: OtaStatus | null): Staged | null {
   return a && a.id !== s.running.id && Date.parse(a.builtAt) > Date.parse(s.running.builtAt) ? a : null;
 }
 
+/** Where the last web update came from, for the App Update row ('' when not a private source). */
+export function sourceFor(s: OtaStatus | null): string {
+  const from = s ? (s.lastSource ?? s.active?.source) : undefined;
+  if (from === 'vault') return 'Updates: Home Server';
+  if (from === 'lan') return 'Updates: This PC';
+  return '';
+}
+
 export function labelFor(s: OtaStatus | null): string {
   if (!s) return '';
   const running = `${s.running.version}${s.running.source === 'ota' ? ' (web update)' : ''}`;
   const p = pendingOf(s);
-  const lan = s.lan?.on ? ' · private updates on' : '';
+  const from = sourceFor(s);
+  const lan = from ? ` · ${from}` : s.lan?.on || s.vault?.on ? ' · private updates on' : '';
   return p ? `${running} · ${p.version} ready${lan}` : `${running}${lan}`;
 }
 
@@ -210,7 +223,13 @@ export function installOtaUi(): void {
           return;
         }
         const title = res.status === 'error' ? 'Couldn’t Check' : 'App Update';
-        const where = lanOn ? `\n\nPrivate updates from your PC (${status?.lan?.pc ?? ''}) are on.` : '';
+        const vaultOn = status?.vault?.on === true;
+        const pc = `your PC (${status?.lan?.pc ?? ''})`;
+        const where = vaultOn
+          ? `\n\nPrivate updates come from your home server${lanOn ? `, or ${pc} when the server can’t be reached` : ''}.`
+          : lanOn
+            ? `\n\nPrivate updates from ${pc} are on.`
+            : '';
         const pick = await alert(title, `${res.message}${where}`, lanOn ? ['OK', offLabel] : ['OK']);
         if (lanOn && pick === 1) await client.call('ota.lan', { on: false }).catch(() => undefined);
       })().finally(() => {

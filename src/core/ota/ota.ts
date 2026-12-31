@@ -5,7 +5,9 @@
  * release workflow) on the rolling release "ota": `manifest.json` (signed, Ed25519) and the pack it names. A second,
  * private source is the owner's PC on home Wi-Fi (tools/ota-lan.ts, lan.ts, lan-poller.ts): same manifest and pack
  * format, its own key (OTA_LAN_PUBLIC_KEY), checked at launch, on every return to the app and every 15 s while on
- * screen. The newest bundle (builtAt) wins across both sources; nothing older than what runs or is staged is taken.
+ * screen. A third, the paired home server (vault-source.ts), serves the PC's same signed files over Tailscale: once
+ * this iPhone is paired it is asked first and the PC is the fallback (checkPrivate). The newest bundle (builtAt) wins
+ * across all sources; nothing older than what runs or is staged is taken.
  *
  *   check   fetch the manifest; verify the signature with that source's public key (native CryptoKit); accept it
  *           only for this flavor and NATIVE_LEVEL (the native↔JS contract it was built for), when it is newer than
@@ -25,6 +27,7 @@
  *   state.json   { version: 1, active: Staged | null, bad: string[], lastCheck?, lastError? }   (core)
  *   launch.json  { id: string | null, attempt: number, at: number, confirmed?: boolean, rolledBack?: string } (Swift; core sets confirmed)
  *   lan.json     { version: 1, url, etag?, lastOk?, lastError? }   the private source (lan.ts)
+ *   vault.json   { version: 1, key, etag?, lastOk?, lastError?, refused? }   the home server source (vault-source.ts)
  *   bundles/<id>/index.html, core/core.js, …
  */
 import type { NativeHost } from '../native-api.ts';
@@ -42,6 +45,18 @@ import {
 } from './lan.ts';
 import { NATIVE_LEVEL } from './native-level.ts';
 import { OTA_LAN_PUBLIC_KEY, OTA_PUBLIC_KEY } from './public-key.ts';
+import {
+  maskUrlsIn,
+  readVaultPairing,
+  resolveVaultPackUrl,
+  VAULT_OTA_STATE_FILE,
+  VAULT_PAIRING_FILE,
+  vaultAuthFor,
+  vaultBackoffMs,
+  vaultManifestUrl,
+  type VaultOtaState,
+  type VaultPairing,
+} from './vault-source.ts';
 
 export const MANIFEST_URL = 'https://github.com/KastaDev101/tachinovel-v2/releases/download/ota/manifest.json';
 export const MANIFEST_FORMAT = 'tachinovel-ota/1';
@@ -54,7 +69,7 @@ export const MAX_ATTEMPTS = 2;
 export const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const MAX_PACK_BYTES = 12 * 1024 * 1024;
 
-export type OtaSource = 'github' | 'lan';
+export type OtaSource = 'github' | 'lan' | 'vault';
 
 export interface Manifest {
   format: string;
@@ -223,6 +238,11 @@ export class Ota {
   private readonly privateId: string;
   private checking: Promise<CheckResult> | null = null;
   private checkingLan: Promise<CheckResult> | null = null;
+  private checkingPrivate: Promise<CheckResult> | null = null;
+  /** Failed vault checks in a row and until when the vault is skipped (memory only: a launch tries it again). */
+  private vaultFailures = 0;
+  private vaultSkipUntil = 0;
+  private vaultFailKey = '';
   /** state.json and bundles/ are changed by one check at a time (GitHub and LAN share them). */
   private chain: Promise<unknown> = Promise.resolve();
 
@@ -247,6 +267,16 @@ export class Ota {
   /** A private LAN source is saved (and this build has its key). */
   get lanConfigured(): boolean {
     return this.lanPublicKey.length > 0 && this.lanSource() !== null;
+  }
+
+  /** The paired home server can serve updates (this build has the PC key, and the iPhone is paired over https). */
+  get vaultConfigured(): boolean {
+    return this.lanPublicKey.length > 0 && this.vaultPairing() !== null;
+  }
+
+  /** Any private source (the home server or the PC) is set: what lan-poller.ts polls. */
+  get privateConfigured(): boolean {
+    return this.lanConfigured || this.vaultConfigured;
   }
 
   private path(rel: string): string {
@@ -315,6 +345,25 @@ export class Ota {
     if (problem) throw Object.assign(new Error(`Private updates: ${problem}`), { code: 'INVALID_ARGS' });
     this.writeJson(LAN_STATE_FILE, { version: 1, url } satisfies LanState);
     this.platform.log('info', `Private updates on (PC ${lanSourceLabel(url) ?? '?'})`);
+  }
+
+  // ---- the home server source ----
+
+  /** The paired home server (read each time: pairing and unpairing take effect by themselves). */
+  vaultPairing(): VaultPairing | null {
+    let text: string | null;
+    try {
+      text = this.host.fs.readText(this.platform.local.absolute(VAULT_PAIRING_FILE));
+    } catch {
+      return null;
+    }
+    return readVaultPairing(text, (token) => this.host.crypto.sha256Hex(token).slice(0, 12));
+  }
+
+  /** This pairing's update state (a new pairing starts fresh: no ETag, not refused). */
+  private vaultState(p: VaultPairing): VaultOtaState {
+    const s = this.readJson<VaultOtaState>(VAULT_OTA_STATE_FILE);
+    return s && s.version === 1 && s.key === p.key ? s : { version: 1, key: p.key };
   }
 
   /** Off: forget the source (a bundle it staged stays; it is a normal signed update). */
@@ -387,10 +436,15 @@ export class Ota {
     lastCheck: number | null;
     lastError: string | null;
     lan: { on: boolean; pc: string | null; lastOk: number | null; lastError: string | null };
+    vault: { on: boolean; refused: boolean; lastOk: number | null; lastError: string | null };
+    /** Where the staged (or running) web update came from. */
+    lastSource: OtaSource | null;
     canApplyNow: boolean;
   } {
     const s = this.state();
     const lan = this.lanPublicKey ? this.lanSource() : null;
+    const pairing = this.lanPublicKey ? this.vaultPairing() : null;
+    const v = pairing ? this.vaultState(pairing) : null;
     return {
       configured: this.configured,
       running: this.running,
@@ -399,6 +453,8 @@ export class Ota {
       lastCheck: s.lastCheck ?? null,
       lastError: s.lastError ?? null,
       lan: { on: lan !== null, pc: lan ? lanSourceLabel(lan.url) : null, lastOk: lan?.lastOk ?? null, lastError: lan?.lastError ?? null },
+      vault: { on: v !== null && !v.refused, refused: v?.refused === true, lastOk: v?.lastOk ?? null, lastError: v?.lastError ?? null },
+      lastSource: s.active?.source ?? null,
       canApplyNow: typeof this.host.ui?.applyWebUpdate === 'function',
     };
   }
@@ -440,6 +496,100 @@ export class Ota {
       this.checkingLan = null;
     });
     return this.checkingLan;
+  }
+
+  /**
+   * The private sources: the paired home server first; the PC when the server is not paired, didn't answer, answered
+   * anything but 2xx/304, sent something that doesn't verify, or refused this iPhone (401). When the server has
+   * nothing new (304, or not newer) the PC is asked too: it can be ahead of the server until the next sync, and the
+   * newer signed manifest wins (rejectReason against the newest staged/running bundle). No pacing here.
+   */
+  checkPrivate(opts: { now: number }): Promise<CheckResult> {
+    this.checkingPrivate ??= (async () => {
+      const vault = this.vaultConfigured ? await this.exclusive(() => this.doCheckVault(opts)) : null;
+      if (vault?.status === 'staged') return vault;
+      if (vault?.status === 'up-to-date') {
+        if (!this.lanConfigured) return vault;
+        const lan = await this.checkLan(opts);
+        // The PC away (error) or with nothing newer: the server's answer stands.
+        return lan.status === 'staged' ? lan : vault;
+      }
+      if (this.lanConfigured) return this.checkLan(opts);
+      return vault ?? { status: 'not-configured' as const, message: 'Private updates are off.' };
+    })().finally(() => {
+      this.checkingPrivate = null;
+    });
+    return this.checkingPrivate;
+  }
+
+  private async doCheckVault(opts: { now: number }): Promise<CheckResult> {
+    const p = this.lanPublicKey ? this.vaultPairing() : null;
+    if (!p) return { status: 'not-configured', message: 'Not paired with a home server.' };
+    const v = this.vaultState(p);
+    if (v.refused) return { status: 'error', message: 'Pairing ended. Pair again to get updates from the server.' };
+    if (this.vaultFailKey !== p.key) {
+      this.vaultFailKey = p.key;
+      this.vaultFailures = 0;
+      this.vaultSkipUntil = 0;
+    }
+    if (opts.now < this.vaultSkipUntil) return { status: 'error', message: 'The home server didn’t answer; trying it again later.' };
+    const remember = (change: Partial<VaultOtaState>): void => {
+      const cur = this.vaultPairing();
+      if (cur && cur.key === p.key) this.writeJson(VAULT_OTA_STATE_FILE, { ...this.vaultState(cur), ...change });
+    };
+    const url = vaultManifestUrl(p);
+    try {
+      const res = await this.platform.http.request({
+        url,
+        timeoutMs: LAN_MANIFEST_TIMEOUT_MS,
+        headers: { 'Cache-Control': 'no-cache', ...(v.etag ? { 'If-None-Match': v.etag } : {}), ...vaultAuthFor(url, p) },
+      });
+      if (res.status === 401) {
+        remember({ refused: true, etag: undefined, lastError: 'Pairing ended. Pair again to get updates from the server.' });
+        this.platform.log('warn', 'Web updates: the home server refused this iPhone (pair again); using the PC');
+        return { status: 'error', message: 'Pairing ended. Pair again to get updates from the server.' };
+      }
+      if (res.status === 304) {
+        this.vaultOk();
+        remember({ lastOk: opts.now, lastError: undefined });
+        return { status: 'up-to-date', message: 'Up to date (the home server has nothing new).' };
+      }
+      if (res.status !== 200) throw new Error(`home server manifest: HTTP ${res.status}`);
+      const m = JSON.parse(res.body) as Manifest;
+      const s = this.state();
+      const reason = rejectReason(m, {
+        verify: (payload, sig) => this.host.crypto.verifyEd25519(this.lanPublicKey, payload, sig),
+        flavor: this.flavor,
+        runningBuiltAt: this.newest(s),
+        bad: s.bad,
+        lanManifestUrl: url,
+        ...(this.sourceId ? { runningSourceId: `${this.sourceId}+${this.privateId}` } : {}),
+      });
+      const etag = res.headers.etag;
+      if (reason) {
+        if (isHardReason(reason)) throw new Error(reason);
+        this.vaultOk();
+        remember({ lastOk: opts.now, lastError: undefined, ...(etag ? { etag } : {}) });
+        return { status: 'up-to-date', message: `Up to date (${reason}).` };
+      }
+      const packUrl = resolveVaultPackUrl(url, m.pack.url, p);
+      if (!packUrl) throw new Error('bad pack reference (not next to its manifest)');
+      await this.stage(m, packUrl, s, { now: opts.now, source: 'vault', timeoutMs: LAN_PACK_TIMEOUT_MS, headers: vaultAuthFor(packUrl, p) });
+      this.vaultOk();
+      remember({ lastOk: opts.now, lastError: undefined, ...(etag ? { etag } : {}) });
+      return { status: 'staged', message: `Version ${m.version} (${m.build}) from your home server is ready.`, version: m.version };
+    } catch (err) {
+      const message = maskUrlsIn(errorText(err));
+      this.vaultFailures += 1;
+      this.vaultSkipUntil = opts.now + vaultBackoffMs(this.vaultFailures);
+      remember({ lastError: message, etag: undefined });
+      return { status: 'error', message };
+    }
+  }
+
+  private vaultOk(): void {
+    this.vaultFailures = 0;
+    this.vaultSkipUntil = 0;
   }
 
   /** What a new manifest must beat: the running bundle, or the staged one when that is newer. */
@@ -537,9 +687,9 @@ export class Ota {
   }
 
   /** Download, verify and install the pack, then make it the staged bundle. Throws on any mismatch. */
-  private async stage(m: Manifest, packUrl: string, s: OtaState, o: { now: number; source: OtaSource; timeoutMs: number }): Promise<void> {
-    if (o.source === 'lan' && !parseHttpUrl(packUrl)) throw new Error('bad pack reference');
-    const pack = await this.platform.http.request({ url: packUrl, timeoutMs: o.timeoutMs });
+  private async stage(m: Manifest, packUrl: string, s: OtaState, o: { now: number; source: OtaSource; timeoutMs: number; headers?: Record<string, string> }): Promise<void> {
+    if (o.source !== 'github' && !parseHttpUrl(packUrl)) throw new Error('bad pack reference');
+    const pack = await this.platform.http.request({ url: packUrl, timeoutMs: o.timeoutMs, ...(o.headers && Object.keys(o.headers).length ? { headers: o.headers } : {}) });
     if (pack.status !== 200) throw new Error(`pack: HTTP ${pack.status}`);
     if (this.host.crypto.sha256Hex(pack.body) !== m.pack.sha256) throw new Error('pack checksum does not match the signed manifest');
     const files = parsePack(pack.body);
@@ -553,7 +703,7 @@ export class Ota {
     if (next.lastCheck === undefined) delete next.lastCheck;
     this.writeJson('state.json', next);
     if (previous && previous !== m.id && previous !== this.running.id) this.removeBundle(previous);
-    this.platform.log('info', `Web update ${m.version} (${m.build}) from ${o.source === 'lan' ? 'the PC' : 'GitHub'} downloaded`);
+    this.platform.log('info', `Web update ${m.version} (${m.build}) from ${o.source === 'lan' ? 'the PC' : o.source === 'vault' ? 'the home server' : 'GitHub'} downloaded`);
   }
 
   private install(id: string, files: Record<string, string>): void {

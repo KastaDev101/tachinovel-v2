@@ -447,7 +447,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
           privateId: readPackedPrivateId((rel) => host.bundle.read(rel)),
         })
       : null;
-  // Private updates from the owner's PC (ota/lan-poller.ts): at launch, on every return to the app, every 15 s on screen.
+  // Private updates from the paired home server, else the owner's PC (ota/lan-poller.ts): at launch, on every return to
+  // the app, every 15 s on screen.
   const lanPoller =
     __FLAVOR__ === 'personal' && ota
     ? createLanPoller({
@@ -1541,8 +1542,9 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'ota.status': () => Promise.resolve(ota ? ota.status() : null),
     'ota.check': async (args) => {
       if (!ota) return { status: 'not-configured' as const, message: 'Web updates are not part of this build.' };
-      // The PC first (seconds), then GitHub; whichever staged the newest bundle wins (ota.ts keeps only newer ones).
-      const lan = ota.lanConfigured ? await ota.checkLan({ now: Date.now() }) : null;
+      // The home server or the PC first (seconds), then GitHub; whichever staged the newest bundle wins (ota.ts keeps
+      // only newer ones).
+      const lan = ota.privateConfigured ? await ota.checkPrivate({ now: Date.now() }) : null;
       const github = await ota.check({ force: args?.force === true, now: Date.now() });
       if (github.status === 'staged') return github;
       if (lan?.status === 'staged') return lan;
@@ -1676,6 +1678,18 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       // tachinovel://vault?url=…&code=… link opens the app (SceneDelegate.swift).
       'vault.pairLink': (args: unknown) => (vault.handlers['vault.pairLink'] as (a: unknown) => Promise<unknown>)(args),
     });
+    // Pairing turns on web updates from the home server (ota/vault-source.ts) and unpairing turns them off: check now.
+    for (const method of ['vault.pair', 'vault.pairLink', 'vault.unpair']) {
+      const fn = table[method];
+      if (fn)
+        table[method] = async (a: never) => {
+          try {
+            return await fn(a);
+          } finally {
+            lanPoller?.changed();
+          }
+        };
+    }
     const watch: Record<string, 'library' | 'progress' | 'downloads'> = {
       'library.add': 'library',
       'library.remove': 'library',
