@@ -72,6 +72,16 @@ describe('Save Videos at 60 fps in the built core', () => {
     expect(await h.call<Fps60Status>('media.fps60Status')).toMatchObject({ available: true, supported: true, on: true });
   });
 
+  it('Upgrade Saved Videos to 60 fps Automatically: on by default, in media.prefs, its summary in media.fps60Status, off and on again', async () => {
+    expect(await h.call<{ autoUpgrade60: boolean }>('media.prefs')).toMatchObject({ autoUpgrade60: true });
+    expect((await h.call<Fps60Status>('media.fps60Status')).auto).toMatchObject({ on: true, upgraded: 0, checking: false });
+    await h.call('media.setPrefs', { autoUpgrade60: false });
+    expect(await h.call<{ autoUpgrade60: boolean }>('media.prefs')).toMatchObject({ autoUpgrade60: false });
+    expect((await h.call<Fps60Status>('media.fps60Status')).auto).toMatchObject({ on: false, wait: 'off' });
+    await h.call('media.setPrefs', { autoUpgrade60: true });
+    expect((await h.call<Fps60Status>('media.fps60Status')).auto).toMatchObject({ on: true });
+  });
+
   it('a 30 fps download gets a job by itself; the copy is made and Downloads reads 60 (made on the phone)', async () => {
     const e = await download('a');
     const name = e.files.find((f) => f.kind === 'video')?.name ?? '';

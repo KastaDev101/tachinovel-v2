@@ -122,6 +122,33 @@ export function observeCalls(fn: CallObserver): () => void {
   return () => observers.delete(fn);
 }
 
+/** Observers of call outcomes (self-healing sources, src/ui/heal/state.ts): `error` is null when the call worked. */
+type ResultObserver = (method: string, args: unknown, error: unknown) => void;
+const resultObservers = new Set<ResultObserver>();
+
+export function observeResults(fn: ResultObserver): () => void {
+  resultObservers.add(fn);
+  return () => resultObservers.delete(fn);
+}
+
+function told(method: string, args: unknown, p: Promise<unknown>): Promise<unknown> {
+  if (resultObservers.size === 0) return p;
+  const tell = (error: unknown): void => {
+    for (const fn of resultObservers) {
+      try {
+        fn(method, args, error);
+      } catch {
+        // observers never break calls
+      }
+    }
+  };
+  p.then(
+    () => tell(null),
+    (err: unknown) => tell(err ?? new Error('failed')),
+  );
+  return p;
+}
+
 let shared: BridgeClient | null = null;
 
 /** The client v1's UI and v2's additions share (one listener registration, one id sequence). */
@@ -142,7 +169,7 @@ export function sharedClient(): BridgeClient {
         const call = (m: MethodName, a?: unknown, op?: CallOptions): Promise<unknown> => (base.call as (m: MethodName, a?: unknown, o?: CallOptions) => Promise<unknown>)(m, a, op);
         const sheet = withoutShareActions(method, args);
         if (sheet) return call(method, sheet.args, o).then((r) => ({ ...(r as { index: number }), index: sheet.mapIndex((r as { index: number }).index) }));
-        return call(method, args, o);
+        return told(method, args, call(method, args, o));
       }) as BridgeClient['call'],
       on: base.on.bind(base),
     };

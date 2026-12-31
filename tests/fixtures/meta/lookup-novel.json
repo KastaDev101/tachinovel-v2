@@ -1,0 +1,81 @@
+{
+  "data": {
+    "Page": {
+      "media": [
+        {
+          "id": 900001,
+          "title": { "romaji": "Tokei Jikake no Kōkeisha", "english": "The Clockwork Heir", "native": "時計仕掛けの後継者" },
+          "synonyms": ["Clockwork Heir"],
+          "coverImage": { "large": "https://covers.example.test/novel/900001.png" },
+          "averageScore": 91,
+          "popularity": 4200,
+          "status": "RELEASING",
+          "countryOfOrigin": "JP",
+          "format": "NOVEL",
+          "genres": ["Fantasy", "Mystery"],
+          "startDate": { "year": 2019 },
+          "isAdult": false,
+          "tags": [
+            { "name": "Steampunk", "rank": 92, "isAdult": false, "isMediaSpoiler": false, "isGeneralSpoiler": false },
+            { "name": "Inheritance", "rank": 77, "isAdult": false, "isMediaSpoiler": false, "isGeneralSpoiler": false }
+          ],
+          "recommendations": {
+            "nodes": [
+              {
+                "rating": 150,
+                "mediaRecommendation": {
+                  "id": 900003,
+                  "title": { "romaji": "Pale Harbor", "english": null, "native": "苍白港" },
+                  "synonyms": [],
+                  "coverImage": { "large": "https://covers.example.test/novel/900003.png" },
+                  "averageScore": 87,
+                  "popularity": 1900,
+                  "status": "FINISHED",
+                  "countryOfOrigin": "CN",
+                  "format": "NOVEL",
+                  "genres": ["Horror", "Mystery"],
+                  "startDate": { "year": 2015 },
+                  "isAdult": false
+                }
+              },
+              {
+                "rating": 90,
+                "mediaRecommendation": {
+                  "id": 900099,
+                  "title": { "romaji": "Tokei Jikake no Kōkeisha", "english": "The Clockwork Heir", "native": null },
+                  "synonyms": [],
+                  "coverImage": null,
+                  "averageScore": 85,
+                  "popularity": 9000,
+                  "status": "RELEASING",
+                  "countryOfOrigin": "JP",
+                  "format": "MANGA",
+                  "genres": ["Fantasy"],
+                  "startDate": { "year": 2021 },
+                  "isAdult": false
+                }
+              },
+              {
+                "rating": 60,
+                "mediaRecommendation": {
+                  "id": 900012,
+                  "title": { "romaji": "Ireobeorin Mun-ui Doseogwan", "english": "Library of Lost Doors", "native": null },
+                  "synonyms": [],
+                  "coverImage": { "large": "https://covers.example.test/novel/900012.png" },
+                  "averageScore": 81,
+                  "popularity": 1300,
+                  "status": "FINISHED",
+                  "countryOfOrigin": "KR",
+                  "format": "NOVEL",
+                  "genres": ["Fantasy", "Adventure"],
+                  "startDate": { "year": 2018 },
+                  "isAdult": false
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

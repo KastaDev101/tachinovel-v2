@@ -12,7 +12,10 @@
  * Jump = the content under the reading line (a third down the screen, the reader's own line) moved by anything other
  * than the test's own scroll: every frame the element under the line is noted with its screen position, and on the
  * next frame it must sit exactly where the test's scroll put it (2 px slack). Auto-scroll: it must only ever move
- * forward, by at most one frame's step.
+ * forward, by at most one frame's step at the set speed (3 px slack). This test's frame callback and auto-scroll's run
+ * in the same frame in a fixed order; when the test's runs first, the step it sees is auto-scroll's step of the frame
+ * before (that frame's length), so the bound takes the longer of the two frames (frame lengths here vary 30-60 ms:
+ * comparing with this frame's length alone flagged a correct 23 px step after a 57 ms frame as a jump).
  * Trace: .cache/shell-shots/sections/manga-jump-trace.json (per frame: ms, scrollTop, element under the line, chapters
  * mounted; and every jump with what changed in that frame).
  */
@@ -98,7 +101,7 @@ interface Run {
  * `plan`: 'manual' = flings / slow drags / pauses until the line is in chapter `until`; 'auto' = only watch while the
  * reader's auto-scroll runs, for `ms`.
  */
-function drive(plan: { kind: 'manual'; until: number; maxMs: number } | { kind: 'auto'; ms: number; maxStep: number }): Promise<Run> {
+function drive(plan: { kind: 'manual'; until: number; maxMs: number } | { kind: 'auto'; ms: number; speed: number }): Promise<Run> {
   return reader()
     .getByTestId('manga-webtoon')
     .evaluate(async (first, plan) => {
@@ -142,6 +145,8 @@ function drive(plan: { kind: 'manual'; until: number; maxMs: number } | { kind: 
       let lateAbove = 0;
       let prev: { id: string; y: number; d: number; sections: string; unsized: number } | null = null;
       let lastT = 0;
+      /** The frame before's length (ms): auto-scroll's step seen this frame may be that frame's. */
+      let lastDt = 0;
 
       /** One frame: check the last frame's anchor, then scroll by `v` points per second (manual) or let auto-scroll move it. */
       const step = async (v: number): Promise<void> => {
@@ -153,9 +158,11 @@ function drive(plan: { kind: 'manual'; until: number; maxMs: number } | { kind: 
         if (prev) {
           const el = find(s, prev.id);
           const y1 = el ? el.getBoundingClientRect().top : NaN;
-          // Manual: the element must sit where our own scroll put it. Auto: it only moves up, by one frame's step at most.
+          // Manual: the element must sit where our own scroll put it. Auto: it only moves up, by one frame's step at most
+          // (auto-scroll caps a frame at 100 ms; the longer of this frame and the one before, see the header).
           const drift = plan.kind === 'manual' ? y1 - (prev.y - prev.d) : y1 - prev.y;
-          const bad = plan.kind === 'manual' ? !(Math.abs(drift) <= 2) : !(drift <= 2 && drift >= -plan.maxStep * Math.max(1, (t - lastT) / 16.7));
+          const step = plan.kind === 'auto' ? (plan.speed * Math.min(100, Math.max(t - lastT, lastDt))) / 1000 : 0;
+          const bad = plan.kind === 'manual' ? !(Math.abs(drift) <= 2) : !(drift <= 2 && drift >= -(step + 3));
           if (bad) {
             jumps.push({
               frame: frames,
@@ -175,6 +182,7 @@ function drive(plan: { kind: 'manual'; until: number; maxMs: number } | { kind: 
           dropped = true;
           prevButtonAfterDrop = !!s.querySelector('section[data-section]:first-child > [data-testid="manga-prev-chapter"]');
         }
+        lastDt = lastT ? t - lastT : 0;
         lastT = t;
         const a = under(s);
         const s0 = s.scrollTop;
@@ -282,8 +290,8 @@ describe('Manhwa webtoon reader keeps the reading position (PC shell, demo sourc
     await setBars(true);
     await reader().getByTestId('manga-auto').click();
     await expect.poll(() => reader().getAttribute('data-auto'), { timeout: 3000 }).toBe('running');
-    // 400 pt/s, frames capped at 100 ms by auto-scroll.ts: at most ~7 pt in a 16.7 ms frame; 10 with slack.
-    const run = await drive({ kind: 'auto', ms: 16_000, maxStep: 10 });
+    // 400 pt/s (the speed set above), frames capped at 100 ms by auto-scroll.ts: ~7 pt in a 16.7 ms frame.
+    const run = await drive({ kind: 'auto', ms: 16_000, speed: 400 });
     runs['auto'] = run;
     expect(await reader().getAttribute('data-auto')).toBe('running');
     expect(run.chapters.length).toBeGreaterThanOrEqual(3);

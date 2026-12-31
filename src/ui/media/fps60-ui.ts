@@ -36,11 +36,15 @@ const WAITS: Record<Fps60Wait, string> = {
   crashed: 'stopped until the next app build (it closed the app 3 times)',
 };
 
-/** "Making 60 fps copies: 3 left · waits for the charger", or null when nothing is in line. */
+/**
+ * "Making 60 fps copies: 3 left · waits for the charger", or null when nothing is in line. The automatic recheck
+ * (core media/fps60-auto.ts) shows only while it downloads a replacement ("Upgrading a saved video to 60 fps, 40 %");
+ * its look at the site is quiet.
+ */
 export function fps60Line(s: Fps60Status | null): string | null {
   if (!s) return null;
   const left = s.waiting + (s.running ? 1 : 0);
-  if (!left) return null;
+  if (!left) return s.rechecking?.step === 'download' ? `Upgrading a saved video to 60 fps, ${Math.round(s.rechecking.done * 100)} %` : null;
   const head = `Making 60 fps copies: ${left} left`;
   const r = s.running;
   if (r) {
@@ -49,6 +53,15 @@ export function fps60Line(s: Fps60Status | null): string | null {
     return `${head} · ${what}`;
   }
   return s.wait ? `${head} · ${WAITS[s.wait]}` : head;
+}
+
+/** Settings › ERO › Upgrade Saved Videos to 60 fps Automatically: what it does, until it has upgraded one. */
+export const AUTO60_NOTE = 'Rechecks slower saved videos on Wi-Fi while the app is open and swaps in the site’s 60 fps copy';
+
+/** The switch row's quiet summary: "Upgraded 3 saved videos to 60 fps", or what it does before the first one. */
+export function autoUpgradeLine(s: Pick<Fps60Status, 'auto'> | null): string {
+  const n = s?.auto?.upgraded ?? 0;
+  return n > 0 ? `Upgraded ${n} saved video${n === 1 ? '' : 's'} to 60 fps` : AUTO60_NOTE;
 }
 
 /** "Upgrade 12 videos to 60 fps". */

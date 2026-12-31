@@ -40,9 +40,11 @@ const FALLBACKS: Record<string, string> = {
   'square.on.square': '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 5.5V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h.5"/>',
   'person.crop.circle.badge.plus': '<path d="M20.5 11A8.5 8.5 0 1 1 13 3.6"/><circle cx="12" cy="10" r="3"/><path d="M6.5 18.2a7 7 0 0 1 11 0M19 2.5v6M16 5.5h6"/>',
   'person.crop.circle.badge.checkmark': '<path d="M20.5 11A8.5 8.5 0 1 1 13 3.6"/><circle cx="12" cy="10" r="3"/><path d="M6.5 18.2a7 7 0 0 1 11 0M16 5.5l2 2 4-4"/>',
+  // Settings › Fixed for You (self-healing sources, src/ui/heal).
+  'wrench.and.screwdriver.fill': '<path d="M14.5 4.5a4 4 0 0 0 4.9 5.2l-8.6 8.6a2.1 2.1 0 0 1-3-3l8.6-8.6zM4 4l3 1 4.5 4.5-2 2L5 7z"/><path d="M14 14l5.5 5.5"/>',
 };
 
-const SHELL_SYMBOLS = ['flame.fill', 'play.rectangle.fill', 'square.stack', 'rectangle.portrait', 'rectangle.split.2x1', 'arrow.left', 'arrow.right', 'arrow.up.circle', 'sparkles', 'photo', 'book', 'square.grid.2x2.fill', 'magnifyingglass', 'ellipsis.circle.fill', 'safari', 'bolt.fill', 'clock.fill', 'bookmark.fill', 'arrow.down.circle.fill', 'gearshape.fill', 'books.vertical.fill', 'eye.slash', 'person.2', 'exclamationmark.triangle', 'sun.max', 'globe', 'tv', 'arrow.down.right.and.arrow.up.left', 'arrow.up.to.line', 'bookmark.circle', 'bookmark.circle.fill', 'minus.circle.fill', 'sun.max.fill', 'speaker.wave.2.fill', 'speaker.slash.fill', 'photo.on.rectangle'];
+const SHELL_SYMBOLS = ['flame.fill', 'play.rectangle.fill', 'square.stack', 'rectangle.portrait', 'rectangle.split.2x1', 'arrow.left', 'arrow.right', 'arrow.up.circle', 'sparkles', 'photo', 'book', 'square.grid.2x2.fill', 'magnifyingglass', 'ellipsis.circle.fill', 'safari', 'bolt.fill', 'clock.fill', 'bookmark.fill', 'arrow.down.circle.fill', 'gearshape.fill', 'books.vertical.fill', 'eye.slash', 'person.2', 'exclamationmark.triangle', 'sun.max', 'globe', 'tv', 'arrow.down.right.and.arrow.up.left', 'arrow.up.to.line', 'bookmark.circle', 'bookmark.circle.fill', 'minus.circle.fill', 'sun.max.fill', 'speaker.wave.2.fill', 'speaker.slash.fill', 'photo.on.rectangle', 'wrench.and.screwdriver.fill', 'checkmark.circle.fill'];
 
 function url(body: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;

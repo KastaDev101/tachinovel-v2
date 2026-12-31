@@ -22,6 +22,7 @@ import { hidesMachineTranslated, machineTranslatedPatch } from '../novels/discov
 import { openDeveloperScreenLazy, preloadVoiceLab } from '../voice-lab/lazy.ts';
 import { openListenPlayer } from '../native/narration-overlay.ts';
 import { openVoicesScreen } from '../native/voices-ui.ts';
+import { healAny, healUnseen } from '../heal/state.ts';
 import { pushV2 } from './routes.tsx';
 import { openSection } from './sections.ts';
 
@@ -109,6 +110,10 @@ export function SettingsHome(): VNode {
   }, [developer]);
   return (
     <Screen title="Settings" large testId="screen-settings">
+      {healAny.value && (
+        // Self-healing (src/ui/heal): what the app sorted out on its own; the count is what's new since it was opened.
+        <MList groups={[[{ id: 'settings-heal', title: 'Fixed for You', icon: 'wrench.and.screwdriver.fill', ...(healUnseen.value ? { value: `${healUnseen.value} New` } : {}), run: () => pushV2({ name: 'healNotes' }) }]]} />
+      )}
       <h3 class="list-header sx-header">Sections</h3>
       <MList
         groups={[

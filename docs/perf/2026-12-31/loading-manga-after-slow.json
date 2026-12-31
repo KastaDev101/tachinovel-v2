@@ -1,0 +1,221 @@
+{
+  "name": "manga-after-slow",
+  "net": {
+    "profile": "slow",
+    "slots": 3,
+    "ttfb": [
+      250,
+      900
+    ],
+    "bytes": [
+      250000,
+      600000
+    ],
+    "bytesPerSec": 800000,
+    "listMs": 900
+  },
+  "manga": [
+    {
+      "plan": "normal",
+      "seconds": 40,
+      "ptPerSec": 449,
+      "chapters": "c7 c8",
+      "pagesShown": 21,
+      "emptyAtEntry": 0,
+      "emptyAtEntryPct": 0,
+      "emptyWaitP50": 0,
+      "emptyWaitP90": 0,
+      "blankScreenPct": 0,
+      "blankFrames": 0,
+      "frames": 1163,
+      "pagesRequested": 31,
+      "requestsPerPage": 1
+    },
+    {
+      "plan": "normal",
+      "seconds": 40,
+      "ptPerSec": 449,
+      "chapters": "c7 c8",
+      "pagesShown": 21,
+      "emptyAtEntry": 0,
+      "emptyAtEntryPct": 0,
+      "emptyWaitP50": 0,
+      "emptyWaitP90": 0,
+      "blankScreenPct": 0,
+      "blankFrames": 0,
+      "frames": 1141,
+      "pagesRequested": 31,
+      "requestsPerPage": 1
+    },
+    {
+      "plan": "skim",
+      "seconds": 30,
+      "ptPerSec": 1388,
+      "chapters": "c7 c8 c9 c10",
+      "pagesShown": 46,
+      "emptyAtEntry": 0,
+      "emptyAtEntryPct": 0,
+      "emptyWaitP50": 0,
+      "emptyWaitP90": 0,
+      "blankScreenPct": 0,
+      "blankFrames": 0,
+      "frames": 1285,
+      "pagesRequested": 56,
+      "requestsPerPage": 1
+    },
+    {
+      "plan": "skim",
+      "seconds": 30,
+      "ptPerSec": 1383,
+      "chapters": "c7 c8 c9 c10",
+      "pagesShown": 46,
+      "emptyAtEntry": 0,
+      "emptyAtEntryPct": 0,
+      "emptyWaitP50": 0,
+      "emptyWaitP90": 0,
+      "blankScreenPct": 0,
+      "blankFrames": 0,
+      "frames": 1257,
+      "pagesRequested": 56,
+      "requestsPerPage": 1
+    },
+    {
+      "plan": "bursts",
+      "seconds": 30,
+      "ptPerSec": 2112,
+      "chapters": "c7 c8 c9 c10 c11 c12",
+      "pagesShown": 69,
+      "emptyAtEntry": 1,
+      "emptyAtEntryPct": 1.4,
+      "emptyWaitP50": 155,
+      "emptyWaitP90": 155,
+      "blankScreenPct": 0.1,
+      "blankFrames": 3,
+      "frames": 1325,
+      "pagesRequested": 84,
+      "requestsPerPage": 1
+    },
+    {
+      "plan": "bursts",
+      "seconds": 30,
+      "ptPerSec": 2120,
+      "chapters": "c7 c8 c9 c10 c11 c12",
+      "pagesShown": 70,
+      "emptyAtEntry": 1,
+      "emptyAtEntryPct": 1.4,
+      "emptyWaitP50": 181,
+      "emptyWaitP90": 181,
+      "blankScreenPct": 0.2,
+      "blankFrames": 6,
+      "frames": 1323,
+      "pagesRequested": 84,
+      "requestsPerPage": 1
+    },
+    {
+      "plan": "flings",
+      "seconds": 20,
+      "ptPerSec": 2999,
+      "chapters": "c7 c8 c9 c10 c11",
+      "pagesShown": 67,
+      "emptyAtEntry": 46,
+      "emptyAtEntryPct": 68.7,
+      "emptyWaitP50": 5797,
+      "emptyWaitP90": 10990,
+      "blankScreenPct": 62.8,
+      "blankFrames": 431,
+      "frames": 651,
+      "pagesRequested": 84,
+      "requestsPerPage": 1
+    },
+    {
+      "plan": "flings",
+      "seconds": 20,
+      "ptPerSec": 2971,
+      "chapters": "c7 c8 c9 c10 c11",
+      "pagesShown": 67,
+      "emptyAtEntry": 46,
+      "emptyAtEntryPct": 68.7,
+      "emptyWaitP50": 5739,
+      "emptyWaitP90": 10917,
+      "blankScreenPct": 62.9,
+      "blankFrames": 440,
+      "frames": 664,
+      "pagesRequested": 84,
+      "requestsPerPage": 1
+    },
+    {
+      "plan": "auto",
+      "seconds": 30,
+      "ptPerSec": 399,
+      "chapters": "c7 c8",
+      "pagesShown": 14,
+      "emptyAtEntry": 0,
+      "emptyAtEntryPct": 0,
+      "emptyWaitP50": 0,
+      "emptyWaitP90": 0,
+      "blankScreenPct": 0,
+      "blankFrames": 0,
+      "frames": 947,
+      "pagesRequested": 28,
+      "requestsPerPage": 1
+    },
+    {
+      "plan": "auto",
+      "seconds": 30,
+      "ptPerSec": 399,
+      "chapters": "c7 c8",
+      "pagesShown": 14,
+      "emptyAtEntry": 0,
+      "emptyAtEntryPct": 0,
+      "emptyWaitP50": 0,
+      "emptyWaitP90": 0,
+      "blankScreenPct": 0,
+      "blankFrames": 0,
+      "frames": 926,
+      "pagesRequested": 28,
+      "requestsPerPage": 1
+    }
+  ],
+  "mangaSummary": {
+    "normal": {
+      "pagesShown": 42,
+      "emptyAtEntryPct": 0,
+      "blankScreenPct": 0,
+      "emptyWaitP90": 0,
+      "ptPerSec": 449,
+      "requestsPerPage": 1
+    },
+    "skim": {
+      "pagesShown": 92,
+      "emptyAtEntryPct": 0,
+      "blankScreenPct": 0,
+      "emptyWaitP90": 0,
+      "ptPerSec": 1386,
+      "requestsPerPage": 1
+    },
+    "bursts": {
+      "pagesShown": 139,
+      "emptyAtEntryPct": 1.4,
+      "blankScreenPct": 0.2,
+      "emptyWaitP90": 168,
+      "ptPerSec": 2116,
+      "requestsPerPage": 1
+    },
+    "flings": {
+      "pagesShown": 134,
+      "emptyAtEntryPct": 68.7,
+      "blankScreenPct": 62.9,
+      "emptyWaitP90": 10954,
+      "ptPerSec": 2985,
+      "requestsPerPage": 1
+    },
+    "auto": {
+      "pagesShown": 28,
+      "emptyAtEntryPct": 0,
+      "blankScreenPct": 0,
+      "emptyWaitP90": 0,
+      "ptPerSec": 399,
+      "requestsPerPage": 1
+    }
+  }
+}

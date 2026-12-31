@@ -114,7 +114,45 @@ function series(sourceId: string, index: number): Series {
   return s;
 }
 
+// ---------- self-healing test hooks ----------
+
+/**
+ * Demo trouble for the self-healing tests (src/ui/heal), set in localStorage tachinovel.v2.manga.demoHealth as
+ * { down?: sourceIds, gone?: "sourceId:key" }: a down source fails every call like a site that stopped answering; a
+ * gone series is "not found" on its source and turns up on another demo source (same title, author and chapters,
+ * key m-<sourceId>-<key>), so a move can find it. Nothing set: the demo behaves as always.
+ */
+export const DEMO_HEALTH_KEY = 'tachinovel.v2.manga.demoHealth';
+
+function demoHealth(): { down: string[]; gone: string[] } {
+  // Test data only (the shell tests write it); no storage (unit tests): nothing set.
+  try {
+    return { down: [], gone: [], ...(JSON.parse(localStorage.getItem(DEMO_HEALTH_KEY) ?? '{}') as object) };
+  } catch {
+    return { down: [], gone: [] };
+  }
+}
+
+/** A gone series' copy on `sourceId` (the first other all-ages demo source that is not down), or undefined. */
+function mirror(sourceId: string, fromSource: string, fromKey: string): Series | undefined {
+  const h = demoHealth();
+  const n = +fromKey.slice(1);
+  const on = allSources().find((s) => s.id !== fromSource && !s.nsfw && !s.trial && !h.down.includes(s.id));
+  if (on?.id !== sourceId || !h.gone.includes(`${fromSource}:${fromKey}`) || !(n < SERIES_PER_SOURCE)) return undefined;
+  return { ...series(fromSource, n), sourceId, key: `m-${fromSource}-${fromKey}`, viewer: on.viewer ?? 'webtoon', index: SERIES_PER_SOURCE + n };
+}
+
+const mirrorsOn = (sourceId: string): Series[] =>
+  demoHealth()
+    .gone.map((g) => mirror(sourceId, g.slice(0, g.indexOf(':')), g.slice(g.indexOf(':') + 1)))
+    .filter((m): m is Series => !!m);
+
 function find(sourceId: string, key: string): Series {
+  const mk = /^m-(.+)-(s\d+)$/.exec(key);
+  if (mk) {
+    const m = mirror(sourceId, mk[1] as string, mk[2] as string);
+    if (m) return m;
+  }
   const i = Number(key.replace(/^s/, ''));
   if (!allSources().some((s) => s.id === sourceId) || !Number.isInteger(i) || i < 0 || i >= SERIES_PER_SOURCE) throw Object.assign(new Error('Not found on this source'), { code: 'NOT_FOUND' });
   return series(sourceId, i);
@@ -253,6 +291,8 @@ function list(a: Args): MangaListPage {
   const q = str(a, 'query').trim().toLowerCase();
   const f = (a.filters ?? {}) as Record<string, string | string[]>;
   let all = Array.from({ length: SERIES_PER_SOURCE }, (_, i) => series(sourceId, i));
+  // A gone series' copy here is found by search only (like a series another site carries under the same name).
+  if (q) all = [...all, ...mirrorsOn(sourceId)];
   if (q) all = all.filter((s) => s.title.toLowerCase().includes(q) || (s.author ?? '').toLowerCase().includes(q));
   if (typeof f.status === 'string' && f.status) all = all.filter((s) => s.status === f.status);
   const genres = Array.isArray(f.genres) ? f.genres : [];
@@ -333,9 +373,16 @@ function history(limit: number): MangaHistoryEntry[] {
   return out;
 }
 
+const SERIES_CALLS = /^manga\.(details|chapters|chapterCount|pages)$/;
+
 function handle(method: string, a: Args): unknown {
   const st = load();
   const id = `${str(a, 'sourceId')}:${str(a, 'key')}`;
+  const h = demoHealth();
+  if (SERIES_CALLS.test(method) || /^manga\.(list|filters|probe)$/.test(method)) {
+    if (h.down.includes(str(a, 'sourceId'))) throw Object.assign(new Error('Site down'), { code: 'NETWORK', reason: 'site-down' });
+    if (SERIES_CALLS.test(method) && h.gone.includes(id)) throw Object.assign(new Error('Not on the site'), { code: 'NOT_FOUND', reason: 'not-found' });
+  }
   switch (method) {
     case 'manga.sources':
       return allSources();
@@ -445,6 +492,13 @@ function handle(method: string, a: Args): unknown {
     }
     case 'manga.migrate':
       return migrate(a);
+    case 'manga.migrateUndo':
+      return migrateUndo(a.undo);
+    case 'manga.probe':
+      return { ok: true };
+    case 'manga.clearCheck':
+      // Demo sources never show a site check.
+      return { ran: false };
     case 'manga.progress.last': {
       const h = st.forgot?.includes(id) ? undefined : st.history.find((x) => x.sourceId === str(a, 'sourceId') && x.key === str(a, 'key'));
       return h ? { chapterKey: h.chapterKey } : {};
@@ -460,8 +514,15 @@ function handle(method: string, a: Args): unknown {
     case 'manga.verify':
       return { passed: true };
     case 'manga.prefetch':
-      // Demo pages are local: nothing to warm.
-      return { queued: 0, pages: null };
+      // Like the core: a chapter's page list comes back (the reader warms its first images; the loading harness,
+      // tools/perf-loading.ts, serves the pages slowly). Lists and series: nothing to warm.
+      if (str(a, 'kind') !== 'chapter') return { queued: 0, pages: null };
+      return Promise.resolve()
+        .then(() => handle('manga.pages', a))
+        .then(
+          (pages) => ({ queued: 1, pages }),
+          () => ({ queued: 0, pages: null }),
+        );
     case 'manga.add':
     case 'manga.remove':
       throw Object.assign(new Error('Demo Sources are built in. Turn Demo Sources off in Settings › Manhwa to add real ones.'), { code: 'INVALID_ARGS' });
@@ -505,6 +566,7 @@ function migrate(a: Args): MangaMigrateSummary {
     ...(resume ? { resume: { key: resume, title: `Chapter ${resume.slice(1)}` } } : {}),
   };
   if (a.dryRun === true) return summary;
+  const undo = a.undoable === true ? { demo: 1, from: { sourceId: str(from, 'sourceId'), key: str(from, 'key') }, to: { sourceId: target.sourceId, key: target.key } } : undefined;
   st.read[toId] = Object.fromEntries(Object.entries(plan.progress.chapters).map(([k, p]) => [k, { read: p.read, page: p.page, pageCount: p.pages ?? 1 }]));
   delete st.read[fromId];
   const books = (st.bookmarks ??= {});
@@ -521,7 +583,18 @@ function migrate(a: Args): MangaMigrateSummary {
   st.history = moveHistory(rows, { sourceId: fs, key: fk }, { sourceId: target.sourceId, key: target.key, title: target.title }, plan.map, newList).map((h) => ({ sourceId: h.sourceId, key: h.key, chapterKey: h.chapterKey, at: h.at }));
   save();
   const entry = libraryEntries().entries.find((e) => e.sourceId === target.sourceId && e.key === target.key);
-  return { ...summary, ...(entry ? { entry } : {}) };
+  return { ...summary, ...(entry ? { entry } : {}), ...(undo ? { undo } : {}) };
+}
+
+/**
+ * The demo's Undo of a move (manga.migrate with undoable): the same move back. Demo copies share chapter keys and
+ * numbers, so reads, position, bookmarks, categories and history come back exactly (the core keeps a real snapshot).
+ */
+function migrateUndo(token: unknown): { restored: true } {
+  const u = token as { demo?: unknown; from?: Args; to?: Args } | null;
+  if (u?.demo !== 1 || !u.from || !u.to) throw Object.assign(new Error('Nothing to undo'), { code: 'INVALID_ARGS' });
+  migrate({ from: u.to, to: u.from });
+  return { restored: true };
 }
 
 // ---------- downloads (the core's engine on browser storage, demo-downloads.ts) ----------

@@ -24,7 +24,8 @@ import { bridge } from '@v1/ui/bridge/client.ts';
 import { installPressManager } from '@v1/ui/lib/gestures.ts';
 import { DiagnosticsScreen } from '@v1/ui/screens/diagnostics.tsx';
 import { ForYouScreen, GenreScreen, LatestScreen } from '@v1/ui/screens/genre.tsx';
-import { GlobalSearchScreen } from '@v1/ui/screens/global-search.tsx';
+// Their own script (www/ui-novel-screens.js, tools/ui-chunk.ts NOVEL_SCREENS_CHUNK).
+import { GlobalSearchScreen, SourceScreen } from '../novel-screens/lazy.tsx';
 import { HelpScreen } from '@v1/ui/screens/help.tsx';
 import { HistoryScreen } from '@v1/ui/screens/history.tsx';
 import { LibraryScreen } from '@v1/ui/screens/library.tsx';
@@ -36,7 +37,6 @@ import { ReaderTips } from '@v1/ui/screens/reader-tips.tsx';
 import { ReaderScreen } from '@v1/ui/screens/reader/reader.tsx';
 import { SettingsScreen } from '@v1/ui/screens/settings.tsx';
 import { SourceSettingsScreen } from '@v1/ui/screens/source-settings.tsx';
-import { SourceScreen } from '@v1/ui/screens/source.tsx';
 // Insights is its own script (src/ui/insights, 2026-12-12): index.html keeps its budget.
 import { StatsScreen } from '../insights/lazy.tsx';
 import { installLifecycle } from '@v1/ui/state/lifecycle.ts';
@@ -248,6 +248,8 @@ function renderRoute(route: Route | V2Route): VNode {
     case 'mangaSources':
     case 'novelSources':
     case 'novelPopular':
+    case 'topRated':
+    case 'healNotes':
     case 'settingsAnime':
     case 'anime':
       return renderV2Route(route);

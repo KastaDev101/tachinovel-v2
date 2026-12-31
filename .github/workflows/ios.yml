@@ -237,6 +237,9 @@ jobs:
       - name: Download events listener stays one call deep (swiftc unit check)
         if: ${{ !cancelled() }}
         run: bash ci/transfer-sink-check.sh
+      - name: App signing expiry from the profile (swiftc unit check)
+        if: ${{ !cancelled() }}
+        run: bash ci/app-signing-check.sh
       - name: Swift warnings (new ones fail)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: node tools/swift-quality.ts warnings build/xcodebuild.log

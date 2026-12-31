@@ -1,0 +1,37 @@
+{
+  "data": {
+    "Page": {
+      "pageInfo": { "hasNextPage": false },
+      "media": [
+        {
+          "id": 900011,
+          "title": { "romaji": "Hoshifuri Gakuen", "english": "Starfall Academy", "native": "星降り学園" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/novel/900011.png" },
+          "averageScore": 82,
+          "popularity": 1500,
+          "status": "RELEASING",
+          "countryOfOrigin": "JP",
+          "format": "NOVEL",
+          "genres": ["Fantasy", "Action"],
+          "startDate": { "year": 2021 },
+          "isAdult": false
+        },
+        {
+          "id": 900012,
+          "title": { "romaji": "Ireobeorin Mun-ui Doseogwan", "english": "Library of Lost Doors", "native": "잃어버린 문의 도서관" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/novel/900012.png" },
+          "averageScore": 81,
+          "popularity": 1300,
+          "status": "FINISHED",
+          "countryOfOrigin": "KR",
+          "format": "NOVEL",
+          "genres": ["Fantasy", "Adventure"],
+          "startDate": { "year": 2018 },
+          "isAdult": false
+        }
+      ]
+    }
+  }
+}

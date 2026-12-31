@@ -2,6 +2,7 @@
 import type { MangaSummary } from '../manga/types.ts';
 import type { BrowseGroup } from '../manga/source-groups.ts';
 import type { AnimeEntry } from '../../core/anime/contract.ts';
+import type { MetaOrigin } from '../../core/meta/contract.ts';
 
 /** The Anime screens pushed on the stack (one route name; the lazy anime script renders them, src/ui/anime). */
 export type AnimeTo =
@@ -45,5 +46,9 @@ export type V2Route =
   | { name: 'novelSources' }
   /** Web Novels › Browse › Popular › See All: every discovery source's Popular pages, merged and endless (novels/popular.tsx). */
   | { name: 'novelPopular' }
+  /** Web Novels / Manhwa › Browse › Top Rated › See All: the ranked grid with filters (src/ui/recs; personal flavor). */
+  | { name: 'topRated'; kind: 'novel' | 'manga'; origin?: MetaOrigin; genre?: string }
+  /** Settings › Fixed for You: what self-healing did (moves with Undo, hidden sources), src/ui/heal. */
+  | { name: 'healNotes' }
   | { name: 'settingsAnime' }
   | { name: 'anime'; to: AnimeTo };

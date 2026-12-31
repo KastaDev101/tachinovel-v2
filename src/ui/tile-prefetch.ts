@@ -9,6 +9,10 @@
  *   - Anime tiles (.an-grid [data-id] "sourceId\u0001key") -> anime.prefetch 'series' (details + episode list).
  * (Manhwa's source grid asks for its own tiles: src/ui/manga/source.tsx.) One scope per screen element, so jobs of a
  * screen the owner left are dropped. A tile already asked for in the last ASKED_MS is not asked again.
+ * A press on a gallery tile (pressWarm): once the finger has stayed put PRESS_MS (a scroll moves on before that), the
+ * post's page and, for a video, its address (core media.warmVideo: background work behind his own calls, kept until
+ * the link's expiry) are looked up, so a preview (hold) or a tap joins them on their way
+ * (docs/perf/2026-12-31/loading.md).
  */
 import { callCore } from './capacitor-client.ts';
 import { prefetchLevel } from './net-policy.ts';
@@ -19,6 +23,7 @@ const SETTLE_MS = 300;
 const LATEST_MS = 2000;
 const MAX = 4;
 const ASKED_MS = 120_000;
+const PRESS_MS = 80;
 
 let timer = 0;
 let scrolledAt = Number.NEGATIVE_INFINITY;
@@ -69,6 +74,38 @@ function sweep(): void {
   }
   for (const [sourceId, [scope, ids]] of media) void callCore('media.prefetch', { sourceId, scope, kind: 'posts', ids }).catch(() => undefined);
   for (const [sourceId, [scope, keys]] of anime) void callCore('anime.prefetch', { sourceId, scope, kind: 'series', keys }).catch(() => undefined);
+}
+
+/** Video addresses looked up on a press lately ("sourceId|postId" → when; the core keeps each until its link expires). */
+const warmedVideos = new Map<string, number>();
+const WARMED_MS = 600_000;
+function warmVideo(sourceId: string, postId: string): void {
+  const k = `${sourceId}|${postId}`;
+  const now = Date.now();
+  if (now - (warmedVideos.get(k) ?? Number.NEGATIVE_INFINITY) < WARMED_MS) return;
+  warmedVideos.set(k, now);
+  if (warmedVideos.size > 200) warmedVideos.delete(warmedVideos.keys().next().value as string);
+  void callCore('media.warmVideo', { sourceId, postId }).catch(() => warmedVideos.delete(k));
+}
+
+let pressTimer = 0;
+/**
+ * A finger went down on a gallery tile: unless it moves on (pressWarmCancel) within PRESS_MS, the post's page and,
+ * for a video, its address are looked up (not in Low Data / Low Power Mode, nor in the background).
+ */
+export function pressWarm(sourceId: string, postId: string, hasVideo: boolean): void {
+  pressWarmCancel();
+  if (prefetchLevel() === 'none') return;
+  pressTimer = window.setTimeout(() => {
+    pressTimer = 0;
+    if (hasVideo) warmVideo(sourceId, postId);
+    else void callCore('media.prefetch', { sourceId, scope: `press:${sourceId}`, kind: 'posts', ids: [postId] }).catch(() => undefined);
+  }, PRESS_MS);
+}
+/** The finger moved (a scroll), was lifted (a tap opens the post itself) or the press was cancelled. */
+export function pressWarmCancel(): void {
+  clearTimeout(pressTimer);
+  pressTimer = 0;
 }
 
 function arm(ms: number): void {

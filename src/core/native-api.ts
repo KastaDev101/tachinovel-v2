@@ -89,6 +89,7 @@ export interface NativeUiApi {
   shareImage(base64: string, cb: NativeCallback<true>): void;
   /** UTType identifiers or file extensions; the picked file is copied into the app's local store first. */
   pickFile(typesJson: string, destDir: string, cb: NativeCallback<string>): void;
+  /** http(s) pages; also exactly `altstore://` in builds that have `appSigning`. */
   openUrl(url: string): void;
   /** PNG base64 of an SF Symbol, white on transparent; null if no such symbol. */
   symbol(name: string, size: number): string | null;
@@ -257,6 +258,17 @@ export interface NativeHost {
    * (src/core/manga/contract.ts). Missing in app builds before the manhwa section.
    */
   wasmProbe?(cb: NativeCallback<string>): void;
+  /**
+   * When this install's signing runs out (AppSigning.swift reads embedded.mobileprovision's plist): JSON {expiresAt,
+   * createdAt?} in epoch ms, '' without a profile (simulator, unsigned CI builds, App Store installs). Builds that have
+   * it also open `altstore://` through ui.openUrl. Missing in older builds (src/core/signing.ts).
+   */
+  appSigning?(): string;
+  /**
+   * The one "refresh in AltStore" local notification: JSON {at (epoch ms), title, body} schedules it (replacing an
+   * earlier one), '' cancels it. Only where notifications are already allowed (never a prompt). Missing in older builds.
+   */
+  signingReminder?(json: string): void;
   readonly timers: {
     set(ms: number, cb: () => void): number;
     clear(id: number): void;

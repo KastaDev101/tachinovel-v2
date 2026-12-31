@@ -1,0 +1,123 @@
+/* Top Rated and More Like This (src/ui/recs). Tiles use the section's own tile classes; these are the extras. */
+
+.rc-score {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.62);
+  color: #ffd76a;
+  font-size: 11px;
+  font-weight: 600;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+
+.rc-score .icon {
+  color: #ffd76a;
+}
+
+.rc-rank {
+  position: absolute;
+  left: 6px;
+  bottom: 2px;
+  z-index: 2;
+  color: #fff;
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+  pointer-events: none;
+}
+
+/* Read: dimmed (its title and source line say "Read"). */
+.rc-is-read .grid-cover-wrap,
+.rc-is-read .gs-name,
+.rc-is-read .grid-title {
+  opacity: 0.5;
+}
+
+.rc-src {
+  min-height: 1.2em;
+}
+
+.rc-row-state {
+  padding: 0 20px 8px;
+}
+
+.rc-row-empty {
+  padding-bottom: 8px;
+}
+
+/* See All: the filter pills under the bar (a native picker on each). */
+.rc-filters {
+  display: flex;
+  gap: 8px;
+  padding: 4px 20px 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.rc-filters::-webkit-scrollbar {
+  display: none;
+}
+
+.rc-pill {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 190px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 16px;
+  background: var(--fill-3, rgba(120, 120, 128, 0.16));
+  color: var(--label, inherit);
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.rc-pill.is-on {
+  background: var(--accent, #a8b4ff);
+  color: var(--on-accent, #10121c);
+}
+
+.rc-pill-select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  font-size: 16px; /* no zoom on focus */
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.rc-grid {
+  padding-top: 4px;
+}
+
+.rc-more {
+  display: flex;
+  justify-content: center;
+  min-height: 56px;
+  padding: 12px 20px;
+}
+
+.rc-credit {
+  padding: 0 20px;
+  text-align: center;
+}
+
+.rc-mlt {
+  margin-top: 12px;
+}

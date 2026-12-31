@@ -440,6 +440,7 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
         from: { sourceId: str(from, 'sourceId'), key: str(from, 'key'), ...(str(from, 'title') ? { title: str(from, 'title') } : {}) },
         to: { sourceId: toSid, manga },
         ...(a.dryRun === true ? { dryRun: true } : {}),
+        ...(a.undoable === true ? { undoable: true } : {}),
       });
       return {
         chapters: r.chapters,
@@ -449,6 +450,8 @@ export async function coreAnswer(call: CoreCall, method: string, raw: unknown): 
         bookmarksCarried: r.bookmarksCarried,
         ...(r.resume ? { resume: { key: r.resume.key, title: chapterTitle(r.resume) } } : {}),
         ...(r.entry ? { entry: libraryEntry(r.entry) } : {}),
+        // Self-healing moves (src/ui/heal): the core's snapshot, handed back as is to manga.migrateUndo.
+        ...(r.undo ? { undo: r.undo } : {}),
       } satisfies MangaMigrateSummary;
     }
     case 'manga.prefetch': {

@@ -3,6 +3,7 @@
  * an app build whose core drives the downloader and has the 60 fps members (CrawlEnv coreDownloads + fps60). The
  * native copy maker is answered by this test (env.nativeHook): it holds each copy until the test lets it finish.
  *   - Settings › ERO has the "Save Videos at 60 fps" switch; it sets media.prefs saveAt60 both ways;
+ *   - ...and "Upgrade Saved Videos to 60 fps Automatically" (on by default, its summary line), media.prefs autoUpgrade60;
  *   - ERO › Downloads counts only the downloaded videos under 50 fps ("Upgrade 2 videos to 60 fps");
  *   - a tap queues them: the status line says what runs ("Making 60 fps copies: 2 left · making the copy, 40 %"),
  *     one copy at a time;
@@ -96,6 +97,18 @@ describe('Save Videos at 60 fps (PC shell, demo galleries, the core runs the lin
     await expect.poll(async () => (await env.core.call<{ saveAt60: boolean }>('media.prefs')).saveAt60, { timeout: 5000 }).toBe(true);
     await row.click();
     await expect.poll(async () => (await env.core.call<{ saveAt60: boolean }>('media.prefs')).saveAt60, { timeout: 5000 }).toBe(false);
+    // Upgrade Saved Videos to 60 fps Automatically: shown (the core runs it), on by default, its quiet summary, both ways.
+    const auto = ero.getByTestId('ero-auto60').first();
+    await auto.waitFor({ state: 'visible', timeout: 8000 });
+    expect((await auto.textContent()) ?? '').toContain('Upgrade Saved Videos to 60 fps Automatically');
+    expect((await auto.locator('[data-auto60-note]').textContent()) ?? '').toBe('Rechecks slower saved videos on Wi-Fi while the app is open and swaps in the site’s 60 fps copy');
+    const autoBox = auto.locator('input[data-auto60]');
+    await expect.poll(() => autoBox.isChecked(), { timeout: 5000 }).toBe(true);
+    await auto.click();
+    await expect.poll(async () => (await env.core.call<{ autoUpgrade60: boolean }>('media.prefs')).autoUpgrade60, { timeout: 5000 }).toBe(false);
+    await expect.poll(async () => (await env.core.call<{ auto?: { on: boolean } }>('media.fps60Status')).auto?.on, { timeout: 5000 }).toBe(false);
+    await auto.click();
+    await expect.poll(async () => (await env.core.call<{ autoUpgrade60: boolean }>('media.prefs')).autoUpgrade60, { timeout: 5000 }).toBe(true);
     await page().screenshot({ path: path.join(root, '.cache', 'shell-fps60-settings.png') });
     await page().locator('.nav-root > .layer').last().getByTestId('nav-back').click().catch(() => undefined);
   }, 60_000);

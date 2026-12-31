@@ -1,0 +1,110 @@
+{
+  "data": {
+    "Page": {
+      "pageInfo": { "hasNextPage": true },
+      "media": [
+        {
+          "id": 900001,
+          "title": { "romaji": "Tokei Jikake no Kōkeisha", "english": "The Clockwork Heir", "native": "時計仕掛けの後継者" },
+          "synonyms": ["Clockwork Heir"],
+          "coverImage": { "large": "https://covers.example.test/novel/900001.png" },
+          "averageScore": 91,
+          "popularity": 4200,
+          "status": "RELEASING",
+          "countryOfOrigin": "JP",
+          "format": "NOVEL",
+          "genres": ["Fantasy", "Mystery"],
+          "startDate": { "year": 2019 },
+          "chapters": null,
+          "isAdult": false
+        },
+        {
+          "id": 900002,
+          "title": { "romaji": "Europa Sinho", "english": "Signal From Europa", "native": "유로파 신호" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/novel/900002.png" },
+          "averageScore": 89,
+          "popularity": 3100,
+          "status": "FINISHED",
+          "countryOfOrigin": "KR",
+          "format": "NOVEL",
+          "genres": ["Sci-Fi", "Drama"],
+          "startDate": { "year": 2017 },
+          "chapters": 412,
+          "isAdult": false
+        },
+        {
+          "id": 900003,
+          "title": { "romaji": "Pale Harbor", "english": null, "native": "苍白港" },
+          "synonyms": ["Cangbai Gang"],
+          "coverImage": { "large": "https://covers.example.test/novel/900003.png" },
+          "averageScore": 87,
+          "popularity": 1900,
+          "status": "FINISHED",
+          "countryOfOrigin": "CN",
+          "format": "NOVEL",
+          "genres": ["Horror", "Mystery"],
+          "startDate": { "year": 2015 },
+          "chapters": 1200,
+          "isAdult": false
+        },
+        {
+          "id": 900004,
+          "title": { "romaji": "Tsukiyo no Chizushi", "english": "Moonlit Cartographer", "native": "月夜の地図師" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/novel/900004.png" },
+          "averageScore": 86,
+          "popularity": 2500,
+          "status": "RELEASING",
+          "countryOfOrigin": "JP",
+          "format": "NOVEL",
+          "genres": ["Romance", "Adventure"],
+          "startDate": { "year": 2020 },
+          "isAdult": false
+        },
+        {
+          "id": 900005,
+          "title": { "romaji": "Daremo Shiranai Monogatari", "english": "A Story No Source Lists", "native": "誰も知らない物語" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/novel/900005.png" },
+          "averageScore": 85,
+          "popularity": 800,
+          "status": "HIATUS",
+          "countryOfOrigin": "JP",
+          "format": "NOVEL",
+          "genres": ["Slice of Life"],
+          "startDate": { "year": 2012 },
+          "isAdult": false
+        },
+        {
+          "id": 900006,
+          "title": { "romaji": "Adult Entry", "english": "Adult Entry", "native": null },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/novel/900006.png" },
+          "averageScore": 84,
+          "popularity": 700,
+          "status": "FINISHED",
+          "countryOfOrigin": "JP",
+          "format": "NOVEL",
+          "genres": ["Drama"],
+          "startDate": { "year": 2011 },
+          "isAdult": true
+        },
+        {
+          "id": 900007,
+          "title": { "romaji": "Garasu no Niwa Satsujin Jiken", "english": "Glass Garden Murders", "native": null },
+          "synonyms": ["Glass Garden"],
+          "coverImage": null,
+          "averageScore": null,
+          "popularity": 600,
+          "status": "NOT_YET_RELEASED",
+          "countryOfOrigin": "JP",
+          "format": "NOVEL",
+          "genres": ["Mystery"],
+          "startDate": { "year": null },
+          "isAdult": false
+        }
+      ]
+    }
+  }
+}

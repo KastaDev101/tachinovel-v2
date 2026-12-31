@@ -1,0 +1,94 @@
+{
+  "data": {
+    "Page": {
+      "pageInfo": { "hasNextPage": false },
+      "media": [
+        {
+          "id": 910001,
+          "title": { "romaji": "Cheol-ui Gongjak", "english": "Iron Duke", "native": "철의 공작" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/manga/910001.png" },
+          "averageScore": 90,
+          "popularity": 52000,
+          "status": "RELEASING",
+          "countryOfOrigin": "KR",
+          "format": "MANGA",
+          "genres": ["Action", "Fantasy"],
+          "startDate": { "year": 2021 },
+          "isAdult": false
+        },
+        {
+          "id": 910002,
+          "title": { "romaji": "Hongnyeon-ui Geomseong", "english": "Crimson Swordmaster", "native": "홍련의 검성" },
+          "synonyms": ["The Crimson Swordmaster"],
+          "coverImage": { "large": "https://covers.example.test/manga/910002.png" },
+          "averageScore": 88,
+          "popularity": 31000,
+          "status": "FINISHED",
+          "countryOfOrigin": "KR",
+          "format": "MANGA",
+          "genres": ["Action", "Drama"],
+          "startDate": { "year": 2019 },
+          "chapters": 160,
+          "isAdult": false
+        },
+        {
+          "id": 910003,
+          "title": { "romaji": "Majimak Hoegwija", "english": "The Last Regressor", "native": "마지막 회귀자" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/manga/910003.png" },
+          "averageScore": 87,
+          "popularity": 27000,
+          "status": "RELEASING",
+          "countryOfOrigin": "KR",
+          "format": "MANGA",
+          "genres": ["Action", "Fantasy"],
+          "startDate": { "year": 2022 },
+          "isAdult": false
+        },
+        {
+          "id": 910004,
+          "title": { "romaji": "Eotteon Sitedo Eomneun Manhwa", "english": "A Manhwa No Source Lists", "native": null },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/manga/910004.png" },
+          "averageScore": 86,
+          "popularity": 9000,
+          "status": "FINISHED",
+          "countryOfOrigin": "KR",
+          "format": "MANGA",
+          "genres": ["Romance"],
+          "startDate": { "year": 2016 },
+          "isAdult": false
+        },
+        {
+          "id": 910005,
+          "title": { "romaji": "Yeongwonhan Daemabeopsa", "english": "Eternal Archmage", "native": "영원한 대마법사" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/manga/910005.png" },
+          "averageScore": 85,
+          "popularity": 14000,
+          "status": "RELEASING",
+          "countryOfOrigin": "KR",
+          "format": "MANGA",
+          "genres": ["Fantasy"],
+          "startDate": { "year": 2020 },
+          "isAdult": false
+        },
+        {
+          "id": 910006,
+          "title": { "romaji": "Goyohan Chiyusa", "english": "Silent Healer", "native": "고요한 치유사" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/manga/910006.png" },
+          "averageScore": 84,
+          "popularity": 11000,
+          "status": "FINISHED",
+          "countryOfOrigin": "KR",
+          "format": "MANGA",
+          "genres": ["Drama", "Fantasy"],
+          "startDate": { "year": 2018 },
+          "isAdult": false
+        }
+      ]
+    }
+  }
+}

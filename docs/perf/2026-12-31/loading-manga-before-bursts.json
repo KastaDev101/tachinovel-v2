@@ -1,0 +1,61 @@
+{
+  "name": "manga-before-bursts",
+  "net": {
+    "profile": "slow",
+    "slots": 3,
+    "ttfb": [
+      250,
+      900
+    ],
+    "bytes": [
+      250000,
+      600000
+    ],
+    "bytesPerSec": 800000,
+    "listMs": 900
+  },
+  "manga": [
+    {
+      "plan": "bursts",
+      "seconds": 30,
+      "ptPerSec": 2111,
+      "chapters": "c7 c8 c9 c10 c11 c12",
+      "pagesShown": 71,
+      "emptyAtEntry": 9,
+      "emptyAtEntryPct": 12.7,
+      "emptyWaitP50": 267,
+      "emptyWaitP90": 5384,
+      "blankScreenPct": 4.5,
+      "blankFrames": 77,
+      "frames": 1330,
+      "pagesRequested": 84,
+      "requestsPerPage": 1
+    },
+    {
+      "plan": "bursts",
+      "seconds": 30,
+      "ptPerSec": 2116,
+      "chapters": "c7 c8 c9 c10 c11 c12",
+      "pagesShown": 71,
+      "emptyAtEntry": 10,
+      "emptyAtEntryPct": 14.1,
+      "emptyWaitP50": 314,
+      "emptyWaitP90": 28319,
+      "blankScreenPct": 2.9,
+      "blankFrames": 73,
+      "frames": 1330,
+      "pagesRequested": 84,
+      "requestsPerPage": 1
+    }
+  ],
+  "mangaSummary": {
+    "bursts": {
+      "pagesShown": 142,
+      "emptyAtEntryPct": 13.4,
+      "blankScreenPct": 3.7,
+      "emptyWaitP90": 16852,
+      "ptPerSec": 2114,
+      "requestsPerPage": 1
+    }
+  }
+}

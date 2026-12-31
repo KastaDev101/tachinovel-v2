@@ -2,7 +2,7 @@
  * Web Novels › Browse in the design of Manhwa, Anime and ERO (owner, 2026-12-12; design A, docs/design/directions):
  * large title, one search field (searches every source: v1's global search), then the discovery home built from the
  * shared pieces (src/ui/discover): a featured carousel, Continue Reading, Popular (See All: popular.tsx), a Popular in
- * <genre> row for each of the 3 genres you read most, Latest Updates, Genres (+ For You), and the Sources row whose
+ * <genre> row for each of the 3 genres you read most, Latest Updates, Top Rated (personal flavor, src/ui/recs), Genres (+ For You), and the Sources row whose
  * header opens the Sources list (sources.tsx). Hide Machine-Translated Sources (Settings › Web Novels, discovery.ts)
  * keeps machine-translation sources out of the rows; they stay in the Sources row and in search. Everything v1's
  * Browse had stays one tap away: a source's own browse (cards, the list, long-press menu), Latest by source, the
@@ -27,11 +27,13 @@ import { openNovel, openReader, push } from '@v1/ui/state/nav.ts';
 import { library, libraryKeys, progressVersion, reloadSources, settings, sources } from '@v1/ui/state/store.ts';
 import { DiscoverHero, DiscoverRow, type HeroSlide } from '../discover/home.tsx';
 import { GenreCards } from '../genre-cards/lazy.tsx';
+import { Recs } from '../recs/lazy.tsx';
 import { pushV2 } from '../shell/routes.tsx';
 import { dismissGetStarted, getStartedDismissed, v1Browse } from './browse-v1.ts';
 import { discoverySources, hidesMachineTranslated, TOP_GENRES } from './discovery.ts';
 import { GENRE_CHIPS, heroArt, itemKey, loadNovelHome, LOADING, readNow, recentReads, type NovelHome } from './home-data.ts';
 import { NovelSourcesRow, openExtensions, orderedSources } from './sources.tsx';
+import { healHidden } from '../heal/state.ts';
 
 /** Featured slides on top. */
 const HERO = 5;
@@ -110,7 +112,9 @@ export function NovelBrowseScreen(): VNode {
   const list = useMemo(() => orderedSources(all, languages), [all, languages]);
   // The rows' sources: machine-translation ones out while Hide Machine-Translated Sources is on (the Sources row keeps them).
   const hideMtl = hidesMachineTranslated(settings.value);
-  const discover = useMemo(() => discoverySources(list, hideMtl), [list, hideMtl]);
+  // Sources self-healing found broken (src/ui/heal) leave the rows until a quiet re-test finds them working again.
+  const broken = healHidden.value.novels;
+  const discover = useMemo(() => discoverySources(list, hideMtl).filter((s) => !broken.includes(s.id)), [list, hideMtl, broken]);
   const names = useMemo(() => new Map(all.map((s) => [s.id, s.name] as const)), [all]);
   const keys = libraryKeys.value;
   const [home, setHome] = useState<NovelHome>(LOADING);
@@ -236,6 +240,7 @@ export function NovelBrowseScreen(): VNode {
             ))
           : hasReads && discover.length > 0 && Array.from({ length: TOP_GENRES }, (_, i) => <GenreRowPlaceholder key={i} />)}
         <DiscoverRow title="Latest Updates" items={home.latest} testId="novel-row-latest" onMore={() => push({ name: 'latest' })} render={tile} />
+        {__FLAVOR__ === 'personal' && <Recs view="NovelTopRow" props={{}} />}
         <GenreCards
           view="NovelBrowseRow"
           props={{ genres: home.genres && home.genres.slice(0, GENRE_CHIPS), onPick: (genre) => push({ name: 'genre', genre }), onMore: () => setGenresOpen(true), onForYou: canForYou ? () => push({ name: 'forYou' }) : undefined }}

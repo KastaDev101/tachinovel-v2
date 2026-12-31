@@ -1,0 +1,74 @@
+{
+  "name": "ero-after",
+  "net": {
+    "slots": 3,
+    "ttfb": [
+      250,
+      900
+    ],
+    "bytes": [
+      250000,
+      600000
+    ],
+    "bytesPerSec": 800000,
+    "listMs": 900
+  },
+  "ero": [
+    {
+      "homeFirstTilesMs": 1221,
+      "sourceFirstTilesMs": 134,
+      "gridScroll": {
+        "entered": 59,
+        "emptyAtEntry": 4,
+        "blankShare": 0.005320289188829318,
+        "ms": 3013,
+        "scrolledPt": 7402,
+        "emptyAtEntryPct": 6.8,
+        "blankPct": 0.5
+      },
+      "previewFirstFrameMs": 2817,
+      "tapFirstFrameMs": 633,
+      "tapOpened": "tn-m-player has-ar fill-vid fill-img < body"
+    },
+    {
+      "homeFirstTilesMs": 1229,
+      "sourceFirstTilesMs": 147,
+      "gridScroll": {
+        "entered": 59,
+        "emptyAtEntry": 4,
+        "blankShare": 0.009678113070122563,
+        "ms": 3010,
+        "scrolledPt": 7402,
+        "emptyAtEntryPct": 6.8,
+        "blankPct": 1
+      },
+      "previewFirstFrameMs": 2814,
+      "tapFirstFrameMs": 619,
+      "tapOpened": "tn-m-player has-ar fill-vid fill-img < body"
+    },
+    {
+      "homeFirstTilesMs": 1238,
+      "sourceFirstTilesMs": 146,
+      "gridScroll": {
+        "entered": 59,
+        "emptyAtEntry": 4,
+        "blankShare": 0.010457927896897158,
+        "ms": 3016,
+        "scrolledPt": 7402,
+        "emptyAtEntryPct": 6.8,
+        "blankPct": 1
+      },
+      "previewFirstFrameMs": 2811,
+      "tapFirstFrameMs": 635,
+      "tapOpened": "tn-m-player has-ar fill-vid fill-img < body"
+    }
+  ],
+  "eroSummary": {
+    "homeFirstTilesMs": 1229,
+    "sourceFirstTilesMs": 146,
+    "gridTilesEmptyAtEntryPct": 6.8,
+    "gridBlankPct": 0.8,
+    "previewFirstFrameMs": 2814,
+    "tapFirstFrameMs": 633
+  }
+}

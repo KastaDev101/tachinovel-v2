@@ -201,6 +201,12 @@ export interface MediaPrefs {
    * right), else a copy made on this iPhone while it charges. On by default.
    */
   saveAt60: boolean;
+  /**
+   * Settings › ERO › Upgrade Saved Videos to 60 fps Automatically (fps60-auto.ts): while the app is open and idle on
+   * Wi-Fi, saved videos under 60 fps are rechecked one at a time and replaced by the site's own 60 fps copy when it
+   * has one. On by default.
+   */
+  autoUpgrade60: boolean;
   /** People/series I never want to see (by source + id) and genres (by name, every source). */
   hidden: HiddenEntry[];
   /**
@@ -2293,6 +2299,7 @@ export class MediaService {
         searchOrder: raw?.searchOrder === 'match' ? 'match' : 'popular',
         videoQuality: raw?.videoQuality === 'always' || raw?.videoQuality === 'auto' ? raw.videoQuality : 'wifi',
         saveAt60: raw?.saveAt60 !== false,
+        autoUpgrade60: raw?.autoUpgrade60 !== false,
         hidden: Array.isArray(raw?.hidden) ? raw.hidden.filter((h) => h && typeof h.name === 'string' && GROUP_KINDS.includes(h.kind)).slice(0, 2000) : [],
         home: homeChoices(raw),
       };
@@ -2308,6 +2315,7 @@ export class MediaService {
     if (o.searchOrder === 'popular' || o.searchOrder === 'match') p.searchOrder = o.searchOrder;
     if (o.videoQuality === 'wifi' || o.videoQuality === 'always' || o.videoQuality === 'auto') p.videoQuality = o.videoQuality;
     if (typeof o.saveAt60 === 'boolean') p.saveAt60 = o.saveAt60;
+    if (typeof o.autoUpgrade60 === 'boolean') p.autoUpgrade60 = o.autoUpgrade60;
     this.prefsCache = p;
     this.d.local.mkdirp('media');
     await this.d.local.writeText(PREFS, JSON.stringify(p));
@@ -3806,6 +3814,16 @@ export class MediaService {
   }
 
   /** One page of a source's list behind a pill: its newest posts (Cosplay: its "cos" search), cleaned, unfiltered. */
+  /**
+   * Self-healing's quiet re-test (src/ui/heal): the source's first list page as the site has it now (unmemo: never a
+   * cached answer, so a source that is down can't look fine), behind the owner's own calls.
+   */
+  async probe(sourceId: string): Promise<{ ok: true }> {
+    const a = await this.adapter(sourceId);
+    await this.asBackground(a, () => unmemo(a).latest(1, siteKind('all'), {}));
+    return { ok: true };
+  }
+
   /** `f` as one of the owner's calls to `a`'s source (rate.ts: its requests go first). */
   private asOwner<R>(a: MediaAdapter, f: () => Promise<R>): Promise<R> {
     const r = this.rates.get(a);

@@ -26,7 +26,8 @@ import type { DlItem, DlResult, DlState } from '../media/download-queue.ts';
 import { createGalleryRunner, problemDetailOf, type GalleryRunner, type ProblemNote, type QueueLogKind } from '../media/download-runner.ts';
 import { createMangaRunner, type MangaRunner } from '../manga/runner.ts';
 import { createAnimeRunner, type AnimeNotice, type AnimeRunner } from '../anime/runner.ts';
-import { createFps60Queue, FPS60_FILE, NEEDS_BUILD, type Fps60Folder, type Fps60Queue } from '../media/fps60.ts';
+import { createFps60Queue, FPS60_FILE, NEEDS_BUILD, type Fps60Folder, type Fps60Queue, type Fps60Status } from '../media/fps60.ts';
+import { ACTIVE_METHODS, AUTO_TIMING, CHECKS_FILE, createFps60Auto, type Fps60Auto } from '../media/fps60-auto.ts';
 import type { CoreAnimeTransfers, CoreTransfers, PowerState } from './transfers.ts';
 import type { DownloadActivity } from '../download-activity.ts';
 import type { ForegroundGuard } from './foreground.ts';
@@ -68,6 +69,8 @@ export interface CoreRunnersDeps {
   local: FileStore;
   /** The downloads folder for the 60 fps re-download swap (null: no swap, the 60 fps copies are made on the phone). */
   folder?: Fps60Folder | null;
+  /** The page's read-ahead allowance (net.policy: 'full' = Wi-Fi, no Low Data / Low Power Mode); the automatic 60 fps recheck needs 'full'. */
+  netLevel?: () => 'none' | 'light' | 'full';
   log(level: 'info' | 'warn', message: string): void;
   now(): number;
   /** The manga engine is loaded or has a queue file (else it isn't loaded just to look). */
@@ -352,12 +355,15 @@ export function createCoreRunners(d: CoreRunnersDeps) {
   // ---- Save Videos at 60 fps (media/fps60.ts) ----
 
   let fps60: Fps60Queue | null = null;
+  let fps60Auto: Fps60Auto | null = null;
   let fps60Timer: unknown = null;
+  /** The line's status with the automatic recheck's summary (Settings › ERO, ERO › Downloads). */
+  const fps60Full = async (q: Fps60Queue): Promise<Fps60Status> => ({ ...(await q.status()), ...(fps60Auto ? { auto: fps60Auto.status() } : {}) });
   const fps60Changed = (): void => {
     if (fps60Timer !== null) return;
     fps60Timer = d.timers.set(200, () => {
       fps60Timer = null;
-      void fps60?.status().then((s) => emit('media.fps60', s), () => undefined);
+      if (fps60) void fps60Full(fps60).then((s) => emit('media.fps60', s), () => undefined);
     });
   };
   /** The queue, made once (the ERO download line loads first: its Wi-Fi setting and posts decide when jobs go). */
@@ -412,9 +418,62 @@ export function createCoreRunners(d: CoreRunnersDeps) {
     void startFps60()
       .then((q) => q?.add([item], true))
       .catch(() => undefined);
+    // A slow video saved: the automatic recheck looks soon (it skips one already in the line).
+    if (o.fps < 59.9) fps60Auto?.poke();
+  };
+
+  // ---- Upgrade Saved Videos to 60 fps Automatically (media/fps60-auto.ts) ----
+
+  /** The last page call that means reading or playing (core.ts stamps every page call through `acted`). */
+  let lastActive = Number.NEGATIVE_INFINITY;
+  let autoMade: Promise<Fps60Auto | null> | null = null;
+  const startAuto = (): Promise<Fps60Auto | null> => {
+    const t = d.transfers;
+    if (!t) return Promise.resolve(null);
+    autoMade ??= (async () => {
+      const q = await startFps60();
+      if (!q) return null;
+      const a = createFps60Auto({
+        call: (m, args) => call(m, args),
+        queue: q,
+        store: {
+          read: () => d.local.readText(CHECKS_FILE),
+          write: async (text) => {
+            d.local.mkdirp('media');
+            await d.local.writeText(CHECKS_FILE, text);
+          },
+        },
+        timers: d.timers,
+        now: () => d.now(),
+        blocked: () => {
+          if (!t.inForeground()) return 'background';
+          // Wi-Fi only, whatever the download line's own setting: never cellular, never Low Data / Low Power Mode.
+          if (power.cellular === true || (d.netLevel?.() ?? 'full') !== 'full') return 'network';
+          // The ERO download line has work (a paused line doesn't hold it back).
+          if (file.items.length && !file.paused) return 'downloads';
+          if (d.now() - lastActive < AUTO_TIMING.QUIET_MS) return 'active';
+          return null;
+        },
+        log: (level, message) => d.log(level, message),
+        changed: fps60Changed,
+      });
+      fps60Auto = a;
+      await a.start();
+      return a;
+    })().catch((err: unknown) => {
+      autoMade = null;
+      d.log('warn', `60 fps rechecks didn't start (${messageOf(err)})`);
+      return null;
+    });
+    return autoMade;
   };
   const fps60Methods: Record<string, Handler> = {
-    'media.fps60Status': async () => (await startFps60())?.status() ?? null,
+    'media.fps60Status': async () => {
+      const q = await startFps60();
+      if (!q) return null;
+      await startAuto();
+      return fps60Full(q);
+    },
     'media.fps60Queue': async (args: never) => {
       const q = await startFps60();
       if (!q) throw Object.assign(new Error(NEEDS_BUILD), { code: 'UNSUPPORTED' });
@@ -554,6 +613,8 @@ export function createCoreRunners(d: CoreRunnersDeps) {
     after('media.setPrefs', async (_r, a) => {
       const on = (a as { saveAt60?: unknown } | null)?.saveAt60;
       if (typeof on === 'boolean') await (await startFps60())?.setting(on);
+      const auto = (a as { autoUpgrade60?: unknown } | null)?.autoUpgrade60;
+      if (typeof auto === 'boolean') await (await startAuto())?.setting(auto);
     });
     for (const m of ['manga.downloads.add', 'manga.downloads.resume', 'manga.downloads.retry', 'manga.downloads.settings']) after(m, () => mangaPump());
     after('manga.downloads.pause', async (r) => {
@@ -631,7 +692,10 @@ export function createCoreRunners(d: CoreRunnersDeps) {
       Object.assign(power, p);
       gallery?.power(power);
       fps60?.poke();
-      if (was && power.cellular !== true) mangaPump();
+      if (was && power.cellular !== true) {
+        mangaPump();
+        fps60Auto?.poke(AUTO_TIMING.LOOK_MS);
+      }
     });
     t.on('cancelled', (p) => {
       if (typeof p.id === 'string' && p.keep !== true) gallery?.queue.cancelledNatively(p.id);
@@ -640,6 +704,7 @@ export function createCoreRunners(d: CoreRunnersDeps) {
       // Back on screen: whatever waited for the app goes now, and the page catches up on every queue.
       gallery?.queue.appInFront();
       fps60?.poke();
+      fps60Auto?.poke();
       if (fps60) fps60Changed();
       void d.wakeManga().then((n) => (n ? mangaPump() : undefined), () => undefined);
       void d.wakeAnime().then((n) => (n ? animeKick() : undefined), () => undefined);
@@ -670,6 +735,12 @@ export function createCoreRunners(d: CoreRunnersDeps) {
       if (t && d.local.exists(FPS60_FILE)) await startFps60();
       if (t && d.mangaInUse()) await startManga();
       if (d.animeNative && d.animeInUse()) await startAnime();
+      // Saved gallery videos: the automatic 60 fps recheck starts a little later (its first look waits FIRST_MS more).
+      if (t && d.local.exists('media/downloads.json')) d.timers.set(15_000, () => void startAuto());
+    },
+    /** A page call (core.ts): reading or playing holds the automatic 60 fps recheck back for a minute. */
+    acted(method: string): void {
+      if (ACTIVE_METHODS.test(method)) lastActive = d.now();
     },
     /** An engine says it has work (auto-download queued something): its runner looks. */
     mangaBusy(on: boolean): void {

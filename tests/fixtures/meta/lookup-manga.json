@@ -1,0 +1,152 @@
+{
+  "data": {
+    "Page": {
+      "media": [
+        {
+          "id": 920010,
+          "title": { "romaji": "Hongnyeon-ui Daejangjangi: Du Beonjjae Hwaro", "english": "Crimson Blacksmith: Second Forge", "native": null },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/manga/920010.png" },
+          "averageScore": 70,
+          "popularity": 2000,
+          "status": "RELEASING",
+          "countryOfOrigin": "KR",
+          "format": "MANGA",
+          "genres": ["Action"],
+          "startDate": { "year": 2024 },
+          "isAdult": false,
+          "tags": [{ "name": "Blacksmith", "rank": 90, "isAdult": false, "isMediaSpoiler": false, "isGeneralSpoiler": false }],
+          "recommendations": { "nodes": [] }
+        },
+        {
+          "id": 920001,
+          "title": { "romaji": "Hongnyeon-ui Daejangjangi", "english": "Crimson Blacksmith", "native": "홍련의 대장장이" },
+          "synonyms": ["The Crimson Smith"],
+          "coverImage": { "large": "https://covers.example.test/manga/920001.png" },
+          "averageScore": 83,
+          "popularity": 18000,
+          "status": "RELEASING",
+          "countryOfOrigin": "KR",
+          "format": "MANGA",
+          "genres": ["Action", "Fantasy"],
+          "startDate": { "year": 2021 },
+          "isAdult": false,
+          "tags": [
+            { "name": "Regression", "rank": 94, "isAdult": false, "isMediaSpoiler": false, "isGeneralSpoiler": false },
+            { "name": "Twist Ending", "rank": 88, "isAdult": false, "isMediaSpoiler": true, "isGeneralSpoiler": false },
+            { "name": "Swordplay", "rank": 81, "isAdult": false, "isMediaSpoiler": false, "isGeneralSpoiler": false },
+            { "name": "Nudity", "rank": 70, "isAdult": true, "isMediaSpoiler": false, "isGeneralSpoiler": false },
+            { "name": "Male Protagonist", "rank": 75, "isAdult": false, "isMediaSpoiler": false, "isGeneralSpoiler": false },
+            { "name": "Cooking", "rank": 30, "isAdult": false, "isMediaSpoiler": false, "isGeneralSpoiler": false }
+          ],
+          "recommendations": {
+            "nodes": [
+              {
+                "rating": 412,
+                "mediaRecommendation": {
+                  "id": 920101,
+                  "title": { "romaji": "Majimak Sisulsa", "english": "The Last Necromancer", "native": "마지막 사령술사" },
+                  "synonyms": [],
+                  "coverImage": { "large": "https://covers.example.test/manga/920101.png" },
+                  "averageScore": 86,
+                  "popularity": 21000,
+                  "status": "RELEASING",
+                  "countryOfOrigin": "KR",
+                  "format": "MANGA",
+                  "genres": ["Action", "Fantasy"],
+                  "startDate": { "year": 2020 },
+                  "isAdult": false
+                }
+              },
+              {
+                "rating": 0,
+                "mediaRecommendation": {
+                  "id": 920102,
+                  "title": { "romaji": "Voted Down", "english": "Voted Down", "native": null },
+                  "synonyms": [],
+                  "coverImage": null,
+                  "averageScore": 60,
+                  "popularity": 100,
+                  "status": "FINISHED",
+                  "countryOfOrigin": "KR",
+                  "format": "MANGA",
+                  "genres": ["Comedy"],
+                  "startDate": { "year": 2010 },
+                  "isAdult": false
+                }
+              },
+              {
+                "rating": 230,
+                "mediaRecommendation": {
+                  "id": 920103,
+                  "title": { "romaji": "Cheonsang-ui Gongjak", "english": "Heavenly Duke", "native": "천상의 공작" },
+                  "synonyms": [],
+                  "coverImage": { "large": "https://covers.example.test/manga/920103.png" },
+                  "averageScore": 84,
+                  "popularity": 15000,
+                  "status": "FINISHED",
+                  "countryOfOrigin": "KR",
+                  "format": "MANGA",
+                  "genres": ["Fantasy", "Romance"],
+                  "startDate": { "year": 2019 },
+                  "isAdult": false
+                }
+              },
+              {
+                "rating": 120,
+                "mediaRecommendation": {
+                  "id": 920104,
+                  "title": { "romaji": "Hongnyeon-ui Daejangjangi", "english": "Crimson Blacksmith (Novel)", "native": null },
+                  "synonyms": [],
+                  "coverImage": null,
+                  "averageScore": 80,
+                  "popularity": 3000,
+                  "status": "RELEASING",
+                  "countryOfOrigin": "KR",
+                  "format": "NOVEL",
+                  "genres": ["Action"],
+                  "startDate": { "year": 2018 },
+                  "isAdult": false
+                }
+              },
+              {
+                "rating": 95,
+                "mediaRecommendation": {
+                  "id": 920105,
+                  "title": { "romaji": "Eodiedo Eomneun Chuncheon", "english": "A Recommendation No Source Lists", "native": null },
+                  "synonyms": [],
+                  "coverImage": { "large": "https://covers.example.test/manga/920105.png" },
+                  "averageScore": 79,
+                  "popularity": 4000,
+                  "status": "FINISHED",
+                  "countryOfOrigin": "KR",
+                  "format": "MANGA",
+                  "genres": ["Drama"],
+                  "startDate": { "year": 2017 },
+                  "isAdult": false
+                }
+              },
+              {
+                "rating": 40,
+                "mediaRecommendation": {
+                  "id": 920106,
+                  "title": { "romaji": "Adult Rec", "english": "Adult Rec", "native": null },
+                  "synonyms": [],
+                  "coverImage": null,
+                  "averageScore": 75,
+                  "popularity": 5000,
+                  "status": "FINISHED",
+                  "countryOfOrigin": "KR",
+                  "format": "MANGA",
+                  "genres": ["Drama"],
+                  "startDate": { "year": 2016 },
+                  "isAdult": true
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

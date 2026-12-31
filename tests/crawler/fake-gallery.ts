@@ -66,12 +66,15 @@ const rlHits = new Map<number, number>();
  * CommonJS gallery adapter source (what media.add installs). `variant` changes names and data a little.
  * `siteHttp`: every site call (list, post, video lookup) first asks the synthetic web (/api/<kind>/<key>.json), so a
  * harness can put a site's latency on it (tools/time-taps.ts); off = answered at once (shell tests, sweep).
+ * `distinctCovers`: every post's cover has its own address (the same 9 pictures, a ?p= per post), so each tile loads
+ * its own as on a real site (tools/perf-loading.ts); off = the 9 shared addresses.
  */
-export function galleryAdapter(id: string, name: string, variant: number, opts?: { siteHttp?: boolean }): string {
+export function galleryAdapter(id: string, name: string, variant: number, opts?: { siteHttp?: boolean; distinctCovers?: boolean }): string {
   return `module.exports = { format: '${MEDIA_FORMAT}', create(ctx) {
   const SITE = '${GALLERY_SITE}';
   const V = ${variant};
   const SITE_HTTP = ${opts?.siteHttp === true};
+  const COVER_Q = ${opts?.distinctCovers === true};
   const hit = async (kind, key) => {
     if (!SITE_HTTP) return;
     const r = await ctx.http.get(SITE + '/api/' + kind + '/' + encodeURIComponent(String(key)).replace(/[^A-Za-z0-9_.-]/g, '_') + '.json');
@@ -85,7 +88,7 @@ export function galleryAdapter(id: string, name: string, variant: number, opts?:
   const NOW = Date.UTC(2026, 9, 6, 12);
   const mk = (i) => {
     const video = i % 3 !== 0;
-    const p = { id: 'p' + i, title: (i === 7 ? 'AI generated ' : '') + titles[(i + V) % titles.length] + ' ' + i, cover: SITE + '/c/' + ((i + V) % 9) + '.png', hasVideo: video,
+    const p = { id: 'p' + i, title: (i === 7 ? 'AI generated ' : '') + titles[(i + V) % titles.length] + ' ' + i, cover: SITE + '/c/' + ((i + V) % 9) + '.png' + (COVER_Q ? '?p=' + V + '-' + i : ''), hasVideo: video,
       date: new Date(NOW - i * DAY * 2).toISOString(), views: ((i * 7919 + V * 31) % 997) * 113, rating: 40 + ((i * 37 + V) % 60),
       groups: [{ kind: 'person', id: 'a' + (i % 8), name: people[i % 8] }, { kind: 'genre', id: 'g' + (i % 6), name: genres[i % 6] }] };
     if (V === 0 && i % 5 === 2) p.accountSaved = true;

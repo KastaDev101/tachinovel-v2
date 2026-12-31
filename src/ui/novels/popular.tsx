@@ -25,6 +25,7 @@ import { alsoOnLabel, discoverySources, hidesMachineTranslated, type NovelTile }
 import { itemKey } from './home-data.ts';
 import { createMultiSourcePager, type MultiSourcePager } from './popular-pager.ts';
 import { orderedSources } from './sources.tsx';
+import { healHidden } from '../heal/state.ts';
 
 /** Tiles per row. */
 export const POPULAR_COLS = 3;
@@ -134,7 +135,9 @@ export function NovelPopularScreen(): VNode {
   const languages = settings.value.languages;
   const hideMtl = hidesMachineTranslated(settings.value);
   const inLanguages = useMemo(() => orderedSources(all, languages), [all, languages]);
-  const list = useMemo(() => discoverySources(inLanguages, hideMtl), [inLanguages, hideMtl]);
+  // Sources self-healing found broken (src/ui/heal) stay out until they work again.
+  const broken = healHidden.value.novels;
+  const list = useMemo(() => discoverySources(inLanguages, hideMtl).filter((s) => !broken.includes(s.id)), [inLanguages, hideMtl, broken]);
   const names = useMemo(() => new Map(all.map((s) => [s.id, s.name] as const)), [all]);
   const setKey = list.map((s) => s.id).join(',');
   const [round, setRound] = useState(0);

@@ -85,6 +85,8 @@ export interface EnvOptions {
   latency?: (url: string) => number;
   /** Seed the galleries so every site call is a request (fake-gallery.ts siteHttp), which `latency` then delays. */
   siteHttp?: boolean;
+  /** Every gallery post's cover at its own address (fake-gallery.ts distinctCovers; tools/perf-loading.ts). */
+  distinctCovers?: boolean;
   /**
    * A picture already shown once comes without `latency` after that (also after coldStart), like the phone's picture
    * caches (WebKit's disk cache, the tile relay's disk cache): Playwright's routing turns the page's own cache off.
@@ -388,7 +390,7 @@ export class CrawlEnv {
     core.evaluate();
     // Seeding confirms the native prompts it triggers (the install confirmation).
     this.answers.push(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
-    await seedStore(core, this.web, { siteHttp: this.opts.siteHttp === true });
+    await seedStore(core, this.web, { siteHttp: this.opts.siteHttp === true, distinctCovers: this.opts.distinctCovers === true });
     this.answers.length = 0;
     this.nativeUi.length = 0;
     this.snapshotDir = mkdtempSync(path.join(tmpdir(), 'tn2-crawl-seed-'));

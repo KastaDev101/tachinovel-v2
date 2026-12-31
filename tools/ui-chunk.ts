@@ -209,7 +209,7 @@ export const MANGA_DEMO_CHUNK = sub(MANGA_CHUNK, 'manga-demo', 'demo-entry.ts', 
  * as it runs (entry.ts), so a chapter opens without a spinner; reader-logic.ts and reader-prefs.ts stay in ui-manga.js
  * (the series page and settings use them too).
  */
-export const MANGA_READER_CHUNK = sub(MANGA_CHUNK, 'manga-reader', 'reader-entry.ts', ['reader.tsx', 'page-img.tsx', 'crop.ts', 'auto-scroll.ts', 'page-src.ts']);
+export const MANGA_READER_CHUNK = sub(MANGA_CHUNK, 'manga-reader', 'reader-entry.ts', ['reader.tsx', 'page-img.tsx', 'strip-loader.ts', 'crop.ts', 'auto-scroll.ts', 'page-src.ts']);
 /** Anime › Downloads, Settings › Anime, Lists and the series page's list picker. */
 export const ANIME_MORE_CHUNK = sub(ANIME_CHUNK, 'anime-more', 'more-entry.ts', ['settings.tsx', 'settings.css', 'downloads-screen.tsx', 'lists-manage.tsx', 'library-options.tsx', '../shell/update-checks.tsx']);
 /**
@@ -302,7 +302,49 @@ export const VAULT_CHUNK: UiChunk = {
   also: [],
 };
 
-export const UI_CHUNKS: readonly UiChunk[] = [INSIGHTS_CHUNK, VAULT_CHUNK, MANGA_CHUNK, ANIME_CHUNK, ERO_HOME_CHUNK, ERO_LISTS_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, VOICE_LAB_CHUNK, GENRE_CARDS_CHUNK, ...SUB_CHUNKS];
+/**
+ * Top Rated lists and More Like This (2026-12-31, src/ui/recs; personal flavor): the rows, the ranked See All grid and
+ * the matching of ranked titles to the owner's sources, loaded when a row first draws, so index.html keeps its budget.
+ * The series matcher (discover/series-match.ts, also in ui-manga.js) is compiled in. lazy.tsx and types.ts stay in
+ * the main bundle.
+ */
+const recsDir = path.join(root, 'src', 'ui', 'recs');
+export const RECS_CHUNK: UiChunk = {
+  name: 'recs',
+  entry: path.join(recsDir, 'entry.ts'),
+  script: 'ui-recs.js',
+  dir: recsDir,
+  mainSide: new Set(['lazy.tsx', 'types.ts']),
+  also: [path.join(discoverDir, 'series-match.ts')],
+};
+
+/**
+ * Self-healing sources (2026-12-31, src/ui/heal, both flavors): the engine (health, quiet re-tests, moving dead series,
+ * site checks) and Settings › Fixed for You, loaded a few seconds after launch. state.ts (signals, call observers) and
+ * lazy.tsx stay in the main bundle; the series matcher is compiled in too.
+ */
+const healDir = path.join(root, 'src', 'ui', 'heal');
+export const HEAL_CHUNK: UiChunk = {
+  name: 'heal',
+  entry: path.join(healDir, 'entry.ts'),
+  script: 'ui-heal.js',
+  dir: healDir,
+  mainSide: new Set(['state.ts', 'lazy.tsx']),
+  also: [path.join(discoverDir, 'series-match.ts')],
+};
+
+/** Web Novels › Global Search and a source's page (2026-12-31, v1's screens, src/ui/novel-screens): loaded when one opens. */
+const novelScreensDir = path.join(root, 'src', 'ui', 'novel-screens');
+export const NOVEL_SCREENS_CHUNK: UiChunk = {
+  name: 'novel-screens',
+  entry: path.join(novelScreensDir, 'entry.ts'),
+  script: 'ui-novel-screens.js',
+  dir: novelScreensDir,
+  mainSide: new Set(['lazy.tsx']),
+  also: [path.join(v1Ui, 'screens', 'global-search.tsx'), path.join(v1Ui, 'screens', 'source.tsx'), path.join(v1Ui, 'screens', 'source-filters.tsx')],
+};
+
+export const UI_CHUNKS: readonly UiChunk[] = [INSIGHTS_CHUNK, VAULT_CHUNK, RECS_CHUNK, HEAL_CHUNK, NOVEL_SCREENS_CHUNK, MANGA_CHUNK, ANIME_CHUNK, ERO_HOME_CHUNK, ERO_LISTS_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, VOICE_LAB_CHUNK, GENRE_CARDS_CHUNK, ...SUB_CHUNKS];
 
 const posix = (p: string): string => p.replace(/\\/g, '/');
 const inside = (dir: string, file: string): string | null => {

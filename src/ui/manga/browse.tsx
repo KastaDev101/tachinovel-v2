@@ -1,7 +1,7 @@
 /**
  * Manhwa › Browse, layout C (owner's pick, 2026-12-10; design docs/design/browse-groups/NOTES.md, mockups 09–13):
  * the group pills General · Romance · Manga · ERO 18+ sit pinned under the bar, and each group is ONE scroll: its
- * discovery home (hero, Continue Reading and Recommended for You on General only, Popular, Latest Updates, Genres)
+ * discovery home (hero, Continue Reading and Recommended for You on General only, Popular, Latest Updates, Top Rated (src/ui/recs), Genres)
  * flows straight into "Everything in <group>", an endless merged grid (useMergedGrid, discover.tsx). No toggle.
  *
  * - Header: the search field folds into a bar button as you scroll (tied to the scroll, like iOS); once the grid is
@@ -38,6 +38,7 @@ import { COLS, everythingNote, gridRowHeight, headerStep, pillSwipe, type Header
 import { mangaBrowseGroup, setMangaBrowseGroup } from './browse-group.ts';
 import { mangaTabOverrides } from './browse-tabs.ts';
 import { MangaSourcesRow } from './sources-list.tsx';
+import { MangaTopRow } from './recs-provider.tsx';
 import { DemoNote, useMangaReselect } from './common.tsx';
 import { loadMangaLibrary, loadMangaSources, mangaCall, mangaEnabledSources, mangaLibrary, mangaSources, mangaVersion } from './data.ts';
 import { DONE_EMPTY, GridTile, type Grid, type Home, idOf, listingFor, list, loadHome, LOADING, MangaTile, openTile, resume, resumeReading, ResumeTile, type Tile, useMergedGrid } from './discover.tsx';
@@ -327,6 +328,7 @@ function GroupFeed(props: FeedProps): VNode {
             {general && <DiscoverRow title="Recommended for You" items={home.recommended} testId="manga-row-recommended" note="Action fantasy, regression, academy and dark thrillers first." render={(g) => <MangaTile key={g.key} g={g} />} />}
             <DiscoverRow title={general ? 'Popular' : `Popular in ${label}`} items={home.popular} testId="manga-row-popular" onMore={() => props.onSeeAll('popular')} render={(g) => <MangaTile key={g.key} g={g} />} />
             <DiscoverRow title="Latest Updates" items={home.latest} testId="manga-row-latest" onMore={() => props.onSeeAll('latest')} render={(g) => <MangaTile key={g.key} g={g} />} />
+            <MangaTopRow group={group} />
             <GenreCardRow genres={genreCards} onPick={(g) => pushV2({ name: 'mangaGenre', genre: g })} testId="manga-genres" />
           </div>
         )}

@@ -33,6 +33,7 @@ import type {
   MangaLibrary,
   MangaLibraryEntry,
   MangaMigrateResult,
+  MangaMigrateUndo,
   MangaPage,
   MangaPageResult,
   MangaProgress,
@@ -1330,9 +1331,9 @@ export class MangaService {
   /**
    * manga.migrate: move a series (installed, removed or Tachimanga "Source missing") to a series on another source.
    * Reads, position and bookmarks follow by chapter (manga/migrate.ts, lazy bundle); the library entry keeps its
-   * categories and dates; history moves. `dryRun` only counts.
+   * categories and dates; history moves. `dryRun` only counts. `undoable`: the result carries what migrateUndo needs.
    */
-  async migrate(args: { from?: { sourceId?: unknown; key?: unknown; title?: unknown }; to?: { sourceId?: unknown; manga?: unknown }; dryRun?: boolean }): Promise<MangaMigrateResult> {
+  async migrate(args: { from?: { sourceId?: unknown; key?: unknown; title?: unknown }; to?: { sourceId?: unknown; manga?: unknown }; dryRun?: boolean; undoable?: boolean }): Promise<MangaMigrateResult> {
     const fromSid = needString(args?.from?.sourceId, 'from.sourceId');
     const fromKey = needString(args.from?.key, 'from.key');
     const toSid = needString(args.to?.sourceId, 'to.sourceId');
@@ -1367,6 +1368,7 @@ export class MangaService {
     // The target's page for a full library card (best effort: the search result's fields stand in).
     const details = await src.getMangaDetails(target).catch(() => target);
     const m: MangaEntry = { ...target, ...details, key: target.key, title: details.title || target.title };
+    const undo = args.undoable === true ? await this.undoSnapshot({ sourceId: fromSid, key: fromKey }, { sourceId: toSid, key: target.key }) : undefined;
     store.series[toRef] = plan.progress;
     delete store.series[fromRef];
     await this.progress.save();
@@ -1407,7 +1409,153 @@ export class MangaService {
     if (ups.entries.length !== before) void this.updates.save();
     this.d.log('info', `manga: migrated a series ${fromSid} -> ${toSid}: ${plan.carried}/${plan.read} reads, ${plan.bookmarksCarried}/${plan.bookmarks} bookmarks`);
     const entry = library.entries[toRef];
-    return { ...result, ...(entry ? { entry } : {}) };
+    return { ...result, ...(entry ? { entry } : {}), ...(undo ? { undo } : {}) };
+  }
+
+  /** Both series as they are now (copies), for manga.migrateUndo. */
+  private async undoSnapshot(from: { sourceId: string; key: string }, to: { sourceId: string; key: string }): Promise<MangaMigrateUndo> {
+    const fromRef = mangaRef(from.sourceId, from.key);
+    const toRef = mangaRef(to.sourceId, to.key);
+    const copy = <T>(v: T | undefined): T | undefined => (v === undefined ? undefined : (JSON.parse(JSON.stringify(v)) as T));
+    const store = await this.progress.get();
+    const library = await this.library.get();
+    const known = await this.known.get();
+    const both = (x: { sourceId: string; key: string }): boolean => {
+      const r = mangaRef(x.sourceId, x.key);
+      return r === fromRef || r === toRef;
+    };
+    const parts: Omit<MangaMigrateUndo, 'v' | 'from' | 'to' | 'history' | 'updates'> = {};
+    const put = <K extends keyof typeof parts>(k: K, v: (typeof parts)[K] | undefined): void => {
+      if (v !== undefined) parts[k] = v;
+    };
+    put('movedAt', this.d.now());
+    put('fromProgress', copy(store.series[fromRef]));
+    put('toProgress', copy(store.series[toRef]));
+    put('fromEntry', copy(library.entries[fromRef]));
+    put('toEntry', copy(library.entries[toRef]));
+    put('fromKnown', copy(known.series[fromRef]));
+    put('fromLocked', copy(known.locked?.[fromRef]));
+    put('toKnown', copy(known.series[toRef]));
+    put('toLocked', copy(known.locked?.[toRef]));
+    return {
+      v: 1,
+      from,
+      to,
+      ...parts,
+      history: copy((await this.history.get()).entries.filter(both)) ?? [],
+      updates: copy((await this.updates.get()).entries.filter((u) => mangaRef(u.sourceId, u.key) === fromRef)) ?? [],
+    };
+  }
+
+  /**
+   * manga.migrateUndo: a move put back from its snapshot (migrate with `undoable`). The old series gets its progress,
+   * library entry, known chapters, history and update rows back; the target goes back to how it was (out of the
+   * library when it wasn't in it). Reading done on the target since the move is not carried back.
+   */
+  async migrateUndo(args: { undo?: unknown }): Promise<{ restored: true }> {
+    const u = args?.undo as Partial<MangaMigrateUndo> | undefined;
+    if (!u || u.v !== 1 || !u.from || !u.to) throw new MangaError('Nothing to undo', 'INVALID_ARGS');
+    const fromRef = mangaRef(needString(u.from.sourceId, 'from.sourceId'), needString(u.from.key, 'from.key'));
+    const toRef = mangaRef(needString(u.to.sourceId, 'to.sourceId'), needString(u.to.key, 'to.key'));
+    const set = <T>(rec: Record<string, T>, k: string, v: T | undefined): void => {
+      if (v === undefined) delete rec[k];
+      else rec[k] = v;
+    };
+    const store = await this.progress.get();
+    // What was read on the target since the move goes back too, matched by chapter number like the move forward (the
+    // original source's list when it still loads, else the snapshot's own rows stand in for it).
+    const since = store.series[toRef];
+    const back = since ? await this.chaptersBack(u.from.sourceId, u.from.key, u.fromProgress) : [];
+    const targetList = since ? await this.source(u.to.sourceId).then((src) => src.getChapterList({ key: u.to!.key, title: '' })).catch(() => null) : null;
+    let restored = u.fromProgress;
+    if (since) {
+      const plan = (await this.loadLib()).planMigration(since, targetList, back, u.fromProgress);
+      restored = plan.progress;
+      // A chapter the original list doesn't show (yet: its source is down) waits under its number, like a Tachimanga
+      // import: the first list that has that number takes it over (adoptImported).
+      const numberOf = new Map((targetList ?? []).map((c) => [c.key, c] as const));
+      for (const [k, p] of Object.entries(since.chapters)) {
+        if (plan.map.has(k) || p.at <= (u.movedAt ?? Infinity)) continue;
+        const c = numberOf.get(k);
+        const number = c?.number ?? p.number;
+        if (number === undefined) continue;
+        restored.chapters[`tn-undo:${number}`] = { ...p, number, ...(c?.title ? { name: c.title } : {}), tm: true };
+      }
+    }
+    set(store.series, fromRef, restored);
+    set(store.series, toRef, u.toProgress);
+    await this.progress.save();
+    const library = await this.library.get();
+    if (u.fromEntry) this.addCategories(library, this.cleanCategories(u.fromEntry.categories));
+    set(library.entries, fromRef, u.fromEntry);
+    set(library.entries, toRef, u.toEntry);
+    await this.library.save();
+    const known = await this.known.get();
+    set(known.series, fromRef, u.fromKnown);
+    set(known.series, toRef, u.toKnown);
+    if (u.fromLocked || u.toLocked || known.locked) {
+      const locked = (known.locked ??= {});
+      set(locked, fromRef, u.fromLocked);
+      set(locked, toRef, u.toLocked);
+    }
+    await this.known.save();
+    const hist = await this.history.get();
+    const other = hist.entries.filter((h) => {
+      const r = mangaRef(h.sourceId, h.key);
+      return r !== fromRef && r !== toRef;
+    });
+    hist.entries = [...(u.history ?? []), ...other].sort((a, b) => b.at - a.at);
+    await this.history.save();
+    if (u.updates?.length) {
+      const ups = await this.updates.get();
+      ups.entries = [...u.updates, ...ups.entries.filter((x) => mangaRef(x.sourceId, x.key) !== fromRef)].slice(0, MAX_UPDATES);
+      await this.updates.save();
+    }
+    this.d.log('info', `manga: moved a series back ${u.to.sourceId} -> ${u.from.sourceId}`);
+    return { restored: true };
+  }
+
+  /** The original series' chapters for an Undo: its source's list when it loads, else its saved progress rows. */
+  private async chaptersBack(sourceId: string, key: string, saved: MangaProgress | undefined): Promise<MangaChapter[]> {
+    const list = await this.source(sourceId)
+      .then((src) => src.getChapterList({ key, title: '' }))
+      .catch(() => null);
+    if (list?.length) return list;
+    const seen = this.chapterLists.get(mangaRef(sourceId, key))?.list;
+    if (seen?.length) return seen;
+    return Object.entries(saved?.chapters ?? {}).map(([k, p]) => ({ key: k, ...(p.number !== undefined ? { number: p.number } : {}), ...(p.name ? { title: p.name } : {}) }));
+  }
+
+  /**
+   * manga.probe: self-healing's quiet re-test (src/ui/heal): the source's first list page as the site has it now (never
+   * a cached answer, so a source that is down can't look fine), behind the owner's own calls.
+   */
+  async probe(sourceId: string): Promise<{ ok: true }> {
+    const src = await this.source(sourceId);
+    await this.browse(sourceId, () =>
+      this.rate(sourceId).background(async () => {
+        const first = (await src.listings())[0];
+        return first ? src.getMangaList(first, 1) : src.search(null, 1, []);
+      }),
+    );
+    return { ok: true };
+  }
+
+  /**
+   * manga.clearCheck: a source that met a site check gets its page loaded in the hidden web view (cookies kept for its
+   * calls), as browse() does on its own for sources that say so. `ran` is false when there is nothing to load.
+   */
+  async clearCheck(sourceId: string): Promise<{ ran: boolean }> {
+    const recent = this.browserUrl.get(sourceId);
+    const url = (recent && this.d.now() - recent.at < 60 * 60_000 ? recent.url : undefined) ?? (await this.siteOf(sourceId));
+    if (!url || !/^https:\/\//i.test(url) || !this.d.warmBrowser) return { ran: false };
+    const cookie = (await this.source(sourceId).catch(() => null))?.info.sessionCookie;
+    const ok = await this.d.warmBrowser(url, cookie ? { cookie } : undefined).then(
+      () => true,
+      () => false,
+    );
+    this.d.log('info', `manga: hidden check for ${sourceId} ${ok ? 'loaded' : 'failed'}`);
+    return { ran: ok };
   }
 
   private async recount(ref: MangaRef, entry: MangaLibraryEntry): Promise<void> {
@@ -1588,7 +1736,10 @@ export class MangaService {
           if (++done % UPDATE_FLUSH_EVERY === 0) await this.flushBatched();
           return r;
         },
-        onError: (u, err) => this.d.log('warn', `manga: update check failed for ${u.entry.title}: ${err instanceof Error ? err.message : String(err)}`),
+        onError: (u, err) => {
+          this.d.log('warn', `manga: update check failed for ${u.entry.title}: ${err instanceof Error ? err.message : String(err)}`);
+          opts.onUnitError?.(u.entry.sourceId, u.entry.key, mangaWireError(err));
+        },
       });
     } finally {
       if (owner) {
@@ -1609,6 +1760,8 @@ export interface MangaUpdateRunOptions {
   cursor?: string;
   deadline?: number;
   concurrency?: number;
+  /** A series' check failed (in the bridge's error vocabulary): self-healing notes a series its source no longer has. */
+  onUnitError?(sourceId: string, key: string, err: unknown): void;
 }
 
 /** A failure of the connection itself (offline, timed out, host unreachable), not an answer from the site. */

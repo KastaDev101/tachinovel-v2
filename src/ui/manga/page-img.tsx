@@ -6,10 +6,12 @@
  * height so the webtoon strip can keep the reading position (onSized). Crop Borders (crop.ts): webtoon pages are
  * widened and clipped at the sides (no new image, slices still join); paged pages are redrawn cropped on a canvas,
  * held invisible for a moment on the first look so the uncropped page never flashes.
- * Webtoon speed (docs/perf/2026-12-11/manhwa-reader.md, `virtual`): a page coming within 3 screens below (1 above) is
- * fetched and decoded ahead (img.decode(), off the main thread), so it is ready before it scrolls in; a loaded page
- * more than 6 screens away swaps for an empty box of exactly its height (its size is remembered per image), so WebKit
- * can drop the decoded bitmap: a long strip keeps only the pages around the screen in memory. Never a layout shift.
+ * Webtoon speed (docs/perf/2026-12-11/manhwa-reader.md, docs/perf/2026-12-31/loading.md, `virtual`): the strip's
+ * loader (strip-loader.ts) says when a page asks for its picture (on screen, then ahead nearest first, deeper while
+ * flinging, a few at a time) and decodes arrived ones ahead; a page scrolled past before its picture came gives the
+ * request up (no src: its box stays the same size). A loaded page more than 6 screens away swaps for an empty box of
+ * exactly its height (its size is remembered per image), so WebKit can drop the decoded bitmap: a long strip keeps
+ * only the pages around the screen in memory. Never a layout shift.
  */
 import type { VNode } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -17,6 +19,7 @@ import { Icon } from '@v1/ui/components/icon.tsx';
 import { type Crop, type PageScan, scanImage, scanKey, scanned } from './crop.ts';
 import { mangaCall } from './data.ts';
 import { pageRelayUrl, relayFailed, relayLoaded } from './page-src.ts';
+import { joinStrip, stripLoaded } from './strip-loader.ts';
 import type { MangaPageImage } from './types.ts';
 import { readOnSite } from './verify.ts';
 
@@ -50,8 +53,7 @@ function watch(root: Element, margin: string, el: Element, fn: (on: boolean) => 
     fns.delete(el);
   };
 }
-/** Fetch + decode ahead: 3 screens below, 1 above. Mounted: 6 screens either way. */
-const AHEAD = '100% 0px 300% 0px';
+/** Mounted (a loaded page's picture kept): 6 screens either way. */
 const KEEP = '600% 0px 600% 0px';
 
 export function PageImg(props: {
@@ -68,7 +70,7 @@ export function PageImg(props: {
   /** Read the page's edge colour too (Auto background). */
   scan?: boolean;
   onScan?: (page: number, scan: PageScan) => void;
-  /** Webtoon strip: decode ahead, and stand in an empty box for a page far off screen. */
+  /** Webtoon strip: loads in reading order (strip-loader.ts), and stands in an empty box for a page far off screen. */
   virtual?: boolean;
   /** Webtoon: when a page above the reading line may change its height (its real size, its crop, its failure card):
    * not mid-fling, where keeping the place would stop the scroll (scroll-still.ts). Until then it keeps its height.
@@ -94,8 +96,13 @@ export function PageImg(props: {
   const proxied = !relayed && p.headers !== undefined;
   const [src, setSrc] = useState<string | null>(relayed ?? (proxied ? null : p.url));
   const [failed, setFailed] = useState(false);
-  /** Within 3 screens (decode ahead) / more than 6 screens away (an empty box stands in). */
-  const [near, setNear] = useState(false);
+  /** Webtoon: the strip's loader asked for the picture / took the request back (scrolled past before it came). */
+  const [want, setWant] = useState(false);
+  const [dropped, setDropped] = useState(false);
+  const droppedRef = useRef(false);
+  /** The picture arrived once (also while far away, standing in as an empty box). */
+  const done = useRef(false);
+  /** More than 6 screens away (an empty box stands in). */
   const [far, setFar] = useState(false);
   const tried = useRef(false);
   /** The page's height before it swapped to (or from) its failure card: reported to onSized after the swap. */
@@ -210,21 +217,41 @@ export function PageImg(props: {
     const el = box.current;
     const root = el?.closest('.mg-scroll');
     if (!canVirtual || !el || !root || typeof IntersectionObserver === 'undefined') return;
-    const offAhead = watch(root, AHEAD, el, (on) => {
-      if (!alive.current) return;
-      setNear(on);
-      if (on && el instanceof HTMLImageElement) predecode(el);
-    });
-    const offKeep = watch(root, KEEP, el, (on) => {
+    return watch(root, KEEP, el, (on) => {
       if (!alive.current) return;
       if (!on && el instanceof HTMLImageElement && el.complete && el.naturalWidth) setFar(true);
       else if (on) setFar(false);
     });
-    return () => {
-      offAhead();
-      offKeep();
-    };
   }, [canVirtual, far, src]);
+  // Webtoon: when to ask for the picture, from the strip's loader (pages through the core keep their own way).
+  useEffect(() => {
+    const root = box.current?.closest('.mg-scroll');
+    if (!canVirtual || proxied || !(root instanceof HTMLElement)) return;
+    return joinStrip(
+      root,
+      {
+        el: () => box.current,
+        want: (on) => {
+          if (!alive.current) return;
+          if (on) {
+            droppedRef.current = false;
+            setDropped(false);
+            setWant(true);
+          } else if (!done.current) {
+            droppedRef.current = true;
+            setWant(false);
+            setDropped(true);
+          }
+        },
+        done: () => done.current,
+        decode: () => {
+          const im = box.current;
+          return im instanceof HTMLImageElement && im.complete && im.naturalWidth ? im.decode() : undefined;
+        },
+      },
+      props.eager,
+    );
+  }, [canVirtual]);
 
   const data = { 'data-page': p.index, 'data-chapter': props.chapterKey, ...(p.local ? { 'data-local': '1' } : {}) };
   if (p.text !== undefined)
@@ -295,10 +322,10 @@ export function PageImg(props: {
       ref={setBox}
       class={`mg-page${sized ? '' : ' is-unsized'}${est !== undefined ? ' is-est' : ''}${wideCls}${hold && props.crop === 'all' ? ' is-hold' : ''}`}
       crossOrigin={relayed && src === relayed ? 'anonymous' : undefined}
-      src={src ?? undefined}
+      src={(dropped ? null : src) ?? undefined}
       alt={`Page ${p.index + 1}`}
       {...data}
-      loading={props.eager || near ? 'eager' : 'lazy'}
+      loading={props.eager || want ? 'eager' : 'lazy'}
       decoding="async"
       draggable={false}
       style={style}
@@ -306,6 +333,8 @@ export function PageImg(props: {
         const el = e.currentTarget;
         if (relayed && src === relayed) relayLoaded();
         imgEl.current = el;
+        done.current = true;
+        stripLoaded(el.closest<HTMLElement>('.mg-scroll'));
         const size = (): void => {
           if (!alive.current || !el.isConnected) return;
           // Exact (offsetHeight rounds: a few pages sized at once were kept in place a few pixels off).
@@ -325,36 +354,14 @@ export function PageImg(props: {
         if (!sized && props.settle) props.settle(el, size);
         else size();
       }}
-      onError={() => {
+      onError={(e) => {
+        // A request the strip's loader took back (scrolled past) isn't a failure.
+        if (droppedRef.current) return;
+        stripLoaded(e.currentTarget.closest<HTMLElement>('.mg-scroll'));
         if (relayed && src === relayed) relayFailed();
         if (!tried.current && p.url) void viaCore();
         else showFailed(true);
       }}
     />
   );
-}
-
-/**
- * Decodes a page before it is painted (once loaded). WebKit on iOS decodes big images on its decoder threads; an
- * engine that decodes on the main thread instead (WebKit on Windows does: 200 ms for an 800×20000 strip) would stall
- * scrolling, so two decodes in a row that held the main thread over 48 ms switch decoding ahead off for this run.
- */
-let decodeAhead = true;
-let slowDecodes = 0;
-function predecode(el: HTMLImageElement): void {
-  if (!decodeAhead || !el.src) return;
-  const go = (): void => {
-    if (!decodeAhead || !el.naturalWidth) return;
-    const t = performance.now();
-    const ch = new MessageChannel();
-    ch.port1.onmessage = () => {
-      ch.port1.close();
-      if (performance.now() - t <= 48) slowDecodes = 0;
-      else if (++slowDecodes >= 2) decodeAhead = false;
-    };
-    ch.port2.postMessage(0);
-    void el.decode().catch(() => undefined);
-  };
-  if (el.complete) go();
-  else el.addEventListener('load', go, { once: true });
 }

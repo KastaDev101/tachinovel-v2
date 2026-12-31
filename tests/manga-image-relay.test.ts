@@ -54,7 +54,8 @@ describe('page-src: the relay address', () => {
     const src = readFileSync(path.join(root, 'src/ui/manga/page-img.tsx'), 'utf8');
     expect(src).toContain('pageRelayUrl(p)');
     expect(src).toMatch(/crossOrigin=\{relayed && src === relayed \? 'anonymous' : undefined\}/);
-    expect(src).toMatch(/onError=\{\(\) => \{\s*(?:if \(relayed && src === relayed\) relayFailed\(\);\s*)?if \(!tried\.current && p\.url\) void viaCore\(\);/);
+    // (After the strip loader's own lines: a request it took back is no failure; a failed one frees its slot.)
+    expect(src).toMatch(/onError=\{\(e?\) => \{\s*(?:\/\/[^\n]*\s*if \(droppedRef\.current\) return;\s*stripLoaded\([^;]*\);\s*)?(?:if \(relayed && src === relayed\) relayFailed\(\);\s*)?if \(!tried\.current && p\.url\) void viaCore\(\);/);
   });
 });
 

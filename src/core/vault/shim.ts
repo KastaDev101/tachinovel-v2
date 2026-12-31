@@ -58,6 +58,11 @@ export interface VaultShim {
   /** At launch (UI launches only). */
   start(): void;
   foreground(): void;
+  /**
+   * The server's AltServer renewer (GET /v1/altserver/status, src/core/signing.ts): its JSON body, or null when not
+   * paired (nothing is loaded then) or it didn't answer. The token goes to the paired server only, like every call.
+   */
+  altserverStatus(): Promise<unknown>;
 }
 
 const SYNC_DELAY = { library: 5_000, progress: 60_000, downloads: 30_000 } as const;
@@ -225,6 +230,11 @@ export function createVaultShim(d: VaultShimDeps): VaultShim {
     },
     foreground: () => {
       void whenPaired().then((s) => s?.foreground());
+    },
+    altserverStatus: async () => {
+      // The pairing file, not paired(): right after launch the service exists but hasn't read its state yet.
+      const s = d.local.exists(STATE) ? await get().catch(() => null) : null;
+      return s ? s.client.call<unknown>('GET', '/v1/altserver/status', { fast: true }).catch(() => null) : null;
     },
   };
 }

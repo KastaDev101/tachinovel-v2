@@ -25,7 +25,7 @@ interface NovelPageLite {
 }
 
 /** `siteHttp`: the galleries ask the synthetic web on every site call (fake-gallery.ts; tools/time-taps.ts). */
-export async function seedStore(core: CoreHarness, web: FakeWeb, opts?: { siteHttp?: boolean }): Promise<void> {
+export async function seedStore(core: CoreHarness, web: FakeWeb, opts?: { siteHttp?: boolean; distinctCovers?: boolean }): Promise<void> {
   // The clock only moves forward (rate limiters and caches compare timestamps).
   let last = 0;
   const at = (t: number): void => {

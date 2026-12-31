@@ -21,6 +21,7 @@ import { visibleSources } from './source-groups.ts';
 import { countNew as countNewSince } from './updates-badge.ts';
 import { freshKeys } from '../shell/new-chapters.ts';
 import { activeSection, mangaTab } from '../shell/sections.ts';
+import { healHidden, healObserve, registerHealSection } from '../heal/state.ts';
 import { demoChosen, DEMO_KEY, mangaDemo, mangaLibrary, mangaSources, mangaUnreadUpdates, mangaVersion } from './state.ts';
 import type { MangaLibrary, MangaPageImage, MangaSource, MangaUpdate } from './types.ts';
 
@@ -39,7 +40,15 @@ async function demoCall<T>(method: string, args?: unknown): Promise<T> {
 }
 
 export async function mangaCall<T>(method: string, args?: unknown): Promise<T> {
-  const r = await answer<T>(method, args);
+  let r: T;
+  try {
+    r = await answer<T>(method, args);
+  } catch (err) {
+    // Self-healing sources (src/ui/heal): every source call's outcome, demo and core alike.
+    healObserve(method, args, err ?? new Error('failed'));
+    throw err;
+  }
+  healObserve(method, args, null);
   if (method === 'manga.migrate') afterMigrate(args);
   return r;
 }
@@ -117,7 +126,24 @@ export const loadMangaSourceSwitches = switches.load;
  * The sources Browse, search and genres merge: installed and turned on; 18+ sources only with Settings › Manhwa ›
  * Show 18+ Titles on. `null` while the list loads.
  */
-export const mangaEnabledSources = computed(() => (mangaSources.value ? visibleSources(mangaSources.value, mangaDisabled.value, mangaPrefs.value.adult) : null));
+export const mangaEnabledSources = computed(() => {
+  if (!mangaSources.value) return null;
+  // Sources self-healing found broken (src/ui/heal) stay out until a quiet re-test finds them working again.
+  const broken = healHidden.value.manga;
+  const on = visibleSources(mangaSources.value, mangaDisabled.value, mangaPrefs.value.adult);
+  return broken.length ? on.filter((s) => !broken.includes(s.id)) : on;
+});
+
+// Self-healing reaches Manhwa through its own call (the demo or the core) and its source lists. The unfiltered list
+// (installed, on, 18+ as set): the engine re-tests broken sources and searches the others when moving a series.
+registerHealSection('manga', {
+  call: (method, args) => mangaCall(method, args),
+  sources: async () => {
+    const all = mangaSources.peek() ?? (await loadMangaSources().catch(() => null));
+    return { all, on: all ? visibleSources(all, mangaDisabled.peek(), mangaPrefs.peek().adult) : null };
+  },
+  changed: () => mangaChanged(),
+});
 
 export type TrialVerdict = 'keep' | 'drop';
 

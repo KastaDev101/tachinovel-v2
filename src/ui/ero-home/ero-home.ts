@@ -64,6 +64,15 @@ import { eroListsScript } from '../ero-lists/lazy.ts';
 import { eroTasteScript } from '../ero-taste/lazy.ts';
 import { isLiked, leanFeed, onLikes, tasteReady } from '../media/likes.ts';
 import { onNetRefreshed } from '../net-refreshed.ts';
+import { pressWarm, pressWarmCancel } from '../tile-prefetch.ts';
+import { healHidden } from '../heal/state.ts';
+
+/** The sources ERO › Home draws: without those self-healing found broken (src/ui/heal) until they work again. */
+function homeSourcesNow(): readonly MediaSourceInfo[] | null {
+  const list = gallerySources();
+  const broken = healHidden.peek().ero;
+  return list && broken.length ? list.filter((s) => !broken.includes(s.id)) : list;
+}
 
 export const HOME_TYPES: { id: HomeType; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -327,7 +336,7 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     const mine = ++gen;
     stopGrid?.();
     stopGrid = null;
-    const list = gallerySources();
+    const list = homeSourcesNow();
     if (list === null) {
       body.innerHTML = skeleton();
       sub.textContent = '';
@@ -853,6 +862,7 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
   const cancelHold = (): void => {
     clearTimeout(holdTimer);
     holdTimer = 0;
+    pressWarmCancel();
     held?.classList.remove('is-held');
     held = null;
   };
@@ -863,6 +873,9 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     held = tl;
     startX = ev.clientX;
     startY = ev.clientY;
+    // A finger that stays put a moment is a tap or a hold: the post's page and video start on their way.
+    const pressed = items[Number(tl.dataset.ehidx)];
+    if (pressed) pressWarm(pressed.source.id, pressed.post.id, pressed.post.hasVideo);
     holdTimer = window.setTimeout(() => {
       holdTimer = 0;
       const it = items[Number(tl.dataset.ehidx)];
@@ -900,7 +913,7 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
   // ---- keeping current --------------------------------------------------------------------------------------------
   window.addEventListener(MEDIA_SOURCES_CHANGED, () => {
     if (!el.isConnected) return;
-    const list = gallerySources();
+    const list = homeSourcesNow();
     if (list && sourcesKey(list) === lastKey && body.childElementCount) return;
     render();
   });
@@ -960,7 +973,7 @@ export function mountEroHome(el: HTMLElement, openSettings: () => void): void {
     unpark,
     shown() {
       unpark();
-      const list = gallerySources();
+      const list = homeSourcesNow();
       // A Home Feed switch (or any source change) made while the Home was away redraws it.
       if (!body.childElementCount || !sources.length || (list && sourcesKey(list) !== lastKey)) return render();
       if (staleLocal) {

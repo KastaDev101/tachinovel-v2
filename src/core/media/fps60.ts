@@ -19,6 +19,14 @@
  * download of the same post is in the download queue. App builds without the native members: the feature says it needs
  * the next app build (nothing is queued, nothing crashes).
  *
+ * RECHECK ONLY (`recheck`, driven by fps60-auto.ts: Upgrade Saved Videos to 60 fps Automatically): steps 1-2 for one
+ * saved video, never a copy made, never while a job runs; it holds the same one-at-a-time slot, so a job and a recheck
+ * never overlap. Its video is kept in the file (`checking`) while it runs, so a swap cut off by the app ending is put
+ * right at the next start like a job's.
+ *
+ * The swap keeps the old file aside (.<name>.f60old) until the new one, in its place, measures 50+ fps at the same or
+ * a larger size again; a worse measure puts the old one back.
+ *
  * Pure apart from its deps (the core's handler table, the native downloader, the downloads folder, timers): the tests run
  * it in Node (tests/fps60.test.ts); core-runners.ts wires it.
  */
@@ -37,6 +45,16 @@ export const AUTO_MAX_FPS = 31;
 export const UPGRADE_BELOW = 50;
 /** A site copy at this frame rate or more counts as a real high-frame-rate copy. */
 export const REAL_MIN_FPS = 50;
+/** "60 fps" (a 59.94 stream counts): what a saved 50-59 fps video must be offered before it is downloaded again. */
+export const SIXTY_FPS = 59.9;
+
+/**
+ * The frame rate a replacement must have for a video saved at `saved` fps: under 50 → 50 or more (a real
+ * high-frame-rate copy); 50-59 → 60 (owner: "at least 60 fps"; another 50 fps copy is never fetched).
+ */
+export function minFpsFor(saved: number | undefined): number {
+  return typeof saved === 'number' && saved >= REAL_MIN_FPS ? SIXTY_FPS : REAL_MIN_FPS;
+}
 /** A waiting job (charger, heat, busy) is tried again after this. */
 export const WAIT_RETRY_MS = 3 * 60_000;
 /** The running copy's progress is read this often. */
@@ -74,9 +92,31 @@ interface QueueFile {
   failed: number;
   /** This iPhone can't make copies (native UNSUPPORTED or caps): why. */
   unsupported?: string;
+  /** The video a recheck is on (its swap is put right at the next start if the app ended mid-way). */
+  checking?: { id: string; name: string };
 }
 
 export type Fps60Step = 'check' | 'download' | 'convert';
+
+/** How a recheck ended: upgraded (replaced by the site's copy), none (no better copy), error (try again later), busy (a job runs: not now), skip (in line, or already 50+ fps), gone (removed). */
+export type RecheckOutcome = 'upgraded' | 'none' | 'error' | 'busy' | 'skip' | 'gone';
+
+/** Why the automatic recheck waits (fps60-auto.ts). */
+export type Fps60AutoWait = 'off' | 'background' | 'network' | 'downloads' | 'active';
+
+/** Upgrade Saved Videos to 60 fps Automatically (fps60-auto.ts), as Settings › ERO shows it. */
+export interface Fps60AutoStatus {
+  on: boolean;
+  /** Saved videos replaced by the site's 60 fps copy so far. */
+  upgraded: number;
+  /** When the last one was. */
+  lastAt?: number;
+  /** A check runs now. */
+  checking: boolean;
+  /** Saved videos under 60 fps due for a check (as of the last look). */
+  due: number;
+  wait?: Fps60AutoWait;
+}
 
 export interface Fps60Status {
   /** The app build has the copy maker (fps60Convert). */
@@ -96,12 +136,24 @@ export interface Fps60Status {
   wait?: Fps60Wait;
   /** Why the feature can't run here (needs the next build / this iPhone can't). */
   why?: string;
+  /** The automatic recheck is on one saved video (not a job: never counted in `waiting`). */
+  rechecking?: { id: string; name: string; step: 'check' | 'download'; done: number };
+  /** Upgrade Saved Videos to 60 fps Automatically (added by core-runners.ts). */
+  auto?: Fps60AutoStatus;
 }
 
 /** The downloads folder, for the swap after a re-download (paths are plain ids and names). */
 export interface Fps60Folder {
-  /** Puts `tempId/name` in place of `id/name`; the old file goes only once the new one is there. Throws on failure. */
-  replace(tempId: string, id: string, name: string): void;
+  /**
+   * Puts `tempId/name` in place of `id/name`; the old file goes only once the new one is there. Throws on failure (the
+   * old file back in place). `keepOld`: the old file stays aside until dropOld (the new one measured right) or
+   * restoreOld (it didn't).
+   */
+  replace(tempId: string, id: string, name: string, keepOld?: boolean): void;
+  /** The old file kept aside by replace(…, true) is deleted. */
+  dropOld(id: string, name: string): void;
+  /** The old file kept aside by replace(…, true) goes back in place of the new one. */
+  restoreOld(id: string, name: string): void;
   /** Deletes a whole side folder (never a download's own: callers pass f60- ids only). */
   removeFolder(id: string): void;
   /** Every folder name in the downloads folder. */
@@ -191,20 +243,21 @@ export interface BetterCopy {
  * takes the stream's top version (most pixels, then frame rate): when that one is the pick (or as big and 50+ fps) the
  * stream address goes; otherwise the pick's own playlist goes, unless its sound is a separate rendition (silent alone).
  */
-export function pickHlsRung(stream: Pick<MediaStream, 'url' | 'variants'>, saved: { width?: number; height?: number }): { url: string; rung: HlsRung } | null {
+export function pickHlsRung(stream: Pick<MediaStream, 'url' | 'variants'>, saved: { width?: number; height?: number }, minFps = REAL_MIN_FPS): { url: string; rung: HlsRung } | null {
   const rungs = stream.variants ?? [];
   const floor = (saved.width ?? 0) * (saved.height ?? 0);
-  const good = rungs.filter((r) => (r.fps ?? 0) >= REAL_MIN_FPS && pixelsOf(r) > 0 && pixelsOf(r) >= floor && playableCodecs(r.codecs));
+  // A version whose FRAME-RATE the playlist doesn't list never counts (its rate can't be known before downloading).
+  const good = rungs.filter((r) => (r.fps ?? 0) >= minFps && pixelsOf(r) > 0 && pixelsOf(r) >= floor && playableCodecs(r.codecs));
   const pick = topRung(good);
   if (!pick) return null;
   const top = topRung(rungs);
-  if (top && (top === pick || (pixelsOf(top) === pixelsOf(pick) && (top.fps ?? 0) >= REAL_MIN_FPS))) return { url: stream.url, rung: pick };
+  if (top && (top === pick || (pixelsOf(top) === pixelsOf(pick) && (top.fps ?? 0) >= minFps))) return { url: stream.url, rung: pick };
   return pick.separateAudio ? null : { url: pick.url, rung: pick };
 }
 
 /** Measured facts that are a real upgrade over `saved`: 50+ fps at the same or a larger size. */
-export function isRealUpgrade(m: VideoFacts | null | undefined, saved: { width?: number; height?: number }): boolean {
-  if (!m || !(m.width > 0) || !(m.height > 0) || !((m.fps ?? 0) >= REAL_MIN_FPS)) return false;
+export function isRealUpgrade(m: VideoFacts | null | undefined, saved: { width?: number; height?: number }, minFps = REAL_MIN_FPS): boolean {
+  if (!m || !(m.width > 0) || !(m.height > 0) || !((m.fps ?? 0) >= minFps)) return false;
   return m.width * m.height >= (saved.width ?? 0) * (saved.height ?? 0);
 }
 
@@ -247,6 +300,8 @@ interface Running {
   stopped: boolean;
   /** Its re-download's side folder, while one runs. */
   tempId?: string;
+  /** An automatic recheck (`recheck`), not a job in the line. */
+  recheck?: boolean;
 }
 
 export function createFps60Queue(d: Fps60Deps) {
@@ -306,6 +361,7 @@ export function createFps60Queue(d: Fps60Deps) {
               done: typeof o.done === 'number' && o.done >= 0 ? o.done : 0,
               failed: typeof o.failed === 'number' && o.failed >= 0 ? o.failed : 0,
               ...(typeof o.unsupported === 'string' && o.unsupported ? { unsupported: o.unsupported } : {}),
+              ...(isObj(o.checking) && plainId(o.checking.id) && plainName(o.checking.name) ? { checking: { id: o.checking.id, name: o.checking.name } } : {}),
             };
           }
         } catch {
@@ -320,12 +376,23 @@ export function createFps60Queue(d: Fps60Deps) {
           if (!n.startsWith(TEMP_PREFIX) || active.has(n)) continue;
           try {
             // A swap may have been cut off between its two moves: the job is still in line, its old file is put back.
-            for (const j of file.jobs) if (tempIdFor(j.id) === n) d.folder.recover(j.id, j.name);
+            for (const j of [...file.jobs, ...(file.checking ? [file.checking] : [])]) if (tempIdFor(j.id) === n) d.folder.recover(j.id, j.name);
             d.folder.removeFolder(n);
           } catch {
             // tried again next launch
           }
         }
+      }
+      // A recheck cut off by the app ending: its side folder (above) is gone, the old file is back if it had to be.
+      if (file.checking) {
+        const c = file.checking;
+        try {
+          d.folder?.recover(c.id, c.name);
+        } catch {
+          // a hidden leftover beside the download
+        }
+        delete file.checking;
+        void writeNow();
       }
       if (d.native && !file.unsupported) {
         caps = await d.native.caps().catch(() => null);
@@ -344,13 +411,17 @@ export function createFps60Queue(d: Fps60Deps) {
   const status = (): Fps60Status => {
     const available = d.native !== null;
     const supported = available && !file.unsupported;
+    // A recheck holds the slot but isn't a job: the line's own status reads as if nothing ran.
+    const job = running && !running.recheck ? running : null;
     const head = file.jobs.find((j) => j !== running?.job);
-    const wait = !running && head ? (head.wait ?? (d.downloading(head.id) ? 'download' : undefined)) : undefined;
+    const wait = !job && head ? (head.wait ?? (d.downloading(head.id) ? 'download' : undefined)) : undefined;
+    const rc = running?.recheck ? running : null;
     return {
       available,
       supported,
       on: settingOn,
-      ...(running ? { running: { id: running.job.id, name: running.job.name, title: running.title, step: running.step, done: running.done } } : {}),
+      ...(job ? { running: { id: job.job.id, name: job.job.name, title: job.title, step: job.step, done: job.done } } : {}),
+      ...(rc ? { rechecking: { id: rc.job.id, name: rc.job.name, step: rc.step === 'download' ? 'download' : 'check', done: rc.done } } : {}),
       waiting: file.jobs.filter((j) => j !== running?.job).length,
       queued: file.jobs.map((j) => `${j.id}/${j.name}`),
       done: file.done,
@@ -405,21 +476,26 @@ export function createFps60Queue(d: Fps60Deps) {
     if (!s?.url) return null;
     const saved = { ...(f.width ? { width: f.width } : {}), ...(f.height ? { height: f.height } : {}) };
     if (s.type === 'hls') {
-      const pick = pickHlsRung(s, saved);
+      const pick = pickHlsRung(s, saved, minFpsFor(f.fps));
       if (!pick) return null;
       return { url: pick.url, headers: s.headers ?? {}, hls: true, fps: pick.rung.fps ?? REAL_MIN_FPS, ...(pick.rung.width ? { width: pick.rung.width, height: pick.rung.height } : {}) };
     }
     if (!d.native?.remoteInfo) return null;
     const info = await d.native.remoteInfo(s.url, s.headers ?? {});
-    if (!isRealUpgrade(info, saved) || !info) return null;
+    // A plain file: its rate is read from its first bytes before anything is downloaded; unknown = left alone.
+    if (!isRealUpgrade(info, saved, minFpsFor(f.fps)) || !info) return null;
     return { url: s.url, headers: s.headers ?? {}, hls: false, ...(s.retag ? { retag: true } : {}), fps: info.fps ?? REAL_MIN_FPS, width: info.width, height: info.height };
   };
 
-  /** Step 2: the better copy downloaded beside the old one, measured, swapped in. True when the file was replaced. */
-  const redownload = async (r: Running, entry: DownloadEntry, f: DownloadFile, better: BetterCopy): Promise<boolean> => {
+  /**
+   * Step 2: the better copy downloaded beside the old one, measured, swapped in, measured again in place (the old file
+   * kept aside until then). 'replaced'; 'failed' (didn't download or couldn't be put in place: worth another try later);
+   * 'worse' (it measured below the old one: the old file stays).
+   */
+  const redownload = async (r: Running, entry: DownloadEntry, f: DownloadFile, better: BetterCopy): Promise<'replaced' | 'failed' | 'worse'> => {
     const t = d.transfers;
     const folder = d.folder;
-    if (!t || !folder) return false;
+    if (!t || !folder) return 'failed';
     const tempId = tempIdFor(entry.id);
     r.step = 'download';
     r.done = 0;
@@ -440,7 +516,8 @@ export function createFps60Queue(d: Fps60Deps) {
         {
           id: tempId,
           files: [{ url: better.url, headers: better.headers, name: f.name, ...(better.hls ? { hls: true } : {}), ...(better.retag ? { retag: true } : {}) }],
-          cellular: d.cellularOk(),
+          // An automatic recheck is Wi-Fi only, whatever the download line allows (it never moves on to cellular).
+          cellular: r.recheck ? false : d.cellularOk(),
           parallel: Math.min(4, connections),
           site: `media:${entry.sourceId}`,
           connections,
@@ -455,8 +532,8 @@ export function createFps60Queue(d: Fps60Deps) {
     } catch (err) {
       drop();
       if (r.stopped) throw new Stop();
-      d.log('warn', `60 fps copies: the site's ${better.fps} fps copy of ${entry.id}/${f.name} didn't download (${messageOf(err)}); making one instead`);
-      return false;
+      d.log('warn', `60 fps copies: the site's ${better.fps} fps copy of ${entry.id}/${f.name} didn't download (${messageOf(err)}); the old file is kept`);
+      return 'failed';
     }
     if (r.stopped) {
       drop();
@@ -465,22 +542,40 @@ export function createFps60Queue(d: Fps60Deps) {
     const saved = res.files.find((x) => x.name === f.name);
     const m = saved && t.videoInfo ? await t.videoInfo(tempId, f.name).catch(() => null) : null;
     const was = { ...(f.width ? { width: f.width } : {}), ...(f.height ? { height: f.height } : {}) };
-    if (!saved || !isRealUpgrade(m, was)) {
+    const min = minFpsFor(f.fps);
+    if (!saved || !isRealUpgrade(m, was, min)) {
       drop();
       d.log('warn', `60 fps copies: the site's copy of ${entry.id}/${f.name} measured ${m ? `${m.width}x${m.height} at ${m.fps ?? '?'} fps` : 'nothing'}: the old file is kept`);
-      return false;
+      return saved ? 'worse' : 'failed';
     }
     try {
-      folder.replace(tempId, entry.id, f.name);
+      folder.replace(tempId, entry.id, f.name, true);
     } catch (err) {
       drop();
       d.log('warn', `60 fps copies: the site's copy of ${entry.id}/${f.name} couldn't be put in place (${messageOf(err)}); the old file is kept`);
-      return false;
+      return 'failed';
+    }
+    // Measured again where it now is: only then does the old file go.
+    const placed = t.videoInfo ? await t.videoInfo(entry.id, f.name).catch(() => null) : null;
+    if (!isRealUpgrade(placed, was, min)) {
+      try {
+        folder.restoreOld(entry.id, f.name);
+      } catch (err) {
+        d.log('warn', `60 fps copies: the old file of ${entry.id}/${f.name} couldn't be put back (${messageOf(err)})`);
+      }
+      drop();
+      d.log('warn', `60 fps copies: the site's copy of ${entry.id}/${f.name} didn't measure right in place: the old file is back`);
+      return 'worse';
+    }
+    try {
+      folder.dropOld(entry.id, f.name);
+    } catch {
+      // a hidden leftover; the new file is in place
     }
     drop();
-    await remeasure(entry.id, f.name, { bytes: saved.bytes, made60: false, ...(m ? { fallback: m } : {}) });
-    d.log('info', `60 fps copies: ${entry.id}/${f.name} replaced by the site's own ${Math.round(m?.fps ?? better.fps)} fps copy`);
-    return true;
+    await remeasure(entry.id, f.name, { bytes: saved.bytes, made60: false, ...(placed ? { fallback: placed } : {}) });
+    d.log('info', `60 fps copies: ${entry.id}/${f.name} replaced by the site's own ${Math.round(placed?.fps ?? m?.fps ?? better.fps)} fps copy`);
+    return 'replaced';
   };
 
   /** Ends the running job and takes it out of the line. */
@@ -521,7 +616,7 @@ export function createFps60Queue(d: Fps60Deps) {
         d.log('warn', `60 fps copies: the source of ${entry.id} didn't answer (${messageOf(err)}); making a copy instead`);
       }
       if (run.stopped) throw new Stop();
-      if (better && (await redownload(run, entry, f, better))) return finish(job, 'done');
+      if (better && (await redownload(run, entry, f, better)) === 'replaced') return finish(job, 'done');
       if (clean) job.checked = d.now();
     }
     // 3: made on this iPhone.
@@ -693,6 +788,53 @@ export function createFps60Queue(d: Fps60Deps) {
       if (!on) file.jobs = file.jobs.filter((j) => !j.auto || j === running?.job);
       changed();
     },
+    /**
+     * The automatic recheck (fps60-auto.ts): steps 1-2 for one saved video, in the line's one slot (never beside a
+     * job), never a copy made. The caller decides when (Wi-Fi, app open, idle); this decides only whether it can.
+     */
+    async recheck(item: { id: string; name: string }): Promise<RecheckOutcome> {
+      await load();
+      if (pumping || running) return 'busy';
+      if (!plainId(item.id) || !plainName(item.name)) return 'gone';
+      if (file.jobs.some((j) => j.id === item.id && j.name === item.name)) return 'skip';
+      if (!d.transfers || !d.folder) return 'skip';
+      if (d.downloading(item.id)) return 'busy';
+      const run: Running = { job: { id: item.id, name: item.name, added: d.now() }, step: 'check', done: 0, title: '', stopped: false, recheck: true };
+      running = run;
+      file.checking = { id: item.id, name: item.name };
+      d.busy(true);
+      try {
+        const entry = await entryOf(item.id);
+        const f = entry?.files.find((x) => x.name === item.name && x.kind === 'video');
+        if (!entry || !f || run.stopped) return 'gone';
+        if (f.made60 === true || (typeof f.fps === 'number' && f.fps >= SIXTY_FPS)) return 'skip';
+        run.title = entry.post.title;
+        changed();
+        let better: BetterCopy | null;
+        try {
+          better = await findBetter(entry, f);
+        } catch (err) {
+          if (run.stopped) return 'gone';
+          d.log('warn', `60 fps copies: the source of ${entry.id} didn't answer the recheck (${messageOf(err)})`);
+          return 'error';
+        }
+        if (run.stopped) return 'gone';
+        if (!better) return 'none';
+        const r = await redownload(run, entry, f, better);
+        return r === 'replaced' ? 'upgraded' : r === 'failed' ? 'error' : 'none';
+      } catch (err) {
+        if (err instanceof Stop) return 'gone';
+        d.log('warn', `60 fps copies: the recheck of ${item.id}/${item.name} ended (${messageOf(err)})`);
+        return 'error';
+      } finally {
+        if (running === run) running = null;
+        delete file.checking;
+        d.busy(false);
+        changed();
+        // Jobs that waited for the slot go now.
+        pump();
+      }
+    },
     /** Power or network changed, the app came back, a download ended: waiting jobs look again now. */
     poke(): void {
       if (!loaded) return;
@@ -718,7 +860,7 @@ export function fps60Folder(fs: NativeFs, localRoot: string): Fps60Folder {
     return name === undefined ? `${root}/${id}` : `${root}/${id}/${name}`;
   };
   return {
-    replace(tempId, id, name) {
+    replace(tempId, id, name, keepOld) {
       const src = at(tempId, name);
       const dest = at(id, name);
       const aside = at(id, `.${name}.f60old`);
@@ -733,13 +875,24 @@ export function fps60Folder(fs: NativeFs, localRoot: string): Fps60Folder {
         if (had) fs.move(aside, dest);
         throw err;
       }
-      if (had) {
+      if (had && !keepOld) {
         try {
           fs.remove(aside);
         } catch {
           // a hidden leftover; the new file is in place
         }
       }
+    },
+    dropOld(id, name) {
+      const aside = at(id, `.${name}.f60old`);
+      if (fs.exists(aside)) fs.remove(aside);
+    },
+    restoreOld(id, name) {
+      const dest = at(id, name);
+      const aside = at(id, `.${name}.f60old`);
+      if (!fs.exists(aside)) return;
+      if (fs.exists(dest)) fs.remove(dest);
+      fs.move(aside, dest);
     },
     recover(id, name) {
       const dest = at(id, name);

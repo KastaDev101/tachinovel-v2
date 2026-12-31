@@ -22,6 +22,9 @@
  * indicator or LIVE badge (MainViewController.swift).
  * Scrolling speed (docs/perf/2026-12-11/manhwa-reader.md): the strip's pages don't re-render on page turns (Memo), the
  * page being read is found by a binary search, pages decode ahead and far pages give up their bitmaps (page-img.tsx).
+ * Loading (docs/perf/2026-12-31/loading.md): the strip's pages load in reading order, deeper while flinging
+ * (strip-loader.ts); the next chapter's page list is read from 30 % of a chapter, and on Wi-Fi the next chapter joins
+ * the strip as far ahead as pages load, so its first pages are on their way before the end comes into view.
  */
 import { Component, type ComponentChildren, type VNode } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -47,6 +50,7 @@ import { makeSpreads, noteShape, shapeEstimate, tapZone, webOnlyChapter } from '
 import type { MangaChapter, MangaDetails, MangaPageImage } from './types.ts';
 import { needsVerify, verifyThen } from './verify.ts';
 import { trackStill, whenStill } from '../scroll-still.ts';
+import { aheadScreens, setStripMinPages, stripShifted, stripSpeed } from './strip-loader.ts';
 
 interface Loaded {
   chapter: MangaChapter;
@@ -133,6 +137,8 @@ function shiftScroll(sc: HTMLElement, d: number): void {
   const want = from + d + (c && c.at === from ? c.v : 0);
   sc.scrollTop = want;
   scrollCarry.set(sc, { at: sc.scrollTop, v: want - sc.scrollTop });
+  // Not the reader's own movement: the strip's loader doesn't count it as speed or direction.
+  stripShifted(sc, sc.scrollTop - from);
 }
 
 /**
@@ -363,18 +369,23 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   // ---------- preload ----------
   useEffect(() => {
     if (!curLoaded) return;
+    // Webtoon: the strip's loader asks for at least this many pages past the screen (in order, a few at a time).
+    if (!paged) {
+      if (scroller.current) setStripMinPages(scroller.current, prefs.preload);
+      return;
+    }
     // The same address (and CORS mode) the page's own <img> uses, so WebKit's cache serves it: the native relay on
     // the phone; pages needing headers off the phone load through the core, so a plain preload would only waste a request.
     warmPages(curLoaded.pages.slice(cur.page + 1, cur.page + 1 + prefs.preload));
-  }, [curLoaded, cur.page, prefs.preload]);
+  }, [curLoaded, cur.page, prefs.preload, paged]);
 
   // ---------- next chapter, before it is asked for ----------
-  // Halfway through a chapter: the next one's page list is read at the lowest priority (core net/prefetch.ts, only
-  // while the source is idle) so it opens at once; on Wi-Fi its first images are warmed too.
+  // 30 % into a chapter: the next one's page list is read at the lowest priority (core net/prefetch.ts, only while
+  // the source is idle) so it opens or joins at once; on Wi-Fi its first images are warmed too.
   const warmedNext = useRef('');
   useEffect(() => {
     if (!curLoaded || !nextCh || nextCh.locked || nextCh.downloaded || warmedNext.current === nextCh.key) return;
-    if (cur.page + 1 < Math.ceil(pageCount / 2)) return;
+    if (cur.page + 1 < Math.ceil(pageCount * 0.3)) return;
     const level = prefetchLevel();
     if (level === 'none') return;
     warmedNext.current = nextCh.key;
@@ -428,7 +439,11 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
         const last = loaded[loaded.length - 1];
         if (last && last.pages.length && hit?.dataset['chapter'] === last.chapter.key) setCur({ chapterKey: last.chapter.key, page: last.pages.length - 1 });
       }
-      if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < sc.clientHeight * 2) void appendNext();
+      // The next chapter joins 2 screens before the strip's end; on Wi-Fi as far ahead as the loader reads (4-6
+      // screens), so its first pages are on their way before the end comes into view (only while the strip holds at
+      // most 3 chapters: the far one drops out as before).
+      const join = loaded.length <= 3 && prefetchLevel() === 'full' ? Math.min(6, aheadScreens(stripSpeed(sc), sc.clientHeight)) : 2;
+      if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < sc.clientHeight * join) void appendNext();
     });
   }
 

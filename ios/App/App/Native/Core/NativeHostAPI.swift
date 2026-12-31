@@ -184,6 +184,9 @@ final class NativeHostAPI {
             WasmProbe.run { json in api.reply(callback, error: nil, result: json) }
         }
         set(obj, "wasmProbe", fn(wasmProbe))
+        // When this install's signing runs out, and the one reminder a day before (NativeHostAPI+Signing.swift).
+        set(obj, "appSigning", appSigningFunction())
+        set(obj, "signingReminder", signingReminderFunction())
         return obj
     }
 
@@ -393,8 +396,9 @@ final class NativeHostAPI {
                 }
             }
         }
+        // Web pages, and AltStore itself (the app-signing banner's Open AltStore: core app.openAltStore).
         let openUrl: @convention(block) (String) -> Void = { s in
-            guard let url = URL(string: s), url.scheme == "https" || url.scheme == "http" else { return }
+            guard let url = URL(string: s), url.scheme == "https" || url.scheme == "http" || s == "altstore://" else { return }
             DispatchQueue.main.async { UIApplication.shared.open(url) }
         }
         let symbol: @convention(block) (String, Double) -> JSVal = { name, size in

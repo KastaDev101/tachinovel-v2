@@ -52,10 +52,12 @@ import type { AnimeService } from './anime/service.ts';
 import type { AnimeHostLib } from './lazy/anime-host.ts';
 import type { VaultHostLib } from './lazy/vault-host.ts';
 import { createVaultShim, type VaultShim } from './vault/shim.ts';
+import { createSigningCalls } from './signing.ts';
 import { animeWireError } from './anime/wire.ts';
 import { readExtras, restoredList, withExtras, type BackupExtras } from './backup-extras.ts';
 import { ALL_BACKUP_UI_KEYS } from './backup/ui-keys.ts';
 import { SourceSwitches } from './source-switches.ts';
+import { HealStore, seriesGoneError } from './heal/store.ts';
 import { TrialVerdicts, type TrialVerdict } from './trial-verdicts.ts';
 import { BrowseTabs, type BrowseTab, type TabOverrides } from './browse-tabs.ts';
 import { type FollowEntry, type GenresResult, type HistoryEntry, type MediaHostLib, type MediaListPage, type ListPage, type MixPage, type MixPart, type MediaPrefs, type SavedEntry, type HiddenEntry, type DownloadEntry, type EnhanceCleanup, MediaService, type MediaSourceInfo, type HomeFeedPage, type HomeFollow, type HomeWatch } from './media/service.ts';
@@ -64,7 +66,8 @@ import { HttpCache } from './net/http-cache.ts';
 import { StoredRateMemory } from './net/rate-memory.ts';
 import { ResultCache } from './net/result-cache.ts';
 import { Prefetcher } from './net/prefetch.ts';
-import { ChallengeGate } from './media/rate.ts';
+import { ChallengeGate, RateGroup } from './media/rate.ts';
+import { META_RATE, MetaService } from './meta/service.ts';
 import type { RoundRobinResult } from './updates/round-robin.ts';
 import {
   afterNovelRun,
@@ -883,12 +886,32 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   // Manhwa / Anime update checks (src/core/updates/section-updates.ts): one runner for the pull-to-refresh and the
   // background run; the sources turned off and the ongoing-only setting apply to both.
   const sectionUpdates = new SectionUpdateStore({ synced: platform.synced, local: platform.local });
-  const sectionRunOpts = async (section: UpdateSection): Promise<{ disabled: ReadonlySet<string>; ongoingOnly: boolean; skip: UpdateSkipRules }> => {
+  // Self-healing sources (src/core/heal, src/ui/heal): sources the app found broken are skipped by the update checks
+  // until they work again; series a check found gone are handed to the UI, which moves them to another source.
+  const heal = new HealStore(platform.local);
+  // Web Novels: a library novel the update check found gone from its source (tools/v1-heal.ts patches v1 to say which).
+  (app.services.novels as unknown as { onSeriesGone?: (key: string, err: unknown) => void }).onSeriesGone = (ks, err) => {
+    const e = toBridgeError(err);
+    const at = ks.indexOf(':');
+    if (at <= 0 || !seriesGoneError(e)) return;
+    void heal.signal({ section: 'novels', sourceId: ks.slice(0, at), key: ks.slice(at + 1) }, platform.now()).catch(() => undefined);
+  };
+  const sectionRunOpts = async (
+    section: UpdateSection,
+  ): Promise<{ disabled: ReadonlySet<string>; ongoingOnly: boolean; skip: UpdateSkipRules; onUnitError?: (sourceId: string, key: string, err: unknown) => void }> => {
     const s = await sectionUpdates.settings(section);
+    const broken = section === 'manga' ? await heal.skipped('manga').catch(() => []) : [];
     return {
-      disabled: new Set(await (section === 'manga' ? mangaOff : animeOff).disabled()),
+      disabled: new Set([...(await (section === 'manga' ? mangaOff : animeOff).disabled()), ...broken]),
       ongoingOnly: s.ongoingOnly,
       skip: { skipUnstarted: s.skipUnstarted, skipUnread: s.skipUnread, skipCategories: s.skipCategories },
+      ...(section === 'manga'
+        ? {
+            onUnitError: (sourceId: string, key: string, err: unknown) => {
+              if (seriesGoneError(err)) void heal.signal({ section: 'manga', sourceId, key }, platform.now()).catch(() => undefined);
+            },
+          }
+        : {}),
     };
   };
   /** A finished check: round-robin state (+ the notification total for background runs). */
@@ -1068,6 +1091,17 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     });
     return { ch, paragraphs, blocks, script };
   }
+  /** v1's Web Novels update check, without the novels of sources self-healing found broken (no keys = the whole library). */
+  const updateCheckSkipping = async (args: unknown): Promise<{ newChapters: number }> => {
+    const check = v1['library.checkUpdates'] as (a: unknown) => Promise<{ newChapters: number }>;
+    const a = (args ?? {}) as { keys?: unknown };
+    const broken = a.keys === undefined ? await heal.skipped('novels').catch(() => []) : [];
+    if (!broken.length) return check(args);
+    const off = new Set(broken);
+    const lib = await (v1['library.list'] as () => Promise<{ key: string; pluginId: string }[]>)();
+    platform.log('info', `novels update check: ${broken.length} broken source(s) skipped`);
+    return check({ ...a, keys: lib.filter((e) => !off.has(e.pluginId)).map((e) => e.key) });
+  };
   const v2: { [K in keyof V2Methods]: (args: V2Methods[K]['args']) => Promise<V2Methods[K]['result']> } = {
     'v2.info': () =>
       Promise.resolve({
@@ -1156,7 +1190,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     },
     'updates.backgroundCheck': async (args) => {
       const budget = Math.max(1000, Math.min(args?.budgetMs ?? 25_000, 25_000));
-      const check = v1['library.checkUpdates'] as (a: unknown) => Promise<{ newChapters: number }>;
+      const check = updateCheckSkipping;
       const timedOut = platform.sleep(budget).then(() => null);
       // Manhwa and Anime alongside, stopping a moment before the budget so their files are written in time.
       const deadline = platform.now() + Math.max(500, budget - 1500);
@@ -1389,6 +1423,9 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     'manga.progress.get': (args) => mw(() => manga.progressGet(sid(args), args.key)),
     'manga.bookmarks.set': (args) => mw(() => manga.bookmarksSet(sid(args), args.key, args.chapterKeys, args.bookmarked === true)),
     'manga.migrate': (args) => mw(() => (personal(), manga.tracked(typeof args?.to?.sourceId === 'string' ? args.to.sourceId : '', 'user', () => manga.migrate(args)))),
+    'manga.migrateUndo': (args) => mw(() => (personal(), manga.migrateUndo(args))),
+    'manga.clearCheck': (args) => mw(() => manga.clearCheck(sid(args))),
+    'manga.probe': (args) => mw(() => manga.probe(sid(args))),
     'manga.history.list': (args) => mw(() => (personal(), manga.historyList(args?.limit))),
     'manga.history.remove': (args) => mw(() => (personal(), manga.historyRemove(args))),
     'manga.updates.list': (args) => mw(() => (personal(), manga.updatesList(args?.limit))),
@@ -1553,6 +1590,61 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     },
   };
   const table: Record<string, AnyHandler | undefined> = { ...v1, ...(v2 as unknown as Record<string, AnyHandler>), ...backupCalls };
+  // Self-healing sources (src/core/heal, src/ui/heal): the update checks' skip lists, the gone-series queue, and the
+  // hidden web view on a source's own page (cookies kept) before the UI ever asks for a visible site check.
+  const healCalls: Record<string, (args: never) => Promise<unknown>> = {
+    'library.checkUpdates': (args: unknown) => updateCheckSkipping(args),
+    'heal.skip.set': (args: { section?: unknown; ids?: unknown } | undefined) => heal.setSkipped(args?.section, args?.ids),
+    'heal.signals.take': () => heal.take(),
+    // A quiet re-test that never answers from a cache (a source that is down must not look fine).
+    'heal.probe': async (args: { section?: unknown; sourceId?: unknown } | undefined): Promise<{ ok: true }> => {
+      const id = typeof args?.sourceId === 'string' ? args.sourceId : '';
+      if (!id) throw Object.assign(new Error('sourceId is required'), { code: 'INVALID_ARGS' });
+      if (args?.section === 'ero') return (personal(), media.probe(id));
+      if (args?.section === 'manga') return mw(() => (personal(), manga.probe(id)));
+      // Web Novels: the plugin's first Popular page, straight from the site (not counted as the source being used).
+      await (await app.services.sources.adapter(id, 'background')).popular(1, { latest: false });
+      return { ok: true };
+    },
+    'heal.clearCheck': async (args: { section?: unknown; sourceId?: unknown } | undefined): Promise<{ ran: boolean }> => {
+      const id = typeof args?.sourceId === 'string' ? args.sourceId : '';
+      if (!id || !platform.browserFetch) return { ran: false };
+      let url: string | undefined;
+      if (args?.section === 'novels') url = app.services.sources.get(id)?.site;
+      else if (args?.section === 'ero' && __FLAVOR__ === 'personal') {
+        const site = (await media.sources()).find((s) => s.id === id)?.site;
+        const recent = mediaChallenge && Date.now() - mediaChallenge.at < 60 * 60_000 ? mediaChallenge.url : undefined;
+        const host = (u: string | undefined): string => /^https?:\/\/([^/?#]+)/i.exec(u ?? '')?.[1]?.toLowerCase() ?? '';
+        url = recent && site && host(recent) === host(site) ? recent : site;
+      } else if (args?.section === 'manga' && __FLAVOR__ === 'personal') return mw(() => manga.clearCheck(id));
+      if (!url || !/^https:\/\//i.test(url)) return { ran: false };
+      // Passed: the page answered and shows no check any more (its cookies are now the HTTP session's).
+      const ok = await platform.browserFetch(url, { settleMs: MANGA_COOKIE_SETTLE_MS }).then(
+        (r) => r.status < 400 && !challengeProvider({ status: r.status, headers: r.headers, body: r.body }),
+        () => false,
+      );
+      if (ok && args?.section === 'ero') mediaChallenge = null;
+      platform.log('info', `heal: hidden check for ${maskUrls(url)} ${ok ? 'passed' : 'still blocked'}`);
+      return { ran: ok };
+    },
+  };
+  Object.assign(table, healCalls);
+  // Top Rated lists and More Like This (src/core/meta, src/ui/recs): AniList, personal flavor only, a day's cache.
+  if (__FLAVOR__ === 'personal') {
+    const rate = new RateGroup(() => platform.now(), host.timers, { memory: net.memory, gate: net.gate });
+    rate.setHint(META_RATE);
+    const meta = new MetaService({
+      results: net.results,
+      rate,
+      post: async (url, body, headers, timeoutMs) => {
+        const r = await platform.http.request({ url, method: 'POST', headers: { 'User-Agent': IPHONE_SAFARI_UA, ...headers }, body, timeoutMs }).catch((err: unknown) => {
+          throw toNetworkError(err, url);
+        });
+        return { status: r.status, url: r.url, text: r.body, headers: r.headers };
+      },
+    });
+    Object.assign(table, meta.handlers());
+  }
   // The ERO, Manhwa and Anime queues run here (screen off too) when the native side lets the core drive its
   // downloaders; they start a moment after launch, each only when it has a queue.
   if (__FLAVOR__ === 'personal' && (transfers || animeNative)) {
@@ -1566,6 +1658,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       foreground,
       local: platform.local,
       folder: fps60Folder(host.fs, host.info.localRoot),
+      netLevel: () => net.level(),
       log: (level, message) => platform.log(level, message),
       now: () => platform.now(),
       mangaInUse: () => !dlIdle(),
@@ -1614,6 +1707,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
   }
   // App builds whose core can't drive the native downloaders: the page runs those queues.
   table['downloads.runner'] ??= () => Promise.resolve({ gallery: false, manga: false, anime: false });
+  // App signing (src/core/signing.ts): when the sideload stops opening, from the app's profile and the home server.
+  Object.assign(table, createSigningCalls({ host, server: vault ? () => vault.altserverStatus() : null, now: () => Date.now() }));
 
 
   async function handle(requestJson: string): Promise<string> {
@@ -1626,6 +1721,8 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
     const id = typeof env.id === 'number' ? env.id : 0;
     const fn = typeof env.method === 'string' ? table[env.method] : undefined;
     if (!fn) return fail(id, Object.assign(new Error(`Unknown method ${String(env.method)}`), { code: 'UNKNOWN_METHOD' }));
+    // Reading or playing now: the automatic 60 fps recheck holds back (media/fps60-auto.ts ACTIVE_METHODS).
+    runners?.acted(String(env.method));
     // An explicit refresh (pull to refresh, Refresh buttons): every cached page is asked again (with its validators,
     // so an unchanged page costs a 304), never answered from the short fresh window.
     const a = env.args as { refresh?: unknown; force?: unknown } | null | undefined;

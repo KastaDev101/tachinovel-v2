@@ -61,6 +61,8 @@ export function describeRoute(r: Route | V2Route): string {
     case 'mangaSources':
     case 'novelSources':
     case 'novelPopular':
+    case 'topRated':
+    case 'healNotes':
     case 'settingsNovels':
     case 'settingsManga':
     case 'settingsAnime':

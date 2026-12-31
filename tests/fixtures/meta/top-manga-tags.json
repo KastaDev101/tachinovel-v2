@@ -1,0 +1,51 @@
+{
+  "data": {
+    "Page": {
+      "pageInfo": { "hasNextPage": true },
+      "media": [
+        {
+          "id": 920001,
+          "title": { "romaji": "Hongnyeon-ui Daejangjangi", "english": "Crimson Blacksmith", "native": "홍련의 대장장이" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/manga/920001.png" },
+          "averageScore": 83,
+          "popularity": 18000,
+          "status": "RELEASING",
+          "countryOfOrigin": "KR",
+          "format": "MANGA",
+          "genres": ["Action", "Fantasy"],
+          "startDate": { "year": 2021 },
+          "isAdult": false
+        },
+        {
+          "id": 920101,
+          "title": { "romaji": "Majimak Sisulsa", "english": "The Last Necromancer", "native": "마지막 사령술사" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/manga/920101.png" },
+          "averageScore": 86,
+          "popularity": 21000,
+          "status": "RELEASING",
+          "countryOfOrigin": "KR",
+          "format": "MANGA",
+          "genres": ["Action", "Fantasy"],
+          "startDate": { "year": 2020 },
+          "isAdult": false
+        },
+        {
+          "id": 920201,
+          "title": { "romaji": "Goyohan Tap Deungbanja", "english": "Silent Tower Climber", "native": "고요한 탑 등반자" },
+          "synonyms": [],
+          "coverImage": { "large": "https://covers.example.test/manga/920201.png" },
+          "averageScore": 82,
+          "popularity": 9800,
+          "status": "FINISHED",
+          "countryOfOrigin": "KR",
+          "format": "MANGA",
+          "genres": ["Action", "Adventure"],
+          "startDate": { "year": 2018 },
+          "isAdult": false
+        }
+      ]
+    }
+  }
+}

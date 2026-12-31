@@ -10,6 +10,7 @@ import { MangaBrowseTabScreen, MangaCategoriesScreen, MangaDownloadsScreen, Mang
 import { MangaReaderScreen, mangaReaderScript } from './reader-lazy.tsx';
 import { MangaSection } from './section.tsx';
 import { MangaSeriesScreen } from './series.tsx';
+import { MangaTopRatedScreen } from './recs-provider.tsx';
 import { MangaSourceScreen } from './source.tsx';
 import { startMangaDownloads } from './downloads.ts';
 
@@ -29,6 +30,7 @@ export const mangaUi = {
   MangaMigrateAllScreen,
   MangaBrowseTabScreen,
   MangaSourcesScreen,
+  MangaTopRatedScreen,
 };
 export type MangaUi = typeof mangaUi;
 

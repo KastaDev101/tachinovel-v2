@@ -21,7 +21,7 @@ vi.mock('../src/ui/capacitor-client.ts', () => ({
 }));
 vi.mock('../src/ui/core-events.ts', () => ({ onCoreEvent: () => () => undefined }));
 
-const { fps60BlockHtml, fps60Line, queueFps60, upgradable, upgradeLabel, watchFps60 } = await import('../src/ui/media/fps60-ui.ts');
+const { AUTO60_NOTE, autoUpgradeLine, fps60BlockHtml, fps60Line, queueFps60, upgradable, upgradeLabel, watchFps60 } = await import('../src/ui/media/fps60-ui.ts');
 
 const root = path.resolve(import.meta.dirname, '..');
 const read = (rel: string): string => readFileSync(path.join(root, rel), 'utf8');
@@ -62,6 +62,17 @@ describe('the Downloads screen block', () => {
     const html = fps60BlockHtml(LIST, status({ waiting: 2, wait: 'heat', queued: ['d1/v01.mp4', 'd2/v01.mp4'] }));
     expect(html).not.toContain('data-f60-all');
     expect(html).toContain('waits for the phone to cool down');
+  });
+
+  it('the automatic recheck: quiet while it looks, one line while it downloads a replacement; the Settings summary', () => {
+    expect(fps60Line(status({ rechecking: { id: 'd1', name: 'v01.mp4', step: 'check', done: 0 } }))).toBeNull();
+    expect(fps60Line(status({ rechecking: { id: 'd1', name: 'v01.mp4', step: 'download', done: 0.4 } }))).toBe('Upgrading a saved video to 60 fps, 40 %');
+    // A job in line speaks first.
+    expect(fps60Line(status({ waiting: 1, wait: 'charger', rechecking: { id: 'd1', name: 'v01.mp4', step: 'download', done: 0.4 } }))).toBe('Making 60 fps copies: 1 left · waits for the charger');
+    expect(autoUpgradeLine(status({ auto: { on: true, upgraded: 3, checking: false, due: 0 } }))).toBe('Upgraded 3 saved videos to 60 fps');
+    expect(autoUpgradeLine(status({ auto: { on: true, upgraded: 1, checking: false, due: 0 } }))).toBe('Upgraded 1 saved video to 60 fps');
+    expect(autoUpgradeLine(status({ auto: { on: true, upgraded: 0, checking: false, due: 4 } }))).toBe(AUTO60_NOTE);
+    expect(AUTO60_NOTE).toBe('Rechecks slower saved videos on Wi-Fi while the app is open and swaps in the site’s 60 fps copy');
   });
 
   it('an older build or an iPhone that can’t: says why, no button', () => {

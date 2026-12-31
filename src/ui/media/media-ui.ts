@@ -48,6 +48,9 @@ import { genreArt as loadGenreArt, genreCardsScript } from '../genre-cards/lazy.
 import { eroTasteScript } from '../ero-taste/lazy.ts';
 import { checkLiked, drawHeart, isLiked, leanFeed, likeKey, loadLikeCount, noteLiked, onLikes, tasteReady, toggleLike } from './likes.ts';
 import { bestAspect, learnAspect } from './aspect.ts';
+import { healHidden } from '../heal/state.ts';
+import { installLoadAhead, whenNear } from './load-ahead.ts';
+import { pressWarm, pressWarmCancel } from '../tile-prefetch.ts';
 
 export { clock, peekStart, resumeAt, shortDate } from './media-time.ts';
 
@@ -1079,23 +1082,18 @@ new MutationObserver((records) => {
   }
 }).observe(document.documentElement, { childList: true, subtree: true });
 
-let relayIO: IntersectionObserver | null = null;
+// Pictures through the core's relay start as they near the view of their scrolling panel (load-ahead.ts: a margin
+// on the window is clipped away inside a panel); every other ERO picture loads ahead the same way.
+installLoadAhead();
 function watchRelayed(root: HTMLElement): void {
-  relayIO ??= new IntersectionObserver(
-    (entries) => {
-      for (const e of entries) {
-        if (!e.isIntersecting) continue;
-        const el = e.target as HTMLImageElement;
-        relayIO?.unobserve(el);
-        const url = el.dataset.relay;
-        const sid = el.dataset.sid;
-        el.removeAttribute('data-relay');
-        if (url && sid) setImage(el, url, sid);
-      }
-    },
-    { rootMargin: '400px' },
-  );
-  for (const el of root.querySelectorAll<HTMLImageElement>('img[data-relay]')) relayIO.observe(el);
+  for (const el of root.querySelectorAll<HTMLImageElement>('img[data-relay]'))
+    whenNear(el, () => {
+      const url = el.dataset.relay;
+      const sid = el.dataset.sid;
+      if (!url || !sid) return;
+      el.removeAttribute('data-relay');
+      setImage(el, url, sid);
+    });
 }
 
 /** Gallery screens open: while any is, the app switcher shows a blur instead (PrivacyShield.swift). */
@@ -1554,13 +1552,16 @@ export function renderGalleries(list: HTMLElement): void {
     void refreshMediaSources();
     return;
   }
-  const key = sourcesFailed ? 'failed' : JSON.stringify(sources.map((s) => [s.id, s.name, s.icon, s.kinds]));
+  // A source self-healing found broken (src/ui/heal) is left out until it answers again (Settings › Fixed for You).
+  const broken = healHidden.peek().ero;
+  const key = sourcesFailed ? 'failed' : JSON.stringify([sources.map((s) => [s.id, s.name, s.icon, s.kinds]), broken]);
   if (block.dataset.key === key) return;
   block.dataset.key = key;
   if (sourcesFailed) {
     block.innerHTML = `<h3 class="list-header">Sources</h3><div class="src-row"><button type="button" class="src-main tap tap-row" data-media-reload><span class="tn-m-srcicon" aria-hidden="true">${icon('arrow.clockwise', 20)}</span><span class="src-text"><span class="src-name ellipsis">Couldn’t Load Gallery Sources</span><span class="src-sub ellipsis">Tap to try again</span></span></button></div>`;
   }
   const rows = sources
+    .filter((s) => !broken.includes(s.id))
     .map(
       (s) =>
         `<div class="src-row"><button type="button" class="src-main tap tap-row" data-media-src="${esc(s.id)}" data-testid="gallery-${esc(s.id)}">${sourceIcon(s)}<span class="src-text"><span class="src-name ellipsis">${esc(s.name)}</span><span class="src-sub ellipsis">Photos &amp; videos</span></span></button></div>`,
@@ -2394,6 +2395,7 @@ function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, Group
   const cancel = (): void => {
     clearTimeout(timer);
     timer = 0;
+    pressWarmCancel();
     held?.classList.remove('is-held');
     held = null;
   };
@@ -2405,6 +2407,9 @@ function wireGrid(root: HTMLElement, ctx: PostGridCtx, groups: Map<string, Group
     held = tile;
     startX = ev.clientX;
     startY = ev.clientY;
+    // A finger that stays put a moment is a tap or a hold: the post's page and video start on their way.
+    const pressed = ctx.posts.get(tile.dataset.post ?? '');
+    if (pressed) pressWarm(ctx.source.id, pressed.id, pressed.hasVideo);
     timer = window.setTimeout(() => {
       timer = 0;
       const post = ctx.posts.get(tile.dataset.post ?? '');
@@ -2528,7 +2533,9 @@ function openPeek(source: MediaSourceInfo, post: MediaPost): Peek {
       if (closed) return;
       const v = d.videos[0];
       if (v) {
-        const s = await callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref });
+        // A kept address will do (a muted look; it is good until a minute before its expiry), also the one a press or a
+        // dwell started looking up (tile-prefetch.ts): joined, not looked up twice.
+        const s = await callCore<MediaStream>('media.video', { sourceId: source.id, ref: v.ref, kept: true });
         if (closed || (needsNative(s))) return; // needs the native player: cover stays
         video = document.createElement('video');
         video.muted = true;
@@ -5423,7 +5430,11 @@ function openCosFeed(sources: MediaSourceInfo[]): Panel | null {
  * One swipe feed over several sources' lists: their videos interleaved page by page; a failing source is skipped.
  * `head`: videos that go first (For You's best matches, already ranked); `skip`: list videos left out (watched ones).
  */
-function openMixedFeed(title: string, parts: { source: MediaSourceInfo; load: FeedLoader }[], opts: { head?: Promise<FeedPost[]>; skip?: (x: FeedPost) => boolean } = {}): Panel | null {
+function openMixedFeed(title: string, all: { source: MediaSourceInfo; load: FeedLoader }[], opts: { head?: Promise<FeedPost[]>; skip?: (x: FeedPost) => boolean } = {}): Panel | null {
+  // Sources self-healing found broken (src/ui/heal) sit out until they work again (all of them broken: asked anyway).
+  const broken = healHidden.peek().ero;
+  const working = broken.length ? all.filter((x) => !broken.includes(x.source.id)) : all;
+  const parts = working.length ? working : all;
   const first = parts[0]?.source;
   if (!first) return null;
   let head = opts.head;

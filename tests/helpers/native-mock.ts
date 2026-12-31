@@ -59,6 +59,12 @@ export interface MockOptions {
    */
   transfers?: NativeTransfers;
   animeTransfers?: NativeAnimeTransfers;
+  /**
+   * This install's signing profile as AppSigning.swift answers `appSigning()` (JSON {expiresAt, createdAt?} or ''), read
+   * on every call. Default: a host without it (builds before app signing). With it, `signingReminder` calls are kept in
+   * `signingReminders` and `ui.openUrl` calls in `openedUrls`.
+   */
+  appSigning?: () => string;
   /** Replace individual native UI members (action sheets, alerts, share, …), e.g. to record and steer them. */
   ui?: Partial<NativeHost['ui']>;
   /**
@@ -87,6 +93,10 @@ export interface CoreHarness {
   readonly downloadActivity: { kind: string; active: boolean }[];
   /** `__native.downloads.progress` calls (the keep-alive's stall check). */
   readonly downloadPulses: { count: number };
+  /** `__native.signingReminder` calls, in order (JSON or '' = cancel). */
+  readonly signingReminders: string[];
+  /** `__native.ui.openUrl` calls, in order. */
+  readonly openedUrls: string[];
   readonly context: vm.Context;
   call<T = unknown>(method: string, args?: unknown): Promise<T>;
   /** Raw response envelope. */
@@ -174,6 +184,8 @@ export function startCoreInVm(opts: MockOptions): CoreHarness {
   const requests: NativeHttpRequest[] = [];
   const downloadActivity: CoreHarness['downloadActivity'] = [];
   const downloadPulses = { count: 0 };
+  const signingReminders: string[] = [];
+  const openedUrls: string[] = [];
   const answers = [...(opts.answers ?? [])];
   const picks = [...(opts.picks ?? [])];
   const timers = new Map<number, NodeJS.Timeout>();
@@ -215,6 +227,7 @@ export function startCoreInVm(opts: MockOptions): CoreHarness {
         }),
     ...(opts.transfers ? { transfers: opts.transfers } : {}),
     ...(opts.animeTransfers ? { animeTransfers: opts.animeTransfers } : {}),
+    ...(opts.appSigning ? { appSigning: opts.appSigning, signingReminder: (json: string) => void signingReminders.push(json) } : {}),
     http(requestJson, cb) {
       const req = JSON.parse(requestJson) as NativeHttpRequest;
       requests.push(req);
@@ -280,7 +293,7 @@ export function startCoreInVm(opts: MockOptions): CoreHarness {
           copyFileSync(src, dst);
           cb(null, dst);
         }),
-      openUrl: () => undefined,
+      openUrl: (url) => void openedUrls.push(url),
       symbol: (name) => (name.startsWith('missing') ? null : Buffer.from(`png:${name}`).toString('base64')),
       resizeImage: (b64) => b64,
       device: () => JSON.stringify({ model: 'iPhone', systemVersion: '26.0', batteryLevel: 0.8, charging: false, brightness: 0.5, dark: true }),
@@ -360,6 +373,8 @@ export function startCoreInVm(opts: MockOptions): CoreHarness {
     requests,
     downloadActivity,
     downloadPulses,
+    signingReminders,
+    openedUrls,
     context,
     callRaw,
     async call<T>(method: string, args?: unknown): Promise<T> {

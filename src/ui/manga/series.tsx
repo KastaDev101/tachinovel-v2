@@ -35,6 +35,7 @@ import { loadMangaLibrary, mangaCall, mangaChanged, mangaLibrary, mangaLibraryKe
 import { onNetRefreshed } from '../net-refreshed.ts';
 import { prefetchLevel } from '../net-policy.ts';
 import { MangaAlsoOnList, MangaCategoryPick, mangaMoreScript } from './more.tsx';
+import { MangaMoreLikeThis } from './recs-provider.tsx';
 import { chapterViewOf, MODE_LABEL, mangaPrefs, modeFor, setChapterView, setMangaPrefs, setSeriesMode, type ReaderMode } from './prefs.ts';
 import type { MangaChapter, MangaDetails, MangaLibrary, MangaLibraryEntry, MangaMigrateSummary, MangaStatus, MangaSummary } from './types.ts';
 import { verifyThen } from './verify.ts';
@@ -518,6 +519,7 @@ export function MangaSeriesScreen(props: { sourceId: string; mangaKey: string; p
         </div>
       </div>
       <div ref={listWrap}>{chapterBody}</div>
+      {details.data?.title && <MangaMoreLikeThis title={details.data.title} genres={details.data.genres ?? []} />}
       <div class="list-bottom-pad" />
       <Sheet open={sheetOpen} onClose={() => setSheetOpen(false)} title="Chapters" detents={['fit']} testId="manga-chapter-sheet">
         <Section header="Filter">

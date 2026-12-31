@@ -149,6 +149,8 @@ export interface MangaMigrateSummary {
   bookmarksCarried: number;
   resume?: { key: string; title: string };
   entry?: MangaLibraryEntry;
+  /** With `undoable: true`: what manga.migrateUndo needs to put the move back (opaque here). */
+  undo?: unknown;
 }
 
 export interface MangaPageImage {

@@ -27,8 +27,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { packagesFromInputs, readNotices, reflow } from './third-party.ts';
+import { healCorePatches } from './v1-heal.ts';
 import { appShellPlugin, corePatches, licensesPatch, PC_NARRATOR_PATCHES, phoneClientPlugin, root, v1AliasPlugin, v1PatchPlugin, v1Root, v1Src } from './v1.ts';
-import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_DEMO_ENGINE_CHUNK, ERO_HOME_CHUNK, ERO_LISTS_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, GENRE_CARDS_CHUNK, INSIGHTS_CHUNK, VAULT_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_PLAYER_CHUNK, ANIME_SCRIPT, MANGA_BROWSE_CHUNK, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_READER_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, VOICE_LAB_CHUNK, inChunk, type UiChunk } from './ui-chunk.ts';
+import { ANIME_CHUNK, ANIME_DEMO_CHUNK, ANIME_DEMO_ENGINE_CHUNK, ERO_HOME_CHUNK, ERO_LISTS_CHUNK, ERO_TASTE_CHUNK, ERO_PLAYER_CHUNK, GENRE_CARDS_CHUNK, INSIGHTS_CHUNK, VAULT_CHUNK, RECS_CHUNK, HEAL_CHUNK, NOVEL_SCREENS_CHUNK, ANIME_MIGRATE_CHUNK, ANIME_MORE_CHUNK, ANIME_PLAYER_CHUNK, ANIME_SCRIPT, MANGA_BROWSE_CHUNK, MANGA_CHUNK, MANGA_DEMO_CHUNK, MANGA_MIGRATE_CHUNK, MANGA_MORE_CHUNK, MANGA_READER_CHUNK, MANGA_SCRIPT, shareInPlugin, shareOutPlugin, SUB_CHUNKS, VOICE_LAB_CHUNK, inChunk, type UiChunk } from './ui-chunk.ts';
 import { audioPatches } from './v1-audio.ts';
 import { tabPatches } from './v1-tabs.ts';
 import { chapterViewPatches } from './v1-chapter-view.ts';
@@ -38,6 +39,7 @@ import { addToCorePatches, addToPatches } from './v1-add-to.ts';
 import { novelDownloadsPatches } from './v1-novel-downloads.ts';
 import { novelDownloadPoolPatches, novelSiteRequestPatches } from './v1-novel-download-pool.ts';
 import { otaPatches } from './v1-ota.ts';
+import { signingPatches } from './v1-signing.ts';
 import { backupPatches } from './v1-backup.ts';
 import { qaPatches } from './v1-qa.ts';
 import { shellPatches } from './v1-shell.ts';
@@ -47,6 +49,7 @@ import { designCorePatches, designPatches } from './v1-design.ts';
 import { tileCoverPatches } from './v1-tile-covers.ts';
 import { novelBrowseCorePatches, novelBrowsePatches } from './v1-novel-browse.ts';
 import { novelDiscoveryCorePatches, novelDiscoveryPatches } from './v1-novel-discovery.ts';
+import { recsCorePatches, recsPatches } from './v1-recs.ts';
 
 export type Flavor = 'personal' | 'store';
 
@@ -152,6 +155,11 @@ const BUDGETS_KB: Record<string, number> = {
   [INSIGHTS_CHUNK.script]: 28,
   // Settings › Home Server (2026-12-17, src/ui/vault, personal flavor): out of index.html.
   [VAULT_CHUNK.script]: 16,
+  // Top Rated lists + More Like This (2026-12-31, src/ui/recs, personal flavor): rows, ranked grid, source matching.
+  [RECS_CHUNK.script]: 40,
+  // Self-healing sources + Settings › Fixed for You (2026-12-31, src/ui/heal, both flavors): loaded after launch.
+  [HEAL_CHUNK.script]: 40,
+  [NOVEL_SCREENS_CHUNK.script]: 24,
   'core/core.js': 900,
   'core/lib/declarative-host.js': 700,
   'core/lib/plugin-host.js': 1200,
@@ -331,12 +339,15 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   const eroListsChunk = personal ? await buildUiChunk(ERO_LISTS_CHUNK, info, opts, packages) : undefined;
   const eroPlayerChunk = personal ? await buildUiChunk(ERO_PLAYER_CHUNK, info, opts, packages) : undefined;
   const vaultChunk = personal ? await buildUiChunk(VAULT_CHUNK, info, opts, packages) : undefined;
+  const recsChunk = personal ? await buildUiChunk(RECS_CHUNK, info, opts, packages) : undefined;
   // Both flavors: the Developer screens (the store flavor has them too).
   const voiceLabChunk = await buildUiChunk(VOICE_LAB_CHUNK, info, opts, packages);
   const genreCardsChunk = await buildUiChunk(GENRE_CARDS_CHUNK, info, opts, packages);
   const insightsChunk = await buildUiChunk(INSIGHTS_CHUNK, info, opts, packages);
+  const healChunk = await buildUiChunk(HEAL_CHUNK, info, opts, packages);
+  const novelScreensChunk = await buildUiChunk(NOVEL_SCREENS_CHUNK, info, opts, packages);
   // One registry serves every script: the main-bundle modules any of them uses.
-  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? []), ...(eroHomeChunk?.shared ?? []), ...(eroTasteChunk?.shared ?? []), ...(eroListsChunk?.shared ?? []), ...(eroPlayerChunk?.shared ?? []), ...(vaultChunk?.shared ?? []), ...voiceLabChunk.shared, ...genreCardsChunk.shared, ...insightsChunk.shared, ...subs.flatMap((s) => s.built.shared)])].sort();
+  const sharedAll = [...new Set([...(chunk?.shared ?? []), ...(animeChunk?.shared ?? []), ...(eroHomeChunk?.shared ?? []), ...(eroTasteChunk?.shared ?? []), ...(eroListsChunk?.shared ?? []), ...(eroPlayerChunk?.shared ?? []), ...(vaultChunk?.shared ?? []), ...(recsChunk?.shared ?? []), ...voiceLabChunk.shared, ...genreCardsChunk.shared, ...insightsChunk.shared, ...healChunk.shared, ...novelScreensChunk.shared, ...subs.flatMap((s) => s.built.shared)])].sort();
   const template = readFileSync(path.join(v1Src(), 'ui', 'index.html'), 'utf8');
   const licenses = readNotices().map(({ name, license, text }) => ({ name, license, text: reflow(text) }));
   const result = await esbuild.build({
@@ -357,7 +368,7 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
       phoneClientPlugin(),
       appShellPlugin(),
       shareInPlugin(sharedAll),
-      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...immersivePatches(), ...audioPatches(), ...tabPatches(), ...chapterViewPatches(), ...a11yPatches(), ...addToPatches(), ...novelDownloadsPatches(), ...designPatches(), ...genreCardPatches(), ...tileCoverPatches(), ...novelBrowsePatches(), ...novelDiscoveryPatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
+      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...immersivePatches(), ...audioPatches(), ...tabPatches(), ...chapterViewPatches(), ...a11yPatches(), ...addToPatches(), ...novelDownloadsPatches(), ...designPatches(), ...genreCardPatches(), ...tileCoverPatches(), ...novelBrowsePatches(), ...novelDiscoveryPatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...signingPatches(), ...backupPatches(), ...recsPatches()] : [])]),
     ],
     jsx: 'automatic',
     jsxImportSource: 'preact',
@@ -379,6 +390,12 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   if (twiceInsights.length) throw new Error(`index.html imports files of ${INSIGHTS_CHUNK.script} (open them through src/ui/insights/lazy.tsx): ${twiceInsights.join(', ')}`);
   const twiceVault = Object.keys(result.metafile.inputs).filter((f) => inChunk(path.resolve(root, f), VAULT_CHUNK));
   if (twiceVault.length) throw new Error(`index.html imports files of ${VAULT_CHUNK.script} (open them through src/ui/vault/lazy.tsx): ${twiceVault.join(', ')}`);
+  const twiceRecs = Object.keys(result.metafile.inputs).filter((f) => inChunk(path.resolve(root, f), RECS_CHUNK));
+  if (twiceRecs.length) throw new Error(`index.html imports files of ${RECS_CHUNK.script} (draw them through src/ui/recs/lazy.tsx): ${twiceRecs.join(', ')}`);
+  const twiceHeal = Object.keys(result.metafile.inputs).filter((f) => inChunk(path.resolve(root, f), HEAL_CHUNK));
+  if (twiceHeal.length) throw new Error(`index.html imports files of ${HEAL_CHUNK.script} (open them through src/ui/heal/lazy.tsx or state.ts): ${twiceHeal.join(', ')}`);
+  const twiceNovelScreens = Object.keys(result.metafile.inputs).filter((f) => inChunk(path.resolve(root, f), NOVEL_SCREENS_CHUNK));
+  if (twiceNovelScreens.length) throw new Error(`index.html imports files of ${NOVEL_SCREENS_CHUNK.script} (open the screens through src/ui/novel-screens/lazy.tsx): ${twiceNovelScreens.join(', ')}`);
   const js = result.outputFiles.find((f) => f.path.endsWith('.js'))?.text ?? '';
   const css = result.outputFiles.find((f) => f.path.endsWith('.css'))?.text ?? '';
   const safeJs = js.replace(/<\/script/gi, '<\\/script');
@@ -417,9 +434,12 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
   if (eroListsChunk) scripts[ERO_LISTS_CHUNK.script] = eroListsChunk.js;
   if (eroPlayerChunk) scripts[ERO_PLAYER_CHUNK.script] = eroPlayerChunk.js;
   if (vaultChunk) scripts[VAULT_CHUNK.script] = vaultChunk.js;
+  if (recsChunk) scripts[RECS_CHUNK.script] = recsChunk.js;
   scripts[VOICE_LAB_CHUNK.script] = voiceLabChunk.js;
   scripts[GENRE_CARDS_CHUNK.script] = genreCardsChunk.js;
   scripts[INSIGHTS_CHUNK.script] = insightsChunk.js;
+  scripts[HEAL_CHUNK.script] = healChunk.js;
+  scripts[NOVEL_SCREENS_CHUNK.script] = novelScreensChunk.js;
   for (const s of subs) scripts[s.c.script] = s.built.js;
   return { html, scripts };
 }
@@ -443,7 +463,7 @@ export async function buildCore(info: BuildInfo, opts: BuildOptions, packages?: 
     keepNames: true,
     legalComments: 'eof',
     define: defines(info, opts.dev),
-    plugins: [v1AliasPlugin(), v1PatchPlugin([...corePatches(opts.flavor), ...designCorePatches(), ...addToCorePatches(), ...novelBrowseCorePatches(), ...novelDiscoveryCorePatches(), ...novelDownloadPoolPatches(), ...novelSiteRequestPatches()])],
+    plugins: [v1AliasPlugin(), v1PatchPlugin([...corePatches(opts.flavor), ...designCorePatches(), ...addToCorePatches(), ...novelBrowseCorePatches(), ...novelDiscoveryCorePatches(), ...recsCorePatches(), ...novelDownloadPoolPatches(), ...novelSiteRequestPatches(), ...healCorePatches()])],
     logLevel: 'silent',
   });
   track(result, packages);

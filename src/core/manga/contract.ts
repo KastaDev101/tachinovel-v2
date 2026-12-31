@@ -374,6 +374,30 @@ export interface MangaMigrateResult {
   resume?: { key: string; title?: string; number?: number };
   /** The library entry on the target (when the series was in the library). */
   entry?: MangaLibraryEntry;
+  /** With `undoable`: what manga.migrateUndo needs to put everything back (self-healing moves, Settings › Fixed for You). */
+  undo?: MangaMigrateUndo;
+}
+
+/**
+ * Both series as they were before a move: progress, library entry, known chapter keys, their history rows and the
+ * old series' update rows. manga.migrateUndo restores them (and drops the target's entry when it wasn't in the library).
+ */
+export interface MangaMigrateUndo {
+  v: 1;
+  from: { sourceId: string; key: string };
+  to: { sourceId: string; key: string };
+  /** When the move happened: reads on the target after it go back with an Undo. */
+  movedAt?: number;
+  fromProgress?: MangaProgress;
+  toProgress?: MangaProgress;
+  fromEntry?: MangaLibraryEntry;
+  toEntry?: MangaLibraryEntry;
+  fromKnown?: string[];
+  fromLocked?: string[];
+  toKnown?: string[];
+  toLocked?: string[];
+  history: MangaHistoryEntry[];
+  updates: MangaUpdateEntry[];
 }
 
 export interface MangaHistoryEntry {
@@ -607,9 +631,15 @@ export interface MangaMethods {
    * when asked).
    */
   'manga.migrate': {
-    args: { from: { sourceId: string; key: string; title?: string }; to: { sourceId: string; manga: MangaEntry }; dryRun?: boolean };
+    args: { from: { sourceId: string; key: string; title?: string }; to: { sourceId: string; manga: MangaEntry }; dryRun?: boolean; undoable?: boolean };
     result: MangaMigrateResult;
   };
+  /** Put a move back (the `undo` an undoable manga.migrate returned): Settings › Fixed for You › Undo. */
+  'manga.migrateUndo': { args: { undo: MangaMigrateUndo }; result: { restored: true } };
+  /** Self-healing's quiet re-test: the first list page as the site has it now (no cached answer). */
+  'manga.probe': { args: { sourceId: string }; result: { ok: true } };
+  /** Self-healing: the source's page (or the page its check came from) in the hidden web view, cookies kept. */
+  'manga.clearCheck': { args: { sourceId: string }; result: { ran: boolean } };
   'manga.history.list': { args: { limit?: number } | undefined; result: MangaHistoryEntry[] };
   'manga.history.remove': { args: { sourceId: string; key: string } | { all: true }; result: { removed: number } };
   'manga.updates.list': { args: { limit?: number } | undefined; result: MangaUpdateEntry[] };

@@ -169,11 +169,20 @@ function queueFor(w: World, c = clock(), opts: { native?: Fps60Native | null } =
       active: () => Promise.resolve([]),
     },
     folder: {
-      replace: (tempId, id, name) => {
+      replace: (tempId, id, name, keepOld) => {
         const f = w.disk.get(`${tempId}/${name}`);
         if (!f) throw new Error('missing');
+        const old = w.disk.get(`${id}/${name}`);
+        if (keepOld && old) w.disk.set(`${id}/.${name}.f60old`, old);
         w.disk.set(`${id}/${name}`, f);
         w.disk.delete(`${tempId}/${name}`);
+      },
+      dropOld: (id, name) => void w.disk.delete(`${id}/.${name}.f60old`),
+      restoreOld: (id, name) => {
+        const aside = w.disk.get(`${id}/.${name}.f60old`);
+        if (!aside) return;
+        w.disk.set(`${id}/${name}`, aside);
+        w.disk.delete(`${id}/.${name}.f60old`);
       },
       removeFolder: (id) => {
         for (const k of [...w.disk.keys()]) if (k.startsWith(`${id}/`)) w.disk.delete(k);

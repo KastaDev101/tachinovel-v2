@@ -1,0 +1,6 @@
+/* Fixed for You: a note is a sentence; let it wrap instead of cutting it off. */
+.heal-note .row-title,
+.heal-note .row-subtitle {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

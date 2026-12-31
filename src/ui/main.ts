@@ -21,6 +21,7 @@ import { installLaunchActions } from './native/launch-actions.ts';
 import { Narration } from './native/narration.ts';
 import { installNarrationOverlay } from './native/narration-overlay.ts';
 import { installOtaUi } from './native/ota-ui.ts';
+import { installSigningUi } from './native/signing-ui.ts';
 import { installBackupUi } from './native/backup-ui.ts';
 import { installPronounce } from './native/pronounce-ui.ts';
 import { installRecovery } from './native/recovery.ts';
@@ -31,6 +32,7 @@ import { installV1Hooks } from './native/v1-hooks.ts';
 import { installGalleries } from './media/media-ui.ts';
 import { installNetPolicy } from './net-policy.ts';
 import { installTilePrefetch } from './tile-prefetch.ts';
+import { installHeal } from './heal/state.ts';
 
 installCarHelp(HELP);
 installNarrationOverlay();
@@ -45,11 +47,13 @@ installQaFolder();
 installNativeStorage();
 installNetPolicy(); // network / Low Data / Low Power -> how much the core reads ahead (net.policy)
 installTilePrefetch(); // gallery + anime tiles on screen read ahead after a moment's rest (Wi-Fi)
+installHeal(); // self-healing sources: broken ones out of Browse, dead series moved (src/ui/heal, ui-heal.js)
 runSmokeTour();
 // Web updates and Nephis model packs ("Open in TachiNovel" for .tnmodel files: the result opens Voice Models): personal
 // flavor only (compiled out of the store flavor).
 if (__FLAVOR__ === 'personal') {
   installOtaUi();
+  installSigningUi(); // app signing: the refresh-in-AltStore banner and About › App Signing (tools/v1-signing.ts)
   installBackupUi(); // Backup & Restore: Include ERO, the Manhwa / Anime / ERO screen settings (tools/v1-backup.ts)
   installVoiceImports();
   installGalleries(); // Browse › Galleries: photo & video sources (media/media-ui.ts)
