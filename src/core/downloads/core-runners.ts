@@ -136,7 +136,7 @@ export function createCoreRunners(d: CoreRunnersDeps) {
         await d.local.writeText(GALLERY_QUEUE_FILE, JSON.stringify(file));
       } while (writeAgain);
     } catch (err) {
-      d.log('warn', `ERO downloads: the queue wasn't saved (${messageOf(err)})`);
+      d.log('warn', `Spicy downloads: the queue wasn't saved (${messageOf(err)})`);
     } finally {
       writing = false;
     }
@@ -188,7 +188,7 @@ export function createCoreRunners(d: CoreRunnersDeps) {
           };
         }
       } catch {
-        d.log('warn', 'ERO downloads: the queue file was unreadable; starting an empty line');
+        d.log('warn', 'Spicy downloads: the queue file was unreadable; starting an empty line');
       }
     }
     if (gallery) return gallery;
@@ -323,7 +323,7 @@ export function createCoreRunners(d: CoreRunnersDeps) {
       }
       if (a.paused === true) g.queue.pause();
       writeSoon();
-      if (n) d.log('info', `ERO downloads: took in ${n} queued post${n === 1 ? '' : 's'} from the page's old queue`);
+      if (n) d.log('info', `Spicy downloads: took in ${n} queued post${n === 1 ? '' : 's'} from the page's old queue`);
       return { imported: n };
     },
     /** Download Problems records, queue log lines and measured posts the page hasn't collected: handed over once. */

@@ -83,8 +83,8 @@ export function SourceBadge({ name, icon, size = 42 }: { name: string; icon?: st
 
 export function NsfwMark(): VNode {
   return (
-    <span class="mg-nsfw" aria-label="18+">
-      18+
+    <span class="mg-nsfw" aria-label="Spicy">
+      Spicy
     </span>
   );
 }

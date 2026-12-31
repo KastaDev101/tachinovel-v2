@@ -81,7 +81,7 @@ export function vaultErrorText(err: unknown): string {
     case 'UNAUTHORIZED':
       return 'The home server doesn’t know this iPhone any more. Pair again.';
     case 'FORBIDDEN_SCOPE':
-      return 'The home server hasn’t allowed ERO for this iPhone (allow it on the dashboard).';
+      return 'The home server hasn’t allowed Spicy for this iPhone (allow it on the dashboard).';
     case 'FULL':
       return 'The home server is full.';
     case 'BUSY':

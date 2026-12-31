@@ -6,4 +6,4 @@ import { lazyScript } from '../shell/lazy-script.tsx';
 import type { EroHomeUi } from './entry.ts';
 
 export const ERO_HOME_SCRIPT = 'ui-ero-home.js';
-export const eroHomeScript = lazyScript<EroHomeUi>(ERO_HOME_SCRIPT, '__tnEroHomeUi', 'Couldn’t load the ERO Home.');
+export const eroHomeScript = lazyScript<EroHomeUi>(ERO_HOME_SCRIPT, '__tnEroHomeUi', 'Couldn’t load the Spicy Home.');

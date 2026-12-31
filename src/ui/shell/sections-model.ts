@@ -20,7 +20,7 @@ const ALL: SectionInfo[] = [
   { id: 'novels', label: 'Web Novels', short: 'Novels', icon: 'books.vertical.fill' },
   { id: 'manhwa', label: 'Manhwa', short: 'Manhwa', icon: 'book' },
   { id: 'anime', label: 'Anime', short: 'Anime', icon: 'tv' },
-  { id: 'ero', label: 'ERO', short: 'ERO', icon: 'flame.fill' },
+  { id: 'ero', label: 'Spicy', short: 'Spicy', icon: 'flame.fill' },
   { id: 'settings', label: 'Settings', short: 'Settings', icon: 'gearshape.fill' },
 ];
 

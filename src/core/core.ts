@@ -1003,7 +1003,7 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
       const data = await (await mangaLib()).collectBackup(stores, prefs);
       return withExtras(text, { schemaVersion: 1, sourcesOff: { anime: await animeOff.disabled(), manga: await mangaOff.disabled() }, mangaDownloads: await dlSettings(), data });
     } catch (err) {
-      platform.log('warn', `Backup: Manhwa / Anime / ERO parts not added: ${errorMessage(err)}`);
+      platform.log('warn', `Backup: Manhwa / Anime / Spicy parts not added: ${errorMessage(err)}`);
       return text;
     }
   };

@@ -101,7 +101,7 @@ export function toggleLike(sourceId: string, post: MediaPost): boolean {
       count = r.count;
       for (const w of watchers) w(key);
       // The third like turns For You on: say where it is (once).
-      if (on && was >= 0 && was < READY_LIKES && r.count >= READY_LIKES) toast('For You is ready on ERO Home');
+      if (on && was >= 0 && was < READY_LIKES && r.count >= READY_LIKES) toast('For You is ready on Spicy Home');
     })
     .catch((err: unknown) => {
       set(!on);

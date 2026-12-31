@@ -93,10 +93,10 @@ describe('Manhwa Browse, layout C (PC shell, demo sources)', () => {
 
   it('pills: General picked, VoiceOver labels with the selected state; ERO marked 18+', async () => {
     const tabs = pane().getByRole('tab');
-    expect(await tabs.allTextContents()).toEqual(['General', 'Romance', 'Manga', 'ERO 18+']);
+    expect(await tabs.allTextContents()).toEqual(['General', 'Romance', 'Manga', 'Spicy']);
     expect(await pill('general').getAttribute('aria-selected')).toBe('true');
     expect(await pill('manga').getAttribute('aria-selected')).toBe('false');
-    expect(await pill('ero').getAttribute('aria-label')).toBe('ERO, 18 plus');
+    expect(await pill('ero').getAttribute('aria-label')).toBe('Spicy');
     const box = await pill('general').boundingBox();
     expect(box?.height).toBeGreaterThanOrEqual(36);
     // The home comes first, then the grid, in one scroll.

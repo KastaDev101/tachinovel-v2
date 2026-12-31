@@ -180,8 +180,8 @@ export function VaultScreen(): VNode {
               <SelectRow title="Favorites" value={s.favorites} options={[{ value: '', label: 'None' }, ...categories.map((c) => ({ value: c, label: c }))]} onChange={(v) => set({ favorites: v })} testId="vault-favorites" />
             </Section>
             {adult && (
-              <Section header="ERO" footer={st.scopes.includes('ero') ? 'Your saved ERO posts and 18+ Manhwa are backed up too.' : 'Allow ERO for this iPhone on the homelab dashboard first.'}>
-                <SwitchRow title="Back Up ERO" checked={s.ero} onChange={(v) => set({ ero: v })} testId="vault-ero" />
+              <Section header="Spicy" footer={st.scopes.includes('ero') ? 'Your saved Spicy posts and Spicy manhwa are backed up too.' : 'Allow Spicy for this iPhone on the homelab dashboard first.'}>
+                <SwitchRow title="Back Up Spicy" checked={s.ero} onChange={(v) => set({ ero: v })} testId="vault-ero" />
               </Section>
             )}
             <Section>

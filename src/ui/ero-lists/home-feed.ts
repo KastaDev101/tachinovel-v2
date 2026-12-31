@@ -48,14 +48,14 @@ export function openHomeFeed(): ReturnType<typeof galleryPanel> {
       return;
     }
     if (!list.length) {
-      p.body.innerHTML = `<p class="note" style="padding-top:24px;text-align:center" data-testid="home-feed-empty">No gallery sources yet. Add one on the ERO Home.</p>`;
+      p.body.innerHTML = `<p class="note" style="padding-top:24px;text-align:center" data-testid="home-feed-empty">No gallery sources yet. Add one on the Spicy Home.</p>`;
       return;
     }
     const pill = (id: string, name: string, kind: 'videos' | 'photos', on: boolean): string => {
       const label = kind === 'videos' ? 'Videos' : 'Photos';
       return `<button type="button" class="tn-eh-hfp tap" aria-pressed="${on}" data-hf="${esc(id)}" data-hfkind="${kind}" data-testid="home-feed-${esc(id)}-${kind}" aria-label="${esc(name)}: ${label} in the Home Feed"><span><i aria-hidden="true">${on ? icon('checkmark', 12) : icon('plus', 12)}</i>${label}</span></button>`;
     };
-    p.body.innerHTML = `<p class="note" style="padding-top:12px">What each source adds to New Today and Earlier on the ERO Home.</p><div class="card tn-eh-hf" style="margin-top:18px" data-testid="home-feed-list">${list
+    p.body.innerHTML = `<p class="note" style="padding-top:12px">What each source adds to New Today and Earlier on the Spicy Home.</p><div class="card tn-eh-hf" style="margin-top:18px" data-testid="home-feed-list">${list
       .map((s) => {
         const k = s.homeFeed ?? { videos: true, photos: true };
         const state = k.videos && k.photos ? 'Everything' : k.videos ? 'Videos only' : k.photos ? 'Photos only' : 'Off';

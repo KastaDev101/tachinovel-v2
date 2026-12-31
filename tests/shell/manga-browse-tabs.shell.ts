@@ -158,7 +158,7 @@ describe('Manhwa Browse Tabs + Sources page (PC shell, demo sources)', () => {
     const list = top().getByTestId('screen-manga-sources');
     await list.waitFor({ timeout: 5000 });
     const badges = await list.locator('[data-testid^="manga-sources-list-row-"]').evaluateAll((els) => Object.fromEntries(els.map((e) => [(e.getAttribute('data-testid') ?? '').replace('manga-sources-list-row-', ''), e.querySelector('.row-subtitle')?.textContent ?? ''])));
-    expect(badges).toEqual({ 'demo-webtoon': 'General', 'demo-manga': 'General · Manga', 'demo-color': 'Romance · ERO 18+' });
+    expect(badges).toEqual({ 'demo-webtoon': 'General', 'demo-manga': 'General · Manga', 'demo-color': 'Romance · Spicy' });
     await list.getByTestId('manga-sources-list-row-demo-manga').click();
     const one = top().getByTestId('screen-manga-source');
     await one.waitFor({ timeout: 5000 });

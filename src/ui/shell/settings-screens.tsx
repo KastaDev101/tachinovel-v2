@@ -123,7 +123,7 @@ export function SettingsHome(): VNode {
               ? [
                   { id: 'settings-manhwa', title: 'Manhwa', icon: 'book', run: () => pushV2({ name: 'settingsManga' }) },
                   { id: 'settings-anime', title: 'Anime', icon: 'tv', run: () => pushV2({ name: 'settingsAnime' }) },
-                  { id: 'settings-ero', title: 'ERO', icon: 'flame.fill', run: () => pushV2({ name: 'settingsEro' }) },
+                  { id: 'settings-ero', title: 'Spicy', icon: 'flame.fill', run: () => pushV2({ name: 'settingsEro' }) },
                   { id: 'settings-pcsync', title: 'PC Sync', icon: 'internaldrive', run: () => pushV2({ name: 'settingsSync' }) },
                   { id: 'settings-vault', title: 'Home Server', icon: 'arrow.triangle.2.circlepath', run: () => pushV2({ name: 'settingsVault' }) },
                 ]
@@ -185,7 +185,7 @@ export function EroSettingsScreen(): VNode {
     el.append(buildEroSettings());
   }, []);
   return (
-    <Screen title="ERO" back="Settings" testId="screen-settings-ero">
+    <Screen title="Spicy" back="Settings" testId="screen-settings-ero">
       <div class="sx-ero" ref={host} />
     </Screen>
   );

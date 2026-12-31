@@ -68,7 +68,7 @@ describe('Main sections (PC shell)', () => {
     await shell.page.locator(tid('section-switcher')).click();
     await expect.poll(() => visibleIds('section-'), { timeout: 3000 }).toEqual(['section-novels', 'section-manhwa', 'section-anime', 'section-ero', 'section-settings']);
     const labels = await shell.page.locator('.sb-sections .tabbar-label').allTextContents();
-    expect(labels).toEqual(['Web Novels', 'Manhwa', 'Anime', 'ERO', 'Settings']);
+    expect(labels).toEqual(['Web Novels', 'Manhwa', 'Anime', 'Spicy', 'Settings']);
     // Every label fits its slot (no clipping with five).
     const clipped = await shell.page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.sb-sections .tabbar-label')].filter((e) => e.scrollWidth > e.clientWidth + 1).map((e) => e.textContent));
     expect(clipped).toEqual([]);

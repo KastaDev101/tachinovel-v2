@@ -53,8 +53,8 @@ import type { MangaHistoryEntry, MangaSource } from './types.ts';
 
 type Sort = 'popular' | 'latest';
 const SORT_LABEL: Record<Sort, string> = { popular: 'Popular', latest: 'Latest' };
-const PILL_LABEL: Record<BrowseGroup, string> = { general: 'General', romance: 'Romance', manga: 'Manga', ero: 'ERO 18+' };
-const PILL_A11Y: Record<BrowseGroup, string> = { general: 'General', romance: 'Romance', manga: 'Manga', ero: 'ERO, 18 plus' };
+const PILL_LABEL: Record<BrowseGroup, string> = { general: 'General', romance: 'Romance', manga: 'Manga', ero: 'Spicy' };
+const PILL_A11Y: Record<BrowseGroup, string> = { general: 'General', romance: 'Romance', manga: 'Manga', ero: 'Spicy' };
 
 
 function reducedMotion(): boolean {
@@ -119,13 +119,7 @@ function GroupPills(props: { groups: readonly BrowseGroup[]; group: BrowseGroup;
             data-group={g}
             data-testid="manga-browse-pill"
           >
-            {g === 'ero' ? (
-              <>
-                ERO <span class="pill-18">18+</span>
-              </>
-            ) : (
-              PILL_LABEL[g]
-            )}
+            {PILL_LABEL[g]}
           </button>
         ))}
       </div>
@@ -269,7 +263,7 @@ function GroupFeed(props: FeedProps): VNode {
 
   const cr = general ? props.cr : [];
   const reading = useMemo(() => new Map((cr ?? []).map((h) => [idOf(h), h] as const)), [cr]);
-  const kicker = general ? 'Featured' : group === 'ero' ? '18+ · Featured' : `Featured in ${GROUP_LABEL[group]}`;
+  const kicker = general ? 'Featured' : group === 'ero' ? 'Spicy · Featured' : `Featured in ${GROUP_LABEL[group]}`;
   const slides: HeroSlide[] | null = home.hero
     ? home.hero.map((g) => {
         const m = g.shown;
@@ -356,7 +350,7 @@ function GroupFeed(props: FeedProps): VNode {
       {group === 'ero' && (
         <p class="mg-adult-note" data-testid="manga-ero-note">
           <Icon name="lock.fill" size={13} />
-          18+ sources only · Show 18+ Titles is on in Settings › Manhwa
+          Spicy sources only · Show Spicy is on in Settings › Manhwa
         </p>
       )}
       {body}

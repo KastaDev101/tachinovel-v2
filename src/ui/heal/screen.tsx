@@ -14,7 +14,7 @@ import { type HealNote, noteAction, noteText } from './notes.ts';
 import { healEngine } from './run.ts';
 import './heal.css';
 
-const AREA: Record<HealSection, string> = { novels: 'Web Novels', manga: 'Manhwa', ero: 'ERO' };
+const AREA: Record<HealSection, string> = { novels: 'Web Novels', manga: 'Manhwa', ero: 'Spicy' };
 const LABEL = { undo: 'Undo', choose: 'Choose', check: 'Open' } as const;
 
 /** "in 5m", "in 2h": when the next quiet re-test is. */

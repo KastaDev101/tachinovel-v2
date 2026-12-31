@@ -156,7 +156,7 @@ describe('vault client (mock server)', () => {
     await expect(c.pair('https://example.com', 'ABCD', 'x')).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     await c.pair(mock.url, mock.code(), 'x');
     await expect(c.call('GET', '/v1/series/none%3Ax')).rejects.toMatchObject({ code: 'NOT_FOUND' });
-    expect(vaultErrorText(new VaultError('FORBIDDEN_SCOPE', 'x'))).toMatch(/ERO/);
+    expect(vaultErrorText(new VaultError('FORBIDDEN_SCOPE', 'x'))).toMatch(/Spicy/);
     // a revoked token
     mock.state.tokens.clear();
     await expect(c.call('GET', '/v1/health')).rejects.toMatchObject({ code: 'UNAUTHORIZED' });

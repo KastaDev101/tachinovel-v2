@@ -88,7 +88,7 @@ export function MangaSettingsScreen(): VNode {
           </Section>
         )}
         <Section header="Content">
-          <SwitchRow title="Show 18+ Titles" subtitle="Off: 18+ sources and titles are left out of Browse, search, genres, Also On and Migrate" checked={p.adult} onChange={(v) => setMangaPrefs({ adult: v })} testId="mangaset-adult" />
+          <SwitchRow title="Show Spicy" subtitle="Off: Spicy sources and titles are left out of Browse, search, genres, Also On and Migrate" checked={p.adult} onChange={(v) => setMangaPrefs({ adult: v })} testId="mangaset-adult" />
         </Section>
         <Section header="Library">
           <Row title="Categories" value={String(mangaLibrary.value?.categories.length ?? 0)} chevron onClick={() => pushV2({ name: 'mangaCategories' })} testId="mangaset-categories" />

@@ -23,7 +23,7 @@ import { mangaPrefs } from './prefs.ts';
 import { browseGroups, defaultBadge, GROUP_LABEL, inGroup, inGroupByDefault, sourcesForBrowse, visibleSources, type BrowseGroup } from './source-groups.ts';
 import type { MangaSource } from './types.ts';
 
-const TAB_LABEL: Record<BrowseGroup, string> = { general: 'General', romance: 'Romance', manga: 'Manga', ero: 'ERO 18+' };
+const TAB_LABEL: Record<BrowseGroup, string> = { general: 'General', romance: 'Romance', manga: 'Manga', ero: 'Spicy' };
 
 /** "12 sources", "1 source", "None". */
 export function sourceCount(n: number): string {
@@ -96,7 +96,7 @@ export function MangaBrowseTabScreen(props: { tab: BrowseGroup }): VNode {
   const title = `${TAB_LABEL[tab]} Tab`;
   let body: VNode;
   if (tab === 'ero' && !adult)
-    body = <EmptyState icon="lock.fill" title="18+ Titles Are Hidden" message="Turn on Show 18+ Titles in Settings › Manhwa to use the ERO tab." testId="manga-tab-adult-off" />;
+    body = <EmptyState icon="lock.fill" title="Spicy Is Hidden" message="Turn on Show Spicy in Settings › Manhwa to use the Spicy tab." testId="manga-tab-adult-off" />;
   else if (!list) body = <div class="grouped" />;
   else if (list.length === 0) body = <EmptyState icon="book" title="No Sources Yet" message="Add a source in Settings › Manhwa › Sources." testId="manga-tab-none" />;
   else

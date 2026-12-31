@@ -105,7 +105,7 @@ describe('BUTTONS.md (every activated control)', () => {
     expect(sectionOf('tabs:library > novel > reader')).toBe('Web Novels');
     expect(sectionOf('tabs:manga-browse > mangaSeries')).toBe('Manhwa');
     expect(sectionOf('tabs:anime-more > animeSettings')).toBe('Anime');
-    expect(sectionOf('tabs:ero-saved > dialog:media-post')).toBe('ERO');
+    expect(sectionOf('tabs:ero-saved > dialog:media-post')).toBe('Spicy');
     expect(sectionOf('tabs:settings > settings:backup')).toBe('Settings');
   });
 

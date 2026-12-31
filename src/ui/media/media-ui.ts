@@ -700,7 +700,7 @@ function tileDownload(key: string): void {
     return;
   }
   if (downloadedTiles.has(id)) {
-    toast('Already downloaded · in ERO › Downloads');
+    toast('Already downloaded · in Spicy › Downloads');
     return;
   }
   tileRuns.set(id, 0);
@@ -4618,7 +4618,7 @@ async function hideGroup(sourceId: string, g: MediaGroupRef, skipMenu = false): 
     const pick = await actionSheet({ title: g.name, actions: [{ title: `Hide This ${what === 'person' ? 'Person' : what === 'genre' ? 'Genre' : 'Series'}`, destructive: true }], cancel: 'Cancel' });
     if (pick !== 0) return false;
   }
-  if (!(await confirmStep(`Hide ${g.name}?`, g.kind === 'genre' ? 'Posts with this genre are left out on every source. Undo in ERO › Settings › Hidden.' : 'Their posts and page are left out on this source. Undo in ERO › Settings › Hidden.', 'Hide'))) return false;
+  if (!(await confirmStep(`Hide ${g.name}?`, g.kind === 'genre' ? 'Posts with this genre are left out on every source. Undo in Spicy › Settings › Hidden.' : 'Their posts and page are left out on this source. Undo in Spicy › Settings › Hidden.', 'Hide'))) return false;
   try {
     await callCore('media.hide', { sourceId, group: { kind: g.kind, id: g.id, name: g.name }, on: true });
     toast(`Hidden: ${g.name}`);
@@ -4668,7 +4668,7 @@ function retryAllProblems(after?: () => void): void {
   const list = failedDownloads().flatMap((p) => (p.post ? [{ id: p.id, sourceId: p.sourceId, post: p.post }] : []));
   if (!list.length) return;
   const r = retryAllFailed(list);
-  toast(r.added ? `Trying ${r.added} again · in ERO › Downloads` : 'Already in line');
+  toast(r.added ? `Trying ${r.added} again · in Spicy › Downloads` : 'Already in line');
   for (const d of r.done) void d.then(() => {
     for (const w of downloadWatchers) w();
   }, () => undefined);
@@ -4681,7 +4681,7 @@ function retryProblem(key: string, after?: () => void): void {
   if (!rec?.post) return;
   const post = rec.post;
   const r = retryFailedDownload({ id: rec.id, sourceId: rec.sourceId, post });
-  toast(r.status === 'queued' ? 'Already in line' : 'Trying again · in ERO › Downloads');
+  toast(r.status === 'queued' ? 'Already in line' : 'Trying again · in Spicy › Downloads');
   after?.();
   const source = (sources ?? []).find((x) => x.id === rec.sourceId);
   r.done.then(

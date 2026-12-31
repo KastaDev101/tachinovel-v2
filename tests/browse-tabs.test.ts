@@ -171,7 +171,7 @@ describe('Browse Tabs rules (home, genres, search)', () => {
     const o: TabOverrides = { manga: { 'gen-a': true } };
     expect(ids(sourcesInGroup(LIST, 'manga', {}, o))).toEqual(['gen-a', 'man-a', 'both-a']);
     expect(settingsGroups([src('gen-a')], o)).toEqual(['all', 'general', 'manga']);
-    expect(defaultBadge(LIST[5] as MangaSource)).toBe('ERO 18+ · Romance');
+    expect(defaultBadge(LIST[5] as MangaSource)).toBe('Spicy · Romance');
     expect(defaultBadge(LIST[4] as MangaSource)).toBe('Mixed');
     expect(defaultBadge(LIST[0] as MangaSource)).toBe('General');
     expect(tabsBadge(LIST[0] as MangaSource, o)).toBe('General · Manga');

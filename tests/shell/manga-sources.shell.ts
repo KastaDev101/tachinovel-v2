@@ -82,9 +82,9 @@ describe('Manhwa sources: ERO, Candidates, Source removed (PC shell, demo source
   it('groups: All, General (no 18+, no group), Romance, Manga, ERO (18+ only), Candidates in review order with Keep / Drop', async () => {
     const set = await openSettings();
     const seg = set.getByTestId('manga-source-groups');
-    expect(await seg.locator('.mg-group-chip').allTextContents()).toEqual(['All', 'General', 'Romance', 'Manga', 'ERO', 'Candidates']);
+    expect(await seg.locator('.mg-group-chip').allTextContents()).toEqual(['All', 'General', 'Romance', 'Manga', 'Spicy', 'Candidates']);
     await expect.poll(() => rowIds(set), { timeout: 5000 }).toEqual(['demo-webtoon', 'demo-manga', 'demo-color', 'demo-cand-b', 'demo-cand-a']);
-    await seg.getByRole('tab', { name: 'ERO' }).click();
+    await seg.getByRole('tab', { name: 'Spicy' }).click();
     await expect.poll(() => rowIds(set), { timeout: 5000 }).toEqual(['demo-color']);
     await seg.getByRole('tab', { name: 'Romance' }).click();
     await expect.poll(() => rowIds(set), { timeout: 5000 }).toEqual(['demo-color']);
@@ -112,7 +112,7 @@ describe('Manhwa sources: ERO, Candidates, Source removed (PC shell, demo source
     const b = pane('browse');
     const modes = b.getByTestId('manga-browse-groups');
     await modes.waitFor({ timeout: 15_000 });
-    expect(await modes.locator('.mg-pill').allTextContents()).toEqual(['General', 'Romance', 'Manga', 'ERO 18+']);
+    expect(await modes.locator('.mg-pill').allTextContents()).toEqual(['General', 'Romance', 'Manga', 'Spicy']);
     expect(await modes.getAttribute('data-group')).toBe('general');
     // Each group seen stays mounted (hidden): read the shown one.
     const popular = () => b.locator('.mg-feed.is-active [data-testid="manga-row-popular"] [data-testid="manga-tile"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-id') ?? ''));
@@ -124,7 +124,7 @@ describe('Manhwa sources: ERO, Candidates, Source removed (PC shell, demo source
     await expect.poll(() => only(['demo-webtoon:', 'demo-cand-a:']), { timeout: 15_000 }).toBe(true);
     await modes.getByRole('tab', { name: 'Manga' }).click();
     await expect.poll(() => only(['demo-manga:']), { timeout: 15_000 }).toBe(true);
-    await modes.getByRole('tab', { name: 'ERO' }).click();
+    await modes.getByRole('tab', { name: 'Spicy' }).click();
     await expect.poll(() => only(['demo-color:']), { timeout: 15_000 }).toBe(true);
     expect(await shell.page.evaluate(() => localStorage.getItem('tachinovel.v2.manga.browseGroup'))).toBe('ero');
     // Show 18+ Titles off: ERO and the 18+ Romance demo source go; the saved ERO mode falls back to General.

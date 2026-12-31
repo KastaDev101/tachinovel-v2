@@ -15,7 +15,7 @@ import type { MangaSource } from './types.ts';
 export type BrowseGroup = 'general' | 'romance' | 'manga' | 'ero';
 export type SourceGroup = 'all' | BrowseGroup | 'candidates';
 export const BROWSE_GROUPS: readonly BrowseGroup[] = ['general', 'romance', 'manga', 'ero'];
-export const GROUP_LABEL: Record<SourceGroup, string> = { all: 'All', general: 'General', romance: 'Romance', manga: 'Manga', ero: 'ERO', candidates: 'Candidates' };
+export const GROUP_LABEL: Record<SourceGroup, string> = { all: 'All', general: 'General', romance: 'Romance', manga: 'Manga', ero: 'Spicy', candidates: 'Candidates' };
 export type TrialVerdict = 'keep' | 'drop';
 
 /** Installed, turned on, and 18+ sources only when `adult` (Show 18+ Titles) is on. */
@@ -73,7 +73,7 @@ export function sourcesForBrowse<T extends Member>(shown: readonly T[], group: B
 /** The source's default place, as a short label: "Romance", "ERO 18+ · Romance", "General", "Mixed" (search only). */
 export function defaultBadge(s: Pick<MangaSource, 'nsfw' | 'groups'>): string {
   const tags = s.groups ?? [];
-  const parts = [...(s.nsfw ? ['ERO 18+'] : []), ...(['romance', 'manga'] as const).filter((g) => tags.includes(g)).map((g) => GROUP_LABEL[g])];
+  const parts = [...(s.nsfw ? ['Spicy'] : []), ...(['romance', 'manga'] as const).filter((g) => tags.includes(g)).map((g) => GROUP_LABEL[g])];
   if (parts.length) return parts.join(' · ');
   return tags.length && tags.every((t) => t === 'mixed') ? 'Mixed' : 'General';
 }
@@ -81,7 +81,7 @@ export function defaultBadge(s: Pick<MangaSource, 'nsfw' | 'groups'>): string {
 /** The Browse tabs a source feeds now (with the owner's changes), as a short label; '' when none. */
 export function tabsBadge(s: Member, overrides?: TabOverrides): string {
   return BROWSE_GROUPS.filter((g) => inGroup(s, g, false, overrides))
-    .map((g) => (g === 'ero' ? 'ERO 18+' : GROUP_LABEL[g]))
+    .map((g) => (g === 'ero' ? 'Spicy' : GROUP_LABEL[g]))
     .join(' · ');
 }
 
