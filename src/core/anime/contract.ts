@@ -553,8 +553,6 @@ export interface AnimeSettings {
   countdown: number;
   qualityWifi: AnimeQuality;
   qualityCellular: AnimeQuality;
-  /** Adult titles in Browse (sources that list them) and mature genres in the recommendations. On by default. */
-  adult: boolean;
   /** Picture height saved episodes are downloaded at ('auto' = the best the stream has). */
   downloadQuality: AnimeQuality;
   /** Downloads wait for Wi-Fi (never use cellular). On by default. */

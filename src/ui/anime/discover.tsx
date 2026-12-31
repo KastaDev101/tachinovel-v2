@@ -266,7 +266,6 @@ const DONE_EMPTY: Home = { hero: [], recommended: [], trending: [], latest: [], 
 async function loadHome(all: readonly AnimeSourceInfo[], skip: ReadonlySet<string>, set: (patch: Partial<Home>) => void, fan: Fanout, used: readonly string[], feeds: Record<string, RowFeed>): Promise<void> {
   const sources = homeSources(all, used);
   const settings = await animeCall<AnimeSettings>('anime.settings.get').catch(() => null);
-  const adult = settings?.adult ?? true;
   let calls = 0;
   let offlineFails = 0;
   const track = <T,>(p: Promise<T>): Promise<T> => {
@@ -278,7 +277,7 @@ async function loadHome(all: readonly AnimeSourceInfo[], skip: ReadonlySet<strin
   };
 
   // Genres: every source's genre options, liked ones first.
-  set({ genres: orderGenres(sources.flatMap((s) => genreFilter(s)?.options?.map((o) => o.name) ?? []), undefined, adult) });
+  set({ genres: orderGenres(sources.flatMap((s) => genreFilter(s)?.options?.map((o) => o.name) ?? []), undefined, true) });
 
   // Shelves (one request per source).
   const shelves = await Promise.allSettled(sources.map((s) => (s.can.home ? track(fan.run(s.id, () => animeCall<AnimeShelf[]>('anime.home', { sourceId: s.id }))) : Promise.resolve([] as AnimeShelf[]))));
@@ -338,7 +337,7 @@ async function loadHome(all: readonly AnimeSourceInfo[], skip: ReadonlySet<strin
       const def = genreFilter(s);
       // Only filters that passed the live genre audit (an unchecked one may answer titles without the genre).
       if (!def?.verified) continue;
-      for (const q of tasteQueries(def.options ?? [], { adult, max: 4 })) queries.push({ s, def, q, next: '' });
+      for (const q of tasteQueries(def.options ?? [], { adult: true, max: 4 })) queries.push({ s, def, q, next: '' });
     }
     const seen = new Deduper();
     const page = async (): Promise<Hit[]> => {
@@ -358,7 +357,7 @@ async function loadHome(all: readonly AnimeSourceInfo[], skip: ReadonlySet<strin
         }
       });
       // Ranked by taste, then one tile per show (the seasons of one show share its name, Deduper).
-      return tasteRank(hits, { skip, adult }).filter((h) => seen.add(titlesOf(h.entry), h.entry.ids?.anilist));
+      return tasteRank(hits, { skip, adult: true }).filter((h) => seen.add(titlesOf(h.entry), h.entry.ids?.anilist));
     };
     const list = await page();
     const feed: RowFeed = {
@@ -397,7 +396,7 @@ async function loadHome(all: readonly AnimeSourceInfo[], skip: ReadonlySet<strin
     // One liked genre from each of the first taste groups that some source can verify.
     const picked: string[] = [];
     for (const g of OWNER_TASTE) {
-      if (picked.length >= 2 || (g.adult && !adult)) continue;
+      if (picked.length >= 2) continue;
       const hit = g.genres.find((name) => sources.some((s) => genreRequest(s, name)));
       if (hit) picked.push(hit);
     }

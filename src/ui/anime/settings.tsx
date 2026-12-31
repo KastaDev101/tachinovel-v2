@@ -104,7 +104,7 @@ function SourceRow(props: { s: AnimeSourceInfo; editing: boolean }): VNode {
         <SourceIcon s={s} />
         <span class="row-main">
           <span class="row-title">{s.name}</span>
-          <span class="row-subtitle">{[s.lang.toUpperCase(), s.version ? `v${s.version}` : '', s.adult ? '18+' : '', on ? '' : 'Off'].filter(Boolean).join(' · ')}</span>
+          <span class="row-subtitle">{[s.lang.toUpperCase(), s.version ? `v${s.version}` : '', on ? '' : 'Off'].filter(Boolean).join(' · ')}</span>
         </span>
         {props.editing ? null : <Icon name="chevron.right" size={14} class="row-chevron" />}
       </button>
@@ -175,9 +175,6 @@ export function AnimeSettingsScreen(): VNode {
           <Section header="Quality">
             <SelectRow title="On Wi-Fi" value={s.qualityWifi} options={QUALITY} onChange={(v) => void patch({ qualityWifi: v })} testId="anime-set-quality-wifi" />
             <SelectRow title="On Cellular" value={s.qualityCellular} options={QUALITY} onChange={(v) => void patch({ qualityCellular: v })} testId="anime-set-quality-cell" />
-          </Section>
-          <Section header="Content">
-            <SwitchRow title="Show 18+ Titles" subtitle="In Browse and the recommendations, from sources that list them" checked={s.adult} onChange={(v) => void patch({ adult: v })} testId="anime-set-adult" />
           </Section>
           <Section header="Library">
             <Row title="Lists" value={String(animeLists.value?.length ?? 5)} chevron onClick={() => pushV2({ name: 'anime', to: { screen: 'lists' } })} testId="anime-set-lists" />

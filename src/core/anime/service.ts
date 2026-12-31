@@ -148,7 +148,6 @@ export const DEFAULT_SETTINGS: AnimeSettings = {
   countdown: 5,
   qualityWifi: 'auto',
   qualityCellular: '720',
-  adult: true,
   downloadQuality: '1080',
   downloadWifiOnly: true,
   seekStep: 10,
@@ -598,26 +597,24 @@ export class AnimeService {
 
   async home(sourceId: string): Promise<AnimeShelf[]> {
     const src = await this.source(sourceId);
-    const adult = (await this.settings()).adult;
+    // Anime always shows everything (Kasta 2026-12-31); adult content lives only in ERO's own sources.
     const shelves = await this.browse(sourceId, () => src.home());
-    const kept = shelves.map((s) => ({ ...s, items: adult ? s.items : s.items.filter((e) => !e.adult) })).filter((s) => s.items.length > 0);
+    const kept = shelves.filter((s) => s.items.length > 0);
     const idx = await this.groupIndex();
     for (const s of kept) for (const e of s.items) this.observe(idx, sourceId, e);
     this.saveGroups(idx);
     return kept.map((s) => ({ ...s, items: s.items.map((e) => this.tagged(idx, sourceId, e)) }));
   }
 
-  /** Browse (no query) or search, by cursor. Adult titles only with the adult setting on. */
+  /** Browse (no query) or search, by cursor. Everything the source lists (no adult filter in anime). */
   async list(args: { sourceId: string; query?: string; next?: string; filters?: AnimeFilters }): Promise<AnimePage<AnimeEntry>> {
     const sourceId = needString(args?.sourceId, 'sourceId');
     const src = await this.source(sourceId);
     const next = typeof args.next === 'string' ? args.next : '';
     const filters: AnimeFilters = isObj(args.filters) ? { ...args.filters } : {};
-    const adult = (await this.settings()).adult;
-    if (!adult && src.info.filters.some((f) => f.id === 'adult')) filters['adult'] = 'false';
     const q = typeof args.query === 'string' ? args.query.trim() : '';
     const page = await this.browse(sourceId, () => (q ? src.search(q, next, filters) : src.catalogue(next, filters)));
-    const items = adult ? page.items : page.items.filter((e) => !e.adult);
+    const items = page.items;
     // The whole page is seen before any title is tagged, so seasons on one page find each other.
     const idx = await this.groupIndex();
     for (const e of items) this.observe(idx, sourceId, e);
@@ -1603,7 +1600,7 @@ export class AnimeService {
     const p = isObj(patch) ? patch : {};
     const q = (v: unknown): v is AnimeSettings['qualityWifi'] => v === 'auto' || v === '1080' || v === '720' || v === '480';
     if (p.audio === 'sub' || p.audio === 'dub') s.audio = p.audio;
-    for (const k of ['subtitles', 'autoSkipIntro', 'autoSkipOutro', 'autoNext', 'adult', 'downloadWifiOnly', 'autoPip', 'autoDownload', 'deleteAfterWatched'] as const) if (typeof p[k] === 'boolean') s[k] = p[k];
+    for (const k of ['subtitles', 'autoSkipIntro', 'autoSkipOutro', 'autoNext', 'downloadWifiOnly', 'autoPip', 'autoDownload', 'deleteAfterWatched'] as const) if (typeof p[k] === 'boolean') s[k] = p[k];
     if ((ANIME_SEEK_STEPS as readonly unknown[]).includes(p.seekStep)) s.seekStep = p.seekStep as number;
     if (typeof p.autoDownloadKeep === 'number' && Number.isFinite(p.autoDownloadKeep)) s.autoDownloadKeep = Math.max(0, Math.min(50, Math.round(p.autoDownloadKeep)));
     if ((ANIME_DELETE_DELAYS as readonly unknown[]).includes(p.deleteDelayHours)) s.deleteDelayHours = p.deleteDelayHours as number;

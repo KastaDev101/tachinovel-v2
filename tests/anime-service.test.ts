@@ -248,26 +248,24 @@ describe('anime sources', () => {
 describe('anime browse', () => {
   it('pages the catalogue by cursor, drops duplicates and broken rows, cleans URLs and ids', async () => {
     const { svc } = await installed();
-    await svc.setSettings({ adult: false });
     const p1 = await svc.list({ sourceId: 'demo-site' });
-    expect(p1.items).toHaveLength(10); // the site's page of 10 (adult hidden by the sent filter), duplicate and keyless row dropped
+    expect(p1.items).toHaveLength(10); // the site's page of 10, duplicate and keyless row dropped; adult rows not hidden
     expect(p1).toMatchObject({ hasNext: true, next: '10' });
     const s0 = p1.items[0] as AnimeEntry;
     expect(s0.ids).toEqual({ mal: 1000, anilist: 2000, imdb: 'tt0012345' });
     expect(p1.items.find((e) => e.key === 'show-3')?.cover).toBeUndefined();
-    expect(p1.items.some((e) => e.key === 'show-7')).toBe(false);
+    expect(p1.items.some((e) => e.key === 'show-7')).toBe(true); // anime shows everything (no adult filter)
     const p3 = await svc.list({ sourceId: 'demo-site', next: '20' });
     expect(p3.hasNext).toBe(false);
     expect(p3.next).toBeUndefined();
   });
 
-  it('passes only declared filters, in their shape; adult titles only with the setting on', async () => {
+  it('passes only declared filters, in their shape; anime never adds an adult filter of its own', async () => {
     const { svc, log } = await installed();
-    await svc.setSettings({ adult: false });
+    await svc.setSettings({ adult: false }); // an old setting is ignored
     await svc.list({ sourceId: 'demo-site', filters: { genres: ['Action'], year: [2026, 2021], nope: 'x', sort: 'score' } as never });
     const f = JSON.parse(new URL(log[log.length - 1] as string).searchParams.get('f') ?? '{}') as Record<string, unknown>;
-    expect(f).toEqual({ sort: 'score', genres: ['Action'], year: [2021, 2026], adult: 'false' });
-    await svc.setSettings({ adult: true });
+    expect(f).toEqual({ sort: 'score', genres: ['Action'], year: [2021, 2026] });
     const p = await svc.list({ sourceId: 'demo-site' });
     expect(p.items.some((e) => e.key === 'show-7')).toBe(true);
   });
@@ -453,7 +451,7 @@ describe('anime library, progress, history', () => {
     expect(await svc.prefsSet('demo-site', 'a', { audio: 'nope' })).toEqual({ audio: 'dub', subLang: 'es' });
     const s0 = await svc.settings();
     // 18+ titles on by default (Settings › Anime › Show 18+ Titles), downloads at 1080p over Wi-Fi only.
-    expect(s0).toMatchObject({ audio: 'sub', subtitles: true, autoNext: true, countdown: 5, adult: true, downloadQuality: '1080', downloadWifiOnly: true });
+    expect(s0).toMatchObject({ audio: 'sub', subtitles: true, autoNext: true, countdown: 5, downloadQuality: '1080', downloadWifiOnly: true });
     const s1 = await svc.setSettings({ countdown: 99, qualityWifi: '4k', style: { size: 'large', color: 'red' }, downloadQuality: '8k', downloadWifiOnly: 'yes' });
     expect(s1).toMatchObject({ downloadQuality: '1080', downloadWifiOnly: true });
     expect(await svc.setSettings({ downloadQuality: '720', downloadWifiOnly: false })).toMatchObject({ downloadQuality: '720', downloadWifiOnly: false });

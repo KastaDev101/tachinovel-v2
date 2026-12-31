@@ -32,16 +32,13 @@ export function setGenrePool(pool: readonly Hit[]): void {
 /** Every genre as picture cards (Browse › Genres › See All). */
 export function AnimeGenresScreen(): VNode {
   const sources = animeEnabledSources.value;
-  const [adult, setAdult] = useState<boolean | null>(null);
   const [fetched, setFetched] = useState<Hit[]>([]);
   useEffect(() => {
     if (!animeSources.peek()) void loadAnimeSources().catch(() => undefined);
-    void animeCall<AnimeSettings>('anime.settings.get')
-      .then((s) => setAdult(s.adult ?? true))
-      .catch(() => setAdult(true));
   }, []);
-  const names = useMemo(() => (sources && adult !== null ? orderGenres(sources.flatMap((s) => genreFilter(s)?.options?.map((o) => o.name) ?? []), undefined, adult) : null), [sources, adult]);
-  const sections = useMemo(() => (names && adult !== null ? animeGenreSections(names, adult) : null), [names, adult]);
+  // Anime always shows every genre (Kasta 2026-12-31: no adult filter in anime).
+  const names = useMemo(() => (sources ? orderGenres(sources.flatMap((s) => genreFilter(s)?.options?.map((o) => o.name) ?? []), undefined, true) : null), [sources]);
+  const sections = useMemo(() => (names ? animeGenreSections(names, true) : null), [names]);
   const pool = useMemo(() => [...lastPool, ...fetched], [fetched]);
   const cards: GenreSection[] | null = useMemo(() => {
     if (!sections) return null;
