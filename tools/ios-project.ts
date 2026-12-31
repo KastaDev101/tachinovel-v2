@@ -14,8 +14,9 @@
  *     engine and studio; models downloaded on demand or from her packs; same FluidAudio pin)
  *   - IPHONEOS_DEPLOYMENT_TARGET 17.0 (Personal Voice, StoreKit 2 APIs used, safari17 JS target)
  *
- * Usage: node tools/ios-project.ts [--check]   (--check: exit 1 if the project is out of date)
+ * Usage: node tools/ios-project.ts [--check]   (--check: exit 1 if the project is out of date or a file isn't in git)
  */
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -196,6 +197,12 @@ if (import.meta.main) {
   if (process.argv.includes('--check')) {
     if (after !== before) {
       console.error('ios project is out of date: run node tools/ios-project.ts');
+      process.exit(1);
+    }
+    // CI builds what git has: a registered file nobody added fails there after ten minutes (build 448).
+    const missing = execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', path.join(appDir, 'Native')], { cwd: root, encoding: 'utf8' }).split('\n').filter((f) => f.endsWith('.swift'));
+    if (missing.length > 0) {
+      console.error(`native Swift files not in git yet (git add them):\n  ${missing.join('\n  ')}`);
       process.exit(1);
     }
     console.log(`ios project ok (${files.length} native Swift files)`);
