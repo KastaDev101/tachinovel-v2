@@ -19,7 +19,7 @@ import type { MangaVaultHooks } from '../manga/service.ts';
 import type { MangaChapter, MangaPage } from '../manga/contract.ts';
 import type { VaultHttpRequest, VaultHttpResponse } from './client.ts';
 import type { NetState } from './settings.ts';
-import type { VaultEroDeps, VaultMangaDeps, VaultNovelDeps, VaultService, VaultStatus } from './service.ts';
+import type { VaultEroDeps, VaultAnimeDeps, VaultMangaDeps, VaultNovelDeps, VaultService, VaultStatus } from './service.ts';
 
 const STATE = 'vault/state.json';
 
@@ -41,6 +41,7 @@ export interface VaultShimDeps {
   manga: VaultMangaDeps | null;
   novels: VaultNovelDeps | null;
   ero: VaultEroDeps | null;
+  anime?: VaultAnimeDeps | null;
   deviceName: string;
   hashBase64?: (base64: string) => string;
 }
@@ -96,6 +97,7 @@ export function createVaultShim(d: VaultShimDeps): VaultShim {
           manga: d.manga,
           novels: d.novels,
           ero: d.ero,
+          ...(d.anime ? { anime: d.anime } : {}),
           emit: (st) => d.emit('vault.status', st),
           deviceName: d.deviceName,
           ...(d.hashBase64 ? { hashBase64: d.hashBase64 } : {}),

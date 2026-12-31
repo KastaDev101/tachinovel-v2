@@ -772,6 +772,16 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
           const have = await novelServices.downloads.downloadedSet(key);
           return items.map((x) => x.chapterPath).filter((p) => have.has(p));
         },
+        ready: () => !novelServices.library.onDefaults,
+        categoryNames: () => Object.fromEntries(novelServices.library.categories().map((c) => [c.id, c.name])),
+      },
+      anime: {
+        // Never opened (no library file): nothing to keep, and the anime engine is not loaded for it.
+        library: async () => {
+          if (!platform.synced.exists('anime/library.json')) return [];
+          return (await (await anime()).libraryGet()).entries.map((e) => ({ sourceId: e.sourceId, key: e.key, title: e.name, ...(e.cover ? { cover: e.cover } : {}), ...(e.list ? { list: e.list } : {}), addedAt: e.addedAt }));
+        },
+        adult: async (sourceId) => !!(await (await anime()).sources()).find((x) => x.id === sourceId)?.adult,
       },
       ero: {
         saved: async () => (await media.saved({ offset: 0, limit: 5000 })).map((x) => ({ sourceId: x.sourceId, id: x.post.id, ...(x.post.title ? { title: x.post.title } : {}), ...(x.post.cover ? { cover: x.post.cover } : {}), at: x.at })),

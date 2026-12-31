@@ -5,7 +5,7 @@
  * ack, "keep next N" for favorites, and reading from the server first with the site as the fallback.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { VaultService, type VaultChapterProgress, type VaultMangaDeps, type VaultMangaEntry, type VaultNovelDeps } from '../src/core/vault/service.ts';
+import { VaultService, type VaultAnimeDeps, type VaultChapterProgress, type VaultMangaDeps, type VaultMangaEntry, type VaultNovelDeps } from '../src/core/vault/service.ts';
 import type { NetState } from '../src/core/vault/settings.ts';
 import { demoPage, startVaultMock, type VaultMock } from '../tools/vault-mock.ts';
 import { memStore, nodeHttp } from './helpers/vault-rig.ts';
@@ -86,7 +86,7 @@ function fakeNovels(): VaultNovelDeps & { stored: string[]; pos: Map<string, { c
   };
 }
 
-function service(m: VaultMock, o: { manga?: FakeManga; novels?: ReturnType<typeof fakeNovels>; net?: NetState; binary?: boolean; now?: () => number } = {}): { s: VaultService; store: ReturnType<typeof memStore>; logs: string[]; net: { v: NetState } } {
+function service(m: VaultMock, o: { manga?: FakeManga; novels?: ReturnType<typeof fakeNovels>; anime?: VaultAnimeDeps; net?: NetState; binary?: boolean; now?: () => number } = {}): { s: VaultService; store: ReturnType<typeof memStore>; logs: string[]; net: { v: NetState } } {
   const store = memStore();
   const logs: string[] = [];
   const net = { v: o.net ?? {} };
@@ -103,6 +103,7 @@ function service(m: VaultMock, o: { manga?: FakeManga; novels?: ReturnType<typeo
     manga: o.manga ?? null,
     novels: o.novels ?? null,
     ero: { saved: () => Promise.resolve([{ sourceId: 'g1', id: 'p1', title: 'demo post', at: 3 }]) },
+    ...(o.anime ? { anime: o.anime } : {}),
     emit: () => undefined,
     deviceName: 'iPhone',
   });
@@ -149,6 +150,36 @@ describe('vault sync', () => {
     // the token never shows up in the log lines
     const token = [...mock.state.tokens.keys()][0]!;
     expect(logs.join('\n')).not.toContain(token);
+  });
+
+  it('library push: waits for every store, marks liked novels, includes anime (adult anime only in ero)', async () => {
+    mock = await startVaultMock();
+    const manga = fakeManga();
+    manga.entries.push({ sourceId: 'src', key: 's1', title: 'Demo A', categories: [], addedAt: 1 });
+    const novels = fakeNovels();
+    let ready = false;
+    novels.ready = () => ready;
+    novels.library = () => Promise.resolve([{ key: 'nov:book-1', name: 'Demo Novel', categoryIds: ['c9'], addedAt: 1 }]);
+    novels.categoryNames = () => ({ c9: 'fav' });
+    const anime: VaultAnimeDeps = {
+      library: () => Promise.resolve([{ sourceId: 'as1', key: 'show-1', title: 'Demo Show', list: 'Fav', addedAt: 4 }, { sourceId: 'as2', key: 'show-2', title: 'Demo Adult Show', addedAt: 5 }]),
+      adult: (id) => Promise.resolve(id === 'as2'),
+    };
+    const { s, logs } = service(mock, { manga, novels, anime });
+    await s.pair(mock.url, mock.code(['main']));
+    await s.settings({ favorites: 'Fav', keepNext: 0 });
+    // The novel library still runs on empty defaults (iCloud not read yet): main is not replaced with a short list.
+    await s.syncNow();
+    expect(mock.state.library.main).toEqual([]); // still the mock's initial empty list: no PUT happened
+    expect(logs.some((l) => l.includes('library push skipped'))).toBe(true);
+    ready = true;
+    await s.syncNow();
+    const lib = mock.state.library.main as { ref: string; kind: string; favorite: boolean }[];
+    expect(lib.map((x) => `${x.kind}:${x.ref}`).sort()).toEqual(['anime:as1:show-1', 'manga:src:s1', 'novel:nov:book-1']);
+    expect(lib.find((x) => x.ref === 'nov:book-1')?.favorite).toBe(true); // category "fav" = the favorites category, any case
+    expect(lib.find((x) => x.ref === 'as1:show-1')?.favorite).toBe(true);
+    expect(lib.find((x) => x.ref === 'src:s1')?.favorite).toBe(false);
+    expect(lib.some((x) => x.ref === 'as2:show-2')).toBe(false); // adult anime never in main
   });
 
   it('progress: newest wins both ways', async () => {

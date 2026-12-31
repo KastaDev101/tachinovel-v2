@@ -66,6 +66,11 @@ export class LibraryService {
     return new LibraryService(ctx, covers, doc);
   }
 
+  /** True while this session runs on empty defaults because the iCloud file couldn't be read yet (see JsonDoc.retrySynced). */
+  get onDefaults(): boolean {
+    return this.doc.degraded === 'defaults';
+  }
+
   has(key: string): boolean {
     return this.byKey.has(key);
   }

@@ -107,6 +107,26 @@ export interface VaultNovelDeps {
   read(key: string, chapterPath: string): Promise<string | null>;
   /** Hand pulled HTML to the normal novel download queue; resolves once stored (true) or not (false). */
   store(key: string, items: { chapterPath: string; html: string }[]): Promise<string[]>;
+  /** False while the library runs on empty defaults (its iCloud file couldn't be read yet): the library is not pushed then. */
+  ready?(): boolean;
+  /** Category id → name, so a novel in the favorites category counts as a favorite. */
+  categoryNames?(): Record<string, string>;
+}
+
+export interface VaultAnimeEntry {
+  sourceId: string;
+  key: string;
+  title: string;
+  cover?: string;
+  /** The series' list (category) name. */
+  list?: string;
+  addedAt: number;
+}
+
+export interface VaultAnimeDeps {
+  library(): Promise<VaultAnimeEntry[]>;
+  /** The source lists adult titles: its series are scope `ero`. */
+  adult(sourceId: string): Promise<boolean>;
 }
 
 export interface VaultEroDeps {
@@ -121,6 +141,8 @@ export interface VaultServiceDeps extends Omit<VaultClientDeps, 'store'> {
   manga: VaultMangaDeps | null;
   novels: VaultNovelDeps | null;
   ero: VaultEroDeps | null;
+  /** Anime library (pushed so the server keeps saved series too); absent on builds without anime. */
+  anime?: VaultAnimeDeps | null;
   /** Status changes for the settings screen ("vault.status"). */
   emit(payload: VaultStatus): void;
   deviceName: string;
@@ -470,8 +492,17 @@ export class VaultService {
   // ---- library ----
 
   private async pushLibrary(): Promise<void> {
-    const scopes = await this.scopes();
+    let scopes = await this.scopes();
+    // Each PUT replaces the whole scope: a missing or still-loading store would send a short list and the server would
+    // drop those series' downloads. `main` goes only when every store it holds has really loaded.
+    if (scopes.includes('main') && (!this.d.manga || !this.d.novels || this.d.novels.ready?.() === false)) {
+      this.d.log('info', 'vault: library push skipped (a library is not loaded yet)');
+      scopes = scopes.filter((x) => x !== 'main');
+    }
+    if (scopes.includes('ero') && !this.d.ero) scopes = scopes.filter((x) => x !== 'ero');
+    if (!scopes.length) return;
     const fav = (await this.settings()).favorites;
+    const isFav = (name: string | undefined): boolean => !!fav && !!name && name.trim().toLowerCase() === fav.trim().toLowerCase();
     const out: Record<VaultScope, unknown[]> = { main: [], ero: [] };
     const sc = new Map<string, VaultScope>();
     if (this.d.manga) {
@@ -480,8 +511,20 @@ export class VaultService {
       }
     }
     if (this.d.novels) {
+      const names = this.d.novels.categoryNames?.() ?? {};
       for (const n of await this.d.novels.library()) {
-        out.main.push({ ref: n.key, kind: 'novel', title: n.name, ...(n.cover && /^https?:/.test(n.cover) ? { cover: n.cover } : {}), favorite: false, categories: n.categoryIds, addedAt: n.addedAt });
+        out.main.push({ ref: n.key, kind: 'novel', title: n.name, ...(n.cover && /^https?:/.test(n.cover) ? { cover: n.cover } : {}), favorite: n.categoryIds.some((id) => isFav(names[id])), categories: n.categoryIds, addedAt: n.addedAt });
+      }
+    }
+    if (this.d.anime) {
+      const adult = new Map<string, VaultScope>();
+      for (const a of await this.d.anime.library()) {
+        let scope = adult.get(a.sourceId);
+        if (!scope) {
+          scope = (await this.d.anime.adult(a.sourceId).catch(() => false)) ? 'ero' : 'main';
+          adult.set(a.sourceId, scope);
+        }
+        out[scope].push({ ref: mangaVaultRef(a.sourceId, a.key), kind: 'anime', title: a.title, ...(a.cover && /^https?:/.test(a.cover) ? { cover: a.cover } : {}), favorite: isFav(a.list), categories: a.list ? [a.list] : [], addedAt: a.addedAt });
       }
     }
     if (this.d.ero && scopes.includes('ero')) {
