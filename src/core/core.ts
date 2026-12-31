@@ -779,9 +779,9 @@ export async function startCore(host: NativeHost, opts: { build: string }): Prom
         // Never opened (no library file): nothing to keep, and the anime engine is not loaded for it.
         library: async () => {
           if (!platform.synced.exists('anime/library.json')) return [];
-          return (await (await anime()).libraryGet()).entries.map((e) => ({ sourceId: e.sourceId, key: e.key, title: e.name, ...(e.cover ? { cover: e.cover } : {}), ...(e.list ? { list: e.list } : {}), addedAt: e.addedAt }));
+          return (await (await anime()).libraryGet()).entries.map((e) => ({ sourceId: e.sourceId, key: e.key, keys: [e.key, ...(e.members ?? [])], title: e.name, ...(e.cover ? { cover: e.cover } : {}), ...(e.list ? { list: e.list } : {}), addedAt: e.addedAt }));
         },
-        adult: async (sourceId) => !!(await (await anime()).sources()).find((x) => x.id === sourceId)?.adult,
+        adult: async (sourceId, key, lookup) => (await anime()).adultOf(sourceId, key, lookup),
       },
       ero: {
         saved: async () => (await media.saved({ offset: 0, limit: 5000 })).map((x) => ({ sourceId: x.sourceId, id: x.post.id, ...(x.post.title ? { title: x.post.title } : {}), ...(x.post.cover ? { cover: x.post.cover } : {}), at: x.at })),

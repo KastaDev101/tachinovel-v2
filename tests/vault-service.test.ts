@@ -161,9 +161,19 @@ describe('vault sync', () => {
     novels.ready = () => ready;
     novels.library = () => Promise.resolve([{ key: 'nov:book-1', name: 'Demo Novel', categoryIds: ['c9'], addedAt: 1 }]);
     novels.categoryNames = () => ({ c9: 'fav' });
+    // One source with mixed titles (the source itself lists adult ones): the flag is per season key, never per source.
+    const flags: Record<string, boolean | undefined> = { 'show-1': false, 'show-1b': false, 'show-2': true, 'show-3': undefined };
+    const looked: string[] = [];
     const anime: VaultAnimeDeps = {
-      library: () => Promise.resolve([{ sourceId: 'as1', key: 'show-1', title: 'Demo Show', list: 'Fav', addedAt: 4 }, { sourceId: 'as2', key: 'show-2', title: 'Demo Adult Show', addedAt: 5 }]),
-      adult: (id) => Promise.resolve(id === 'as2'),
+      library: () => Promise.resolve([
+        { sourceId: 'as1', key: 'show-1', keys: ['show-1', 'show-1b'], title: 'Demo Show', list: 'Fav', addedAt: 4 },
+        { sourceId: 'as1', key: 'show-2', title: 'Demo Adult Show', addedAt: 5 },
+        { sourceId: 'as1', key: 'show-3', title: 'Demo Unknown Show', addedAt: 6 },
+      ]),
+      adult: (_id, key, lookup) => {
+        if (lookup) looked.push(key);
+        return Promise.resolve(lookup || key !== 'show-1b' ? flags[key] : undefined);
+      },
     };
     const { s, logs } = service(mock, { manga, novels, anime });
     await s.pair(mock.url, mock.code(['main']));
@@ -175,11 +185,16 @@ describe('vault sync', () => {
     ready = true;
     await s.syncNow();
     const lib = mock.state.library.main as { ref: string; kind: string; favorite: boolean }[];
-    expect(lib.map((x) => `${x.kind}:${x.ref}`).sort()).toEqual(['anime:as1:show-1', 'manga:src:s1', 'novel:nov:book-1']);
+    // Merged season show-1b is its own row; the adult title and the unknown one are not in main.
+    expect(lib.map((x) => `${x.kind}:${x.ref}`).sort()).toEqual(['anime:as1:show-1', 'anime:as1:show-1b', 'manga:src:s1', 'novel:nov:book-1']);
+    expect(looked).toContain('show-1b'); // a season not saved yet is asked once from the source
+    expect(logs.some((l) => l.includes('1 anime season(s) left out'))).toBe(true);
     expect(lib.find((x) => x.ref === 'nov:book-1')?.favorite).toBe(true); // category "fav" = the favorites category, any case
     expect(lib.find((x) => x.ref === 'as1:show-1')?.favorite).toBe(true);
     expect(lib.find((x) => x.ref === 'src:s1')?.favorite).toBe(false);
-    expect(lib.some((x) => x.ref === 'as2:show-2')).toBe(false); // adult anime never in main
+    expect(lib.find((x) => x.ref === 'as1:show-1b')?.favorite).toBe(true);
+    expect(lib.some((x) => x.ref === 'as1:show-2' || x.ref === 'as1:show-3')).toBe(false); // adult never in main; unknown never guessed
+    expect(mock.state.library.ero).toEqual([]); // no ero grant: the adult title waits, it is not moved to main
   });
 
   it('progress: newest wins both ways', async () => {

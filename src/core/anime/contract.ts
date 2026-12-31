@@ -443,6 +443,9 @@ export interface AnimeLibraryEntry {
   nextAiring?: { episode: number; at: number };
   /** Other seasons of the same show folded into this entry (their progress stays under their own keys). */
   members?: string[];
+  /** Each season key's adult flag as its source gave it (this entry's key and its members'), saved once known: the
+   *  home-server push files a season under ERO or not by it, per title, never per source. */
+  adultKeys?: Record<string, boolean>;
   /** How the folded seasons were tied to it. */
   mergedBy?: AnimeGroupBasis;
   /** The site's own show grouping (kept so a restore on another phone groups the same way). */

@@ -98,3 +98,16 @@ describe('Anime episode list view per show', () => {
     expect(src).toContain('keepView({ bookmarkedOnly: !bookmarkedOnly });');
   });
 });
+
+describe('Anime library adult flag per season (home-server scope)', () => {
+  it('is saved from the entry when added, read without a lookup, and unknown stays unknown', async () => {
+    const { svc } = await animeEngine();
+    await svc.libraryAdd('demo-site', { key: 'a', title: { english: 'Show a' }, ids: {}, episodes: 3, adult: false }, 'watching');
+    await svc.libraryAdd('demo-site', { key: 'c', title: { english: 'Show c' }, ids: {}, episodes: 3 }, 'watching');
+    expect(await svc.adultOf('demo-site', 'a', false)).toBe(false);
+    expect((await svc.libraryGet()).entries.find((e) => e.key === 'a')?.adultKeys).toEqual({ a: false });
+    expect(await svc.adultOf('demo-site', 'c', false)).toBeUndefined(); // never guessed without a lookup
+    expect(await svc.adultOf('demo-site', 'c', true)).toBeUndefined(); // the demo site's details carry no flag
+    expect(await svc.adultOf('demo-site', 'zz', true)).toBeUndefined(); // not in the library
+  });
+});
