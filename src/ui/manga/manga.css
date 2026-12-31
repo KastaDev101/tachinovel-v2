@@ -650,6 +650,13 @@ button.mg-transition {
   height: 70vh;
 }
 
+/* ...or the series' usual page shape (reader-logic.ts shapeEstimate: page-img.tsx sets it as the aspect ratio), so a
+   chapter whose images haven't arrived is about as long as it really is. */
+.mg-strip .mg-page.is-unsized.is-est {
+  height: auto;
+  min-height: 0;
+}
+
 .mg-zoom .mg-page.is-unsized {
   min-height: 0;
 }

@@ -88,3 +88,27 @@ export function resumeChapter(chapters: readonly MangaChapter[], lastKey?: strin
 export function webOnlyChapter(pages: readonly MangaPageImage[]): boolean {
   return pages.length === 1 && typeof pages[0]?.web === 'string' && pages[0].web !== '';
 }
+
+/**
+ * Webtoon: how tall a page of unknown size stands until its image arrives, as height / width. A chapter joining the
+ * strip has no page sizes yet; with every page held at a fixed 70vh, a chapter of tall slices stood at half its real
+ * length or less, so a fling over the join flew through all of it (still empty) into the chapter after (Kasta
+ * 2026-12-31, "it will like skip a chapter"). The pages already measured in this series say what its pages look like:
+ * the median of the last ones (at least SHAPE_MIN), within sane bounds. Too few measured: undefined (70vh).
+ */
+export const SHAPE_MIN = 3;
+export const SHAPE_KEEP = 40;
+export const SHAPE_BOUNDS = [0.4, 16] as const;
+export function shapeEstimate(ratios: Iterable<number>): number | undefined {
+  const r = [...ratios].filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => a - b);
+  if (r.length < SHAPE_MIN) return undefined;
+  const m = r.length % 2 ? (r[(r.length - 1) / 2] as number) : ((r[r.length / 2 - 1] as number) + (r[r.length / 2] as number)) / 2;
+  return Math.min(SHAPE_BOUNDS[1], Math.max(SHAPE_BOUNDS[0], m));
+}
+/** Notes one measured page (by its id, so a page loaded again counts once); keeps the newest SHAPE_KEEP. */
+export function noteShape(shapes: Map<string, number>, id: string, width: number, height: number): void {
+  if (!(width > 0 && height > 0)) return;
+  shapes.delete(id);
+  shapes.set(id, height / width);
+  while (shapes.size > SHAPE_KEEP) shapes.delete(shapes.keys().next().value as string);
+}

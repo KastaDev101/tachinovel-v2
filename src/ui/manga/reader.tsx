@@ -39,11 +39,11 @@ import { AUTO_SPEED, readerSettingsFor, readerStore, resetSeriesSettings, setRea
 import { useAutoScroll } from './auto-scroll.ts';
 import { useImmersive } from '../native/use-immersive.ts';
 import { isLight, type PageScan } from './crop.ts';
-import { PageImg } from './page-img.tsx';
+import { PageImg, rememberSize } from './page-img.tsx';
 import { pageRelayUrl } from './page-src.ts';
 import { prefetchLevel } from '../net-policy.ts';
 import { savedChapterPages } from './downloads.ts';
-import { makeSpreads, tapZone, webOnlyChapter } from './reader-logic.ts';
+import { makeSpreads, noteShape, shapeEstimate, tapZone, webOnlyChapter } from './reader-logic.ts';
 import type { MangaChapter, MangaDetails, MangaPageImage } from './types.ts';
 import { needsVerify, verifyThen } from './verify.ts';
 import { trackStill, whenStill } from '../scroll-still.ts';
@@ -118,7 +118,21 @@ function restoreAnchor(sc: HTMLElement, a: LineAnchor): void {
   const el = a.el.isConnected ? a.el : sc.querySelector<HTMLElement>(`section[data-section="${CSS.escape(a.chapter)}"] ${sel}`);
   if (!el) return;
   const diff = el.getBoundingClientRect().top - a.y;
-  if (Math.abs(diff) >= 0.5) sc.scrollTop += diff;
+  if (Math.abs(diff) >= 0.5) shiftScroll(sc, diff);
+}
+
+/**
+ * Moves the scroll position by `d` (fractional) to keep the place. WebKit keeps whole-pixel scroll positions, so
+ * what one move couldn't apply is carried into the next one while nothing else moved the scroll in between (several
+ * pages sized in one go stayed a few pixels off otherwise).
+ */
+const scrollCarry = new WeakMap<HTMLElement, { at: number; v: number }>();
+function shiftScroll(sc: HTMLElement, d: number): void {
+  const c = scrollCarry.get(sc);
+  const from = sc.scrollTop;
+  const want = from + d + (c && c.at === from ? c.v : 0);
+  sc.scrollTop = want;
+  scrollCarry.set(sc, { at: sc.scrollTop, v: want - sc.scrollTop });
 }
 
 /**
@@ -152,6 +166,7 @@ function noMotion(): boolean {
 /**
  * Warms page images ahead: the same address (and CORS mode) the page's own <img> uses, so WebKit's cache serves it
  * (the native relay on the phone); pages needing headers off the phone load through the core, so they are skipped.
+ * Each one's size is noted too, so a page of the next chapter warmed this way joins the strip at its real height.
  */
 function warmPages(pages: MangaPageImage[]): void {
   for (const p of pages) {
@@ -161,8 +176,20 @@ function warmPages(pages: MangaPageImage[]): void {
     const img = new Image();
     if (relay) img.crossOrigin = 'anonymous';
     img.decoding = 'async';
+    img.onload = () => rememberSize(p.url, img.naturalWidth, img.naturalHeight);
     img.src = u;
   }
+}
+
+/** Per series (this run): the shapes of its pages measured so far (reader-logic.ts noteShape / shapeEstimate). */
+const seriesShapes = new Map<string, Map<string, number>>();
+function shapesOf(id: string): Map<string, number> {
+  let m = seriesShapes.get(id);
+  if (!m) {
+    seriesShapes.set(id, (m = new Map<string, number>()));
+    while (seriesShapes.size > 20) seriesShapes.delete(seriesShapes.keys().next().value as string);
+  }
+  return m;
 }
 
 export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; chapterKey: string; title?: string; atEnd?: boolean }): VNode {
@@ -395,10 +422,11 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
         const page = Number(hit.dataset['page']);
         setCur((c) => (c.chapterKey === key && c.page === page ? c : { chapterKey: key, page }));
       }
-      // The last page fully scrolled past the bottom: read.
+      // The last page fully scrolled past the bottom: read. Only the chapter being read (the line in its last page or
+      // end row): a short chapter after it, all on screen below the line, is not read yet (and isn't current).
       if (sc.scrollTop + sc.clientHeight >= sc.scrollHeight - 4) {
         const last = loaded[loaded.length - 1];
-        if (last) setCur({ chapterKey: last.chapter.key, page: last.pages.length - 1 });
+        if (last && last.pages.length && hit?.dataset['chapter'] === last.chapter.key) setCur({ chapterKey: last.chapter.key, page: last.pages.length - 1 });
       }
       if (sc.scrollHeight - sc.scrollTop - sc.clientHeight < sc.clientHeight * 2) void appendNext();
     });
@@ -842,13 +870,14 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
   }
   function onSized(el: HTMLElement, before: number): void {
     const sc = scroller.current;
+    if (el instanceof HTMLImageElement) noteShape(shapesOf(id), `${el.dataset['chapter'] ?? ''}:${el.dataset['page'] ?? ''}`, el.naturalWidth, el.naturalHeight);
     if (paged && el.closest('.mg-spread.is-current')) alignSpread();
     if (!sc || paged) return;
-    const delta = el.offsetHeight - before;
-    if (delta && el.offsetTop + before <= readingLine(sc)) sc.scrollTop += delta;
+    const delta = el.getBoundingClientRect().height - before;
+    if (Math.abs(delta) > 0.01 && el.offsetTop + before <= readingLine(sc)) shiftScroll(sc, delta);
   }
   const markWebRead = (key: string): void => setWebRead((w) => (w.includes(key) ? w : [...w, key]));
-  const page = (l: Loaded, p: MangaPageImage, eager: boolean): VNode => (
+  const page = (l: Loaded, p: MangaPageImage, eager: boolean, estimate?: number): VNode => (
     <PageImg
       key={`${l.chapter.key}:${p.index}`}
       sourceId={props.sourceId}
@@ -862,6 +891,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
       onScan={(n, r) => onScan(l.chapter.key, n, r)}
       virtual={!paged}
       settle={settle}
+      estimate={estimate}
     />
   );
   const reloadAll = (): void => {
@@ -870,6 +900,9 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
     void mangaCall<MangaChapter[]>('manga.chapters', known).then(setChapters).catch((err: unknown) => setError(toUiError(err)));
   };
 
+  // Webtoon: a chapter after the last one in the strip, not locked (appendNext joins it).
+  const lastIn = loaded.length && chapters ? chapters.findIndex((c) => c.key === loaded[loaded.length - 1]?.chapter.key) : -1;
+  const moreToJoin = lastIn > 0 && chapters?.[lastIn - 1]?.locked !== true;
   let body: VNode;
   if (error && !loaded.length) body = <div class="mg-reader-state"><ErrorState error={error} onRetry={reloadAll} onSolve={verifyThen(props.sourceId, reloadAll)} /></div>;
   else if (!loaded.length) body = <div class="mg-reader-state"><Spinner size={28} /></div>;
@@ -888,6 +921,8 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
                   const before = li === 0 && i >= 0 ? chapters?.[i + 1] : undefined;
                   const after = i > 0 ? chapters?.[i - 1] : undefined;
                   const title = chapters?.[i]?.title ?? l.chapter.title;
+                  // Pages of unknown size stand as tall as this series' pages usually are (read when they mount).
+                  const est = shapeEstimate(shapesOf(id).values());
                   return (
                     <section data-section={l.chapter.key}>
                       {li === 0 && before && (
@@ -896,7 +931,7 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
                           {before.title}
                         </button>
                       )}
-                      {l.pages.map((p) => page(l, p, p.index < prefs.preload + 1))}
+                      {l.pages.map((p) => page(l, p, p.index < prefs.preload + 1, est))}
                       <div class="mg-transition is-end" data-testid="manga-chapter-end">
                         <span class="mg-end-title">Finished {title}</span>
                         {after ? (
@@ -916,11 +951,9 @@ export function MangaReaderScreen(props: { sourceId: string; mangaKey: string; c
               }}
             />
           ))}
-          {appending && (
-            <div class="mg-more">
-              <Spinner />
-            </div>
-          )}
+          {/* Its space stays while there is a next chapter to join (a failed load taking it away would pull the strip's
+              bottom up under the reader: the scroll clamps and the page being read jumps). */}
+          {(appending || moreToJoin) && <div class="mg-more">{appending && <Spinner />}</div>}
         </div>
         </KeepPlace>
       </div>

@@ -22,6 +22,10 @@ import { readOnSite } from './verify.ts';
 
 /** Natural sizes of pages seen this run (by URL): a page shown again (or a box standing in for it) is sized at once. */
 const natural = new Map<string, readonly [number, number]>();
+/** A page image loaded ahead (reader.tsx warmPages): a page mounting later with this URL is sized at once. */
+export function rememberSize(url: string, width: number, height: number): void {
+  if (url && width > 0 && height > 0) natural.set(url, [width, height]);
+}
 
 /** One IntersectionObserver per scroll container and margin, shared by every page in it. */
 type Shared = Map<string, { io: IntersectionObserver; fns: Map<Element, (on: boolean) => void> }>;
@@ -55,6 +59,7 @@ export function PageImg(props: {
   chapterKey: string;
   page: MangaPageImage;
   eager: boolean;
+  /** The page's height changed from `before` (its exact height, getBoundingClientRect). */
   onSized?: (el: HTMLElement, before: number) => void;
   /** A "reads on the site" card was opened in the in-app sheet and closed again. */
   onWebRead?: () => void;
@@ -69,6 +74,9 @@ export function PageImg(props: {
    * not mid-fling, where keeping the place would stop the scroll (scroll-still.ts). Until then it keeps its height.
    * Absent: at once. */
   settle?: (el: HTMLElement, apply: () => void) => void;
+  /** Webtoon: a page of unknown size stands this tall (height / width) until its image arrives, instead of 70vh
+   * (reader-logic.ts shapeEstimate). Read once, when the page mounts. */
+  estimate?: number | undefined;
 }): VNode {
   const p = props.page;
   const key = scanKey(p.url);
@@ -115,7 +123,7 @@ export function PageImg(props: {
         // A crop changes the page's height: when it may (settle), reported to onSized (the layout effect below).
         const apply = (): void => {
           if (!alive.current) return;
-          heightBefore.current = box.current?.offsetHeight ?? -1;
+          heightBefore.current = box.current?.getBoundingClientRect().height ?? -1;
           setCut(r.crop);
         };
         const b = box.current;
@@ -144,7 +152,7 @@ export function PageImg(props: {
   function showFailed(on: boolean): void {
     const go = (): void => {
       if (!alive.current) return;
-      swapBefore.current = box.current?.offsetHeight ?? -1;
+      swapBefore.current = box.current?.getBoundingClientRect().height ?? -1;
       setFailed(on);
     };
     const b = box.current;
@@ -192,7 +200,11 @@ export function PageImg(props: {
   }, [p.url]);
 
   // Webtoon: decode ahead, and drop far pages (only once loaded, so the box knows its exact height).
-  const dims = p.width !== undefined && p.height !== undefined ? ([p.width, p.height] as const) : natural.get(p.url);
+  // The size is fixed when the page mounts and changes only by its own load (size() below): another page with the same
+  // address (a credits page at the end of every chapter) learning it must never resize this one, which may be above
+  // the reading line mid-fling, with nothing keeping the place.
+  const [dims, setDims] = useState<readonly [number, number] | undefined>(() => (p.width !== undefined && p.height !== undefined ? ([p.width, p.height] as const) : natural.get(p.url)));
+  const [estimate] = useState(props.estimate);
   const canVirtual = props.virtual === true && p.text === undefined && !p.web && !failed;
   useEffect(() => {
     const el = box.current;
@@ -257,6 +269,8 @@ export function PageImg(props: {
       </div>
     );
   const sized = dims !== undefined;
+  // Unknown size: the series' usual page shape holds the place (webtoon), else 70vh (manga.css).
+  const est = !sized && props.virtual === true && estimate !== undefined ? estimate : undefined;
   const wideCls = wide ? ' is-wide' : '';
   const im = imgEl.current;
   if (c && props.crop === 'all' && im?.naturalWidth) {
@@ -266,7 +280,7 @@ export function PageImg(props: {
     const f = Math.min(1, Math.sqrt(16e6 / (cw * ch)));
     return <canvas ref={setBox} class={`mg-page${wideCls}`} {...data} width={Math.round(cw * f)} height={Math.round(ch * f)} role="img" aria-label={`Page ${p.index + 1}`} />;
   }
-  const style: Record<string, string> = dims ? { aspectRatio: `${dims[0]} / ${dims[1]}` } : {};
+  const style: Record<string, string> = dims ? { aspectRatio: `${dims[0]} / ${dims[1]}` } : est !== undefined ? { aspectRatio: `1 / ${est}` } : {};
   if (c && props.crop === 'sides' && c.l + c.r >= 0.01) {
     // Wider than the strip by the cut, shifted left by the left cut, clipped to the strip (the strip hides the rest).
     const k = 1 / (1 - c.l - c.r);
@@ -279,7 +293,7 @@ export function PageImg(props: {
   return (
     <img
       ref={setBox}
-      class={`mg-page${sized ? '' : ' is-unsized'}${wideCls}${hold && props.crop === 'all' ? ' is-hold' : ''}`}
+      class={`mg-page${sized ? '' : ' is-unsized'}${est !== undefined ? ' is-est' : ''}${wideCls}${hold && props.crop === 'all' ? ' is-hold' : ''}`}
       crossOrigin={relayed && src === relayed ? 'anonymous' : undefined}
       src={src ?? undefined}
       alt={`Page ${p.index + 1}`}
@@ -294,9 +308,16 @@ export function PageImg(props: {
         imgEl.current = el;
         const size = (): void => {
           if (!alive.current || !el.isConnected) return;
-          const before = el.offsetHeight;
-          el.classList.remove('is-unsized');
-          if (el.naturalWidth && el.naturalHeight) natural.set(p.url, [el.naturalWidth, el.naturalHeight]);
+          // Exact (offsetHeight rounds: a few pages sized at once were kept in place a few pixels off).
+          const before = el.getBoundingClientRect().height;
+          el.classList.remove('is-unsized', 'is-est');
+          // The estimated shape goes with the placeholder; the render below sets the real one (the same height).
+          if (!sized) el.style.removeProperty('aspect-ratio');
+          if (el.naturalWidth && el.naturalHeight) {
+            const d = [el.naturalWidth, el.naturalHeight] as const;
+            natural.set(p.url, d);
+            setDims((o) => o ?? d);
+          }
           setWide(el.naturalWidth > el.naturalHeight);
           props.onSized?.(el, before);
           runScan(el);

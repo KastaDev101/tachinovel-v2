@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { isLight, scanKey, scanPixels } from '../src/ui/manga/crop.ts';
 import { cleanOverrides, parseReaderStore, READER_DEFAULTS, resolveReader, withoutSeries, withSetting } from '../src/ui/manga/reader-prefs.ts';
-import { tapZone } from '../src/ui/manga/reader-logic.ts';
+import { noteShape, SHAPE_BOUNDS, SHAPE_KEEP, shapeEstimate, tapZone } from '../src/ui/manga/reader-logic.ts';
 import { BACKUP_UI_KEYS } from '../src/core/backup/ui-keys.ts';
 
 type RGB = [number, number, number];
@@ -144,5 +144,34 @@ describe('tap layouts', () => {
     expect(tapZone(0.1, 0.5, 'edge', false, true)).toBe('prev');
     expect(tapZone(0.5, 0.5, 'lr', false, true)).toBe('menu');
     expect(tapZone(0.5, 0.5, 'off', false, true)).toBe('menu');
+  });
+});
+
+describe('webtoon placeholders: the series page shape', () => {
+  it('needs SHAPE_MIN measured pages, then gives their median height / width', () => {
+    const m = new Map<string, number>();
+    noteShape(m, 'c1:0', 800, 2400);
+    noteShape(m, 'c1:1', 800, 1600);
+    expect(shapeEstimate(m.values())).toBeUndefined();
+    noteShape(m, 'c1:2', 800, 4000);
+    expect(shapeEstimate(m.values())).toBe(3);
+    noteShape(m, 'c1:3', 800, 3200);
+    expect(shapeEstimate(m.values())).toBe(3.5);
+  });
+  it('a page measured again counts once; only the newest SHAPE_KEEP count; bad sizes are ignored', () => {
+    const m = new Map<string, number>();
+    for (let i = 0; i < 5; i++) noteShape(m, 'c1:0', 800, 8000);
+    noteShape(m, 'c1:1', 0, 100);
+    noteShape(m, 'c1:2', 800, 0);
+    expect(m.size).toBe(1);
+    for (let i = 0; i < SHAPE_KEEP + 10; i++) noteShape(m, `c2:${i}`, 100, 100 + i);
+    expect(m.size).toBe(SHAPE_KEEP);
+    expect(m.has('c1:0')).toBe(false);
+    expect(m.has(`c2:${SHAPE_KEEP + 9}`)).toBe(true);
+  });
+  it('stays within sane bounds (a run of spreads or of very long strips)', () => {
+    expect(shapeEstimate([0.1, 0.1, 0.2])).toBe(SHAPE_BOUNDS[0]);
+    expect(shapeEstimate([40, 50, 60])).toBe(SHAPE_BOUNDS[1]);
+    expect(shapeEstimate([Number.NaN, -1, 2, 2, 2])).toBe(2);
   });
 });
