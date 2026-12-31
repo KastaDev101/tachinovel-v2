@@ -4,7 +4,7 @@
  * - the All · General · Romance · Manga · ERO chips (ERO = 18+ sources; Romance / Manga = the source's groups) and
  *   Candidates (trial sources in review order, Keep / Drop);
  * - Browse's group pills General · Romance · Manga · ERO 18+: each fills its home from its sources only; ERO (and the
- *   18+ Romance demo source) gone with Show 18+ Titles off, falling back to General;
+ *   18+ Romance demo source) with no switch to hide it: an old stored "off" is ignored;
  * - a library series whose source is gone stays, labelled "Source removed".
  */
 import path from 'node:path';
@@ -107,7 +107,7 @@ describe('Manhwa sources: ERO, Candidates, Source removed (PC shell, demo source
     await back();
   });
 
-  it('Browse groups: General by default, each pill fills the home from its own sources; 18+ off drops ERO and falls back', async () => {
+  it('Browse groups: General by default, each pill fills the home from its own sources; Spicy has no switch and stays', async () => {
     await shell.page.getByTestId('manga-tab-browse').click();
     const b = pane('browse');
     const modes = b.getByTestId('manga-browse-groups');
@@ -127,13 +127,20 @@ describe('Manhwa sources: ERO, Candidates, Source removed (PC shell, demo source
     await modes.getByRole('tab', { name: 'Spicy' }).click();
     await expect.poll(() => only(['demo-color:']), { timeout: 15_000 }).toBe(true);
     expect(await shell.page.evaluate(() => localStorage.getItem('tachinovel.v2.manga.browseGroup'))).toBe('ero');
-    // Show 18+ Titles off: ERO and the 18+ Romance demo source go; the saved ERO mode falls back to General.
-    const set = await openSettings();
-    await set.getByTestId('mangaset-adult').click();
-    await back();
+    // No switch hides Spicy: a stored "off" from an older build is ignored on the next launch, and Settings has no row.
+    await shell.page.evaluate(() => {
+      const k = 'tachinovel.v2.manga.prefs';
+      const v = JSON.parse(localStorage.getItem(k) ?? '{}') as Record<string, unknown>;
+      localStorage.setItem(k, JSON.stringify({ ...v, adult: false }));
+    });
+    await shell.page.reload();
     await shell.page.getByTestId('manga-tab-browse').click();
-    await expect.poll(() => modes.locator('.mg-pill').allTextContents(), { timeout: 15_000 }).toEqual(['General', 'Manga']);
-    expect(await modes.getAttribute('data-group')).toBe('general');
-    await expect.poll(() => only(['demo-webtoon:', 'demo-cand-a:']), { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => modes.locator('.mg-pill').allTextContents(), { timeout: 15_000 }).toEqual(['General', 'Romance', 'Manga', 'Spicy']);
+    expect(await modes.getAttribute('data-group')).toBe('ero');
+    await expect.poll(() => only(['demo-color:']), { timeout: 15_000 }).toBe(true);
+    const set = await openSettings();
+    await set.getByTestId('manga-source-groups').waitFor({ timeout: 5000 });
+    expect(await set.getByTestId('mangaset-adult').count()).toBe(0);
+    await back();
   });
 });

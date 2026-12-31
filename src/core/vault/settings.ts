@@ -21,7 +21,7 @@ export interface VaultSettings {
   adult: boolean;
 }
 
-export const DEFAULT_VAULT_SETTINGS: VaultSettings = { upload: true, cellular: false, keepNext: 3, favorites: '', ero: false, adult: false };
+export const DEFAULT_VAULT_SETTINGS: VaultSettings = { upload: true, cellular: false, keepNext: 3, favorites: '', ero: true, adult: true };
 
 export function cleanVaultSettings(v: unknown, base: VaultSettings = DEFAULT_VAULT_SETTINGS): VaultSettings {
   const o = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
@@ -32,14 +32,15 @@ export function cleanVaultSettings(v: unknown, base: VaultSettings = DEFAULT_VAU
     cellular: bool('cellular'),
     keepNext: Math.min(MAX_KEEP_NEXT, Math.max(0, n)),
     favorites: typeof o.favorites === 'string' ? o.favorites.slice(0, 100) : base.favorites,
-    ero: bool('ero'),
-    adult: bool('adult'),
+    // Spicy moves like everything else (owner 2026-12-31: no extra step): both always on, stored values ignored.
+    ero: true,
+    adult: true,
   };
 }
 
-/** ERO data moves only with all three: the 18+ setting, the owner's switch, and the server's grant. */
-export function eroAllowed(s: VaultSettings, hasEroScope: boolean): boolean {
-  return s.adult && s.ero && hasEroScope;
+/** Spicy (scope `ero`) data moves whenever the server has given this device the scope (it does at pairing). */
+export function eroAllowed(_s: VaultSettings, hasEroScope: boolean): boolean {
+  return hasEroScope;
 }
 
 export interface NetState {

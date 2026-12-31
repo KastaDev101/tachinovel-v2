@@ -1,7 +1,7 @@
 /**
  * Settings › Home Server in the built UI (PC shell, personal flavor). The "server" is a made-up in-process answer
  * table for one .ts.net address (no network, no real site): pairing with a pasted link, the status rows, every
- * switch reaching the core's vault settings, the ERO section following Show 18+ Titles, a refused web-update key
+ * switch reaching the core's vault settings, no switch for Spicy, a refused web-update key
  * (401 on /v1/app/ota/manifest.json) shown as one quiet line, and Unpair.
  */
 import path from 'node:path';
@@ -105,8 +105,6 @@ describe('Settings › Home Server (PC shell, made-up server)', () => {
     await expect.poll(async () => (await shell.core.call<Status>('vault.status')).settings.upload, { timeout: 5000 }).toBe(false);
     await screen.getByTestId('vault-keep').locator('select').selectOption('5');
     await expect.poll(async () => (await shell.core.call<Status>('vault.status')).settings.keepNext, { timeout: 5000 }).toBe(5);
-    await screen.getByTestId('vault-ero').locator('input').click();
-    await expect.poll(async () => (await shell.core.call<Status>('vault.status')).settings.ero, { timeout: 5000 }).toBe(true);
 
     // Reopened: the screen shows what the core keeps.
     await back();
@@ -116,17 +114,15 @@ describe('Settings › Home Server (PC shell, made-up server)', () => {
     expect(await again.getByTestId('vault-upload').locator('input').isChecked()).toBe(false);
   });
 
-  it('ERO is offered only while Show 18+ Titles is on, and the core hears the switch', async () => {
+  it('Spicy has no switch: nothing to turn on or off, and a stored "off" is ignored', async () => {
     await back();
-    await shell.page.evaluate(() => {
-      const k = 'tachinovel.v2.manga.prefs';
-      const v = JSON.parse(localStorage.getItem(k) ?? '{}') as Record<string, unknown>;
-      localStorage.setItem(k, JSON.stringify({ ...v, adult: false }));
-    });
+    await shell.core.call('vault.settings', { patch: { ero: false, adult: false } });
     const screen = await openVault();
     await screen.getByTestId('vault-upload').waitFor({ timeout: 5000 });
     expect(await screen.getByTestId('vault-ero').count()).toBe(0);
-    await expect.poll(async () => (await shell.core.call<Status>('vault.status')).settings.adult, { timeout: 5000 }).toBe(false);
+    expect(await screen.textContent()).not.toContain('Back Up Spicy');
+    const { settings } = await shell.core.call<Status>('vault.status');
+    expect([settings.ero, settings.adult]).toEqual([true, true]);
   });
 
   it('a refused web-update key shows one quiet line under Server', async () => {

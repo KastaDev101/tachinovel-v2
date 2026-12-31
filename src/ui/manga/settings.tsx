@@ -87,9 +87,6 @@ export function MangaSettingsScreen(): VNode {
             <Row title={`Reset ${Object.keys(readerStore.value.series).length} Series Reader Settings`} tint onClick={() => resetSeriesSettings()} testId="mangaset-reset-reader" />
           </Section>
         )}
-        <Section header="Content">
-          <SwitchRow title="Show Spicy" subtitle="Off: Spicy sources and titles are left out of Browse, search, genres, Also On and Migrate" checked={p.adult} onChange={(v) => setMangaPrefs({ adult: v })} testId="mangaset-adult" />
-        </Section>
         <Section header="Library">
           <Row title="Categories" value={String(mangaLibrary.value?.categories.length ?? 0)} chevron onClick={() => pushV2({ name: 'mangaCategories' })} testId="mangaset-categories" />
         </Section>

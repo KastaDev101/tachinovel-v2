@@ -3,7 +3,6 @@
  * manhwa, right-to-left for manga) unless the user picked one for that series or changed the default.
  */
 import { signal } from '@preact/signals';
-import { callCore } from '../capacitor-client.ts';
 import { onBackupRestored } from '../shell/backup-restored.ts';
 import type { MangaViewer } from './types.ts';
 
@@ -83,7 +82,8 @@ export function parsePrefs(raw: string | null): MangaPrefs {
     preload: typeof v.preload === 'number' && v.preload >= 1 && v.preload <= 10 ? Math.round(v.preload) : DEFAULTS.preload,
     tapZones: (['edges', 'lr', 'kindle', 'edge', 'off'] as unknown[]).includes(v.tapZones) ? (v.tapZones as TapZones) : DEFAULTS.tapZones,
     keepAwake: typeof v.keepAwake === 'boolean' ? v.keepAwake : DEFAULTS.keepAwake,
-    adult: typeof v.adult === 'boolean' ? v.adult : DEFAULTS.adult,
+    // Spicy always shows (owner 2026-12-31: no switch); an old stored false is ignored.
+    adult: true,
     perSeries: per,
     ...(Array.isArray(v.preferred) ? { preferred: v.preferred.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length < 80).slice(0, 200) } : {}),
     ...(Array.isArray(v.lastCategories) ? { lastCategories: v.lastCategories.filter((x): x is string => typeof x === 'string' && x.length > 0 && x.length <= 80).slice(0, 50) } : {}),
@@ -105,8 +105,6 @@ onBackupRestored(() => (mangaPrefs.value = read()));
 
 export function setMangaPrefs(patch: Partial<MangaPrefs>): void {
   const next = { ...mangaPrefs.peek(), ...patch };
-  // The home server backs up ERO only while 18+ is on (src/core/vault): tell it when the switch moves.
-  if (patch.adult !== undefined && patch.adult !== mangaPrefs.peek().adult) void callCore('vault.adult', { on: patch.adult }).catch(() => undefined);
   mangaPrefs.value = next;
   try {
     localStorage.setItem(KEY, JSON.stringify(next));

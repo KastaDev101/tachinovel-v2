@@ -1,8 +1,8 @@
 /**
  * Settings › Home Server (personal flavor): pair this iPhone with the homelab's TachiNovel server, see whether it is
  * reachable and how full it is, sync now, and the switches the core's sync obeys (src/core/vault): Upload My
- * Downloads, Also on Cellular, Keep Next N for a favorites category, Back Up ERO (only while Settings › Manhwa ›
- * Show 18+ Titles is on). Every switch is a `vault.settings` patch the core reads on its next round.
+ * Downloads, Also on Cellular, Keep Next N for a favorites category (Spicy has no switch: it is backed up whenever the
+ * server grants it). Every switch is a `vault.settings` patch the core reads on its next round.
  * Web updates come from the paired server too (src/core/ota/vault-source.ts): when it refused this iPhone's key (401),
  * one quiet line under Server says so (core `ota.status` → vault.refused).
  */
@@ -40,17 +40,6 @@ export interface VaultStatusView {
   counts: { uploaded: number; pulled: number };
 }
 
-/** The app's 18+ switch (Settings › Manhwa › Show 18+ Titles; src/ui/manga/prefs.ts, default on). */
-export function adultOn(): boolean {
-  try {
-    const raw = localStorage.getItem('tachinovel.v2.manga.prefs');
-    const v = raw ? (JSON.parse(raw) as { adult?: unknown }) : null;
-    return v?.adult !== false;
-  } catch {
-    return true;
-  }
-}
-
 const KEEP = [0, 1, 2, 3, 5, 10, 20];
 
 /** Under Server when the home server refused this iPhone's key for web updates (401). */
@@ -65,7 +54,6 @@ export function VaultScreen(): VNode {
   const [link, setLink] = useState('');
   const [categories, setCategories] = useState<string[]>([]);
   const [otaEnded, setOtaEnded] = useState(false);
-  const adult = adultOn();
   const otaCheck = (): void => {
     callCore<{ vault?: { refused?: unknown } } | null>('ota.status').then(
       (o) => setOtaEnded(o?.vault?.refused === true),
@@ -74,7 +62,6 @@ export function VaultScreen(): VNode {
   };
 
   useEffect(() => {
-    void callCore('vault.adult', { on: adult }).catch(() => undefined);
     callCore<VaultStatusView>('vault.status').then(setSt, (err: unknown) => setError(message(err)));
     otaCheck();
     callCore<{ categories?: string[] }>('manga.library.get').then(
@@ -179,11 +166,6 @@ export function VaultScreen(): VNode {
               <SelectRow title="Keep Next" value={String(s.keepNext)} options={KEEP.map((n) => ({ value: String(n), label: n === 0 ? 'Off' : `${n}` }))} onChange={(v) => set({ keepNext: Number(v) })} testId="vault-keep" />
               <SelectRow title="Favorites" value={s.favorites} options={[{ value: '', label: 'None' }, ...categories.map((c) => ({ value: c, label: c }))]} onChange={(v) => set({ favorites: v })} testId="vault-favorites" />
             </Section>
-            {adult && (
-              <Section header="Spicy" footer={st.scopes.includes('ero') ? 'Your saved Spicy posts and Spicy manhwa are backed up too.' : 'Allow Spicy for this iPhone on the homelab dashboard first.'}>
-                <SwitchRow title="Back Up Spicy" checked={s.ero} onChange={(v) => set({ ero: v })} testId="vault-ero" />
-              </Section>
-            )}
             <Section>
               <Row title={busy === 'unpair' ? 'Unpairing…' : 'Unpair This iPhone'} destructive disabled={busy !== ''} onClick={() => void run('unpair', () => callCore<VaultStatusView>('vault.unpair'))} testId="vault-unpair" />
             </Section>

@@ -1,6 +1,6 @@
 /**
  * Settings › Manhwa › Browse Tabs (owner, 2026-12-12; the Manhwa side of Settings › ERO › Home Feed): one row per Browse
- * tab (General, Romance, Manga, and ERO while Show 18+ Titles is on) with the number of sources feeding it now; each
+ * tab (General, Romance, Manga, and ERO) with the number of sources feeding it now; each
  * opens a screen listing every installed source with an iOS switch = "this source feeds this tab". A switch starts at
  * the source's default (its adapter's groups and 18+ flag), so nothing changes until one is flipped; a source can be
  * added to a tab it isn't in by default or taken out of one. Reset to Default puts the whole tab back.
@@ -95,9 +95,7 @@ export function MangaBrowseTabScreen(props: { tab: BrowseGroup }): VNode {
   const changed = list ? changedIn(tab, list, o) : 0;
   const title = `${TAB_LABEL[tab]} Tab`;
   let body: VNode;
-  if (tab === 'ero' && !adult)
-    body = <EmptyState icon="lock.fill" title="Spicy Is Hidden" message="Turn on Show Spicy in Settings › Manhwa to use the Spicy tab." testId="manga-tab-adult-off" />;
-  else if (!list) body = <div class="grouped" />;
+  if (!list) body = <div class="grouped" />;
   else if (list.length === 0) body = <EmptyState icon="book" title="No Sources Yet" message="Add a source in Settings › Manhwa › Sources." testId="manga-tab-none" />;
   else
     body = (

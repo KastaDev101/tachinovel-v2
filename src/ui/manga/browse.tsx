@@ -15,7 +15,7 @@
  *   that sort.
  * - Swipe left/right on the pill bar (only while it fits without scrolling) picks the next group; the section's tab
  *   swipe (shell/tab-swipe.ts) never starts on pills, the hero or the rows (they claim the gesture).
- * - ERO only while Show 18+ Titles is on and an 18+ source is on (source-groups.ts browseGroups); a saved ERO falls
+ * - ERO only while an 18+ source is on (source-groups.ts browseGroups); a saved ERO falls
  *   back to General. Pull to refresh reloads the picked group.
  */
 import './browse.css';
@@ -350,7 +350,7 @@ function GroupFeed(props: FeedProps): VNode {
       {group === 'ero' && (
         <p class="mg-adult-note" data-testid="manga-ero-note">
           <Icon name="lock.fill" size={13} />
-          Spicy sources only · Show Spicy is on in Settings › Manhwa
+          Spicy sources only
         </p>
       )}
       {body}

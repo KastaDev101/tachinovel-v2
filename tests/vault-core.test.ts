@@ -113,7 +113,8 @@ describe('vault settings', () => {
     expect(transferAllowed(s, { lowPower: true }).ok).toBe(false);
     expect(transferAllowed(s, {}).ok).toBe(true);
     expect(eroAllowed({ ...s, adult: true, ero: true }, true)).toBe(true);
-    expect(eroAllowed({ ...s, adult: false, ero: true }, true)).toBe(false);
+    expect(eroAllowed({ ...s, adult: false, ero: false }, true)).toBe(true); // no app switch any more
+    expect(cleanVaultSettings({ ero: false, adult: false })).toMatchObject({ ero: true, adult: true });
     expect(eroAllowed({ ...s, adult: true, ero: true }, false)).toBe(false);
   });
 });

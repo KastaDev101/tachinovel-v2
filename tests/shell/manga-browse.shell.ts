@@ -4,7 +4,7 @@
  * - the pinned group pills switch the whole scroll, each group keeping its scroll offset and loaded grid pages;
  * - the discovery home flows into "Everything in <group>", an endless grid that keeps loading pages;
  * - the header hides going down and comes back going up; the context bar shows in the grid;
- * - the ERO pill is gone with Show 18+ Titles off;
+ * - Spicy has no switch: the pill always shows, and an old stored "off" is ignored;
  * - pull to refresh reloads the picked group.
  */
 import path from 'node:path';
@@ -224,7 +224,7 @@ describe('Manhwa Browse, layout C (PC shell, demo sources)', () => {
     await expect.poll(tiles, { timeout: 10_000 }).toBeGreaterThan(0);
   });
 
-  it('with Show 18+ Titles off the ERO pill is gone', async () => {
+  it('Spicy has no switch: the pill stays and Settings offers nothing to turn it off', async () => {
     await explained('ero-pill', () => pill('ero').click());
     await expect.poll(() => active().getAttribute('data-group')).toBe('ero');
     expect(await active().getByTestId('manga-ero-note').isVisible()).toBe(true);
@@ -232,13 +232,13 @@ describe('Manhwa Browse, layout C (PC shell, demo sources)', () => {
     await shell.page.locator('.section-pane.is-active .tab-pane.is-active[data-tab="manga-more"]').getByTestId('manga-more-settings').click();
     const set = top().getByTestId('screen-settings-manga');
     await set.waitFor({ timeout: 5000 });
-    await set.getByTestId('mangaset-adult').click();
+    await set.getByTestId('mangaset-categories').waitFor({ timeout: 5000 });
+    expect(await set.getByTestId('mangaset-adult').count()).toBe(0);
+    expect(await set.textContent()).not.toContain('Show Spicy');
     await top().locator('[data-testid="nav-back"]').first().click();
     await shell.page.waitForTimeout(450);
     await shell.page.getByTestId('manga-tab-browse').click();
-    await expect.poll(() => pane().getByRole('tab').allTextContents(), { timeout: 15_000 }).toEqual(['General', 'Manga']);
-    await expect.poll(() => active().getAttribute('data-group')).toBe('general');
-    expect(await pane().locator('.mg-feed[data-group="ero"]').count()).toBe(0);
+    await expect.poll(() => pane().getByRole('tab').allTextContents(), { timeout: 15_000 }).toEqual(['General', 'Romance', 'Manga', 'Spicy']);
   });
 
   it('ran without page errors', () => {

@@ -183,7 +183,7 @@ export function MangaSourcesSection(): VNode {
       <Section
         header="Sources"
         headerAction={removable ? <BarButton text={editing ? 'Done' : 'Edit'} bold={editing} onClick={() => setEditing((v) => !v)} testId="manga-sources-edit" /> : undefined}
-        footer="Browse, search and genres mix the sources that are on, one group at a time: General, Romance, Manga or Spicy (only with Show Spicy on). A source that’s off stays installed. ★ marks a Preferred source: when a series is on several sources, its listing is the one shown, and it ranks first in search and recommendations. Tap a source to browse its own catalogue with filters; Edit removes one."
+        footer="Browse, search and genres mix the sources that are on, one group at a time: General, Romance, Manga or Spicy. A source that’s off stays installed. ★ marks a Preferred source: when a series is on several sources, its listing is the one shown, and it ranks first in search and recommendations. Tap a source to browse its own catalogue with filters; Edit removes one."
       >
         {all && all.length > 0 && (
           <div class="mg-src-groups" data-testid="manga-source-groups">

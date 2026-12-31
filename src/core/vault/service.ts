@@ -459,8 +459,6 @@ export class VaultService {
    * ask with the cheapest ERO call (progress newer than any time: an empty list, or 403 FORBIDDEN_SCOPE).
    */
   private async probeEro(): Promise<void> {
-    const s = await this.settings();
-    if (!s.adult || !s.ero) return;
     const has = this.client.hasScope('ero');
     const scopes = (on: boolean): string[] => ['main', ...(on ? ['ero'] : [])];
     try {

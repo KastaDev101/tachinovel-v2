@@ -54,7 +54,7 @@ describe('manga reader parts', () => {
   it('parsePrefs: defaults, ranges and unknown modes dropped', () => {
     // Show 18+ Titles is on by default (Settings › Manhwa › Content), like Anime's.
     expect(parsePrefs(null)).toEqual({ mode: 'auto', gap: false, preload: 3, tapZones: 'edges', keepAwake: true, adult: true, perSeries: {} });
-    expect(parsePrefs(JSON.stringify({ mode: 'rtl', gap: true, preload: 40, tapZones: 'lr', keepAwake: false, adult: false, perSeries: { a: 'double', b: 'sideways' } }))).toEqual({ mode: 'rtl', gap: true, preload: 3, tapZones: 'lr', keepAwake: false, adult: false, perSeries: { a: 'double' } });
+    expect(parsePrefs(JSON.stringify({ mode: 'rtl', gap: true, preload: 40, tapZones: 'lr', keepAwake: false, adult: false, perSeries: { a: 'double', b: 'sideways' } }))).toEqual({ mode: 'rtl', gap: true, preload: 3, tapZones: 'lr', keepAwake: false, adult: true, perSeries: { a: 'double' } }); // Spicy always shows (no switch)
     expect(parsePrefs(JSON.stringify({ adult: 'no' })).adult).toBe(true);
     expect(parsePrefs('nope').mode).toBe('auto');
   });

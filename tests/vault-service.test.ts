@@ -113,7 +113,7 @@ function service(m: VaultMock, o: { manga?: FakeManga; novels?: ReturnType<typeo
 const pages = (n: number, seed: string): { name: string; data: Buffer }[] => Array.from({ length: n }, (_, i) => ({ name: `${String(i + 1).padStart(4, '0')}.jpg`, data: demoPage(`${seed}-${i}`) }));
 
 describe('vault sync', () => {
-  it('pushes the library, progress and inventory; ERO only with 18+, the switch and the server grant', async () => {
+  it('pushes the library, progress and inventory; Spicy whenever the server grants it, no app switch', async () => {
     mock = await startVaultMock();
     const manga = fakeManga();
     manga.entries.push({ sourceId: 'src', key: 's1', title: 'Demo A', categories: ['Fav'], addedAt: 1 }, { sourceId: 'adult', key: 'x1', title: 'Demo B', categories: [], addedAt: 2 });
@@ -128,12 +128,12 @@ describe('vault sync', () => {
     const lib = mock.state.library.main as { ref: string; kind: string; favorite: boolean }[];
     expect(lib.map((x) => x.ref).sort()).toEqual(['nov:book-1', 'src:s1']);
     expect(lib.find((x) => x.ref === 'src:s1')?.favorite).toBe(true);
-    expect(mock.state.library.ero).toEqual([]); // no grant, no switch
+    expect(mock.state.library.ero).toEqual([]); // no grant yet
     expect([...mock.state.progress.values()].map((p) => `${p.ref}/${p.item}`).sort()).toEqual(['nov:book-1/ch-1', 'src:s1/c1']);
     expect(mock.state.inventory.main).toEqual(expect.arrayContaining([{ ref: 'src:s1', item: 'c1', bytes: 10 }]));
     expect((await s.status()).lastError).toBeNull();
-    // ERO: 18+ and the switch on, but no grant: still nothing in scope ero
-    await s.settings({ adult: true, ero: true });
+    // Spicy has no app switch (owner 2026-12-31): an old stored 'off' is ignored, and still nothing moves without the grant
+    await s.settings({ adult: false, ero: false });
     await s.syncNow();
     expect(mock.state.library.ero).toEqual([]);
     // the dashboard grants ero (health doesn't say; the ERO probe finds it): the next sync sends the adult series and
@@ -142,11 +142,6 @@ describe('vault sync', () => {
     await s.syncNow();
     expect((mock.state.library.ero as { ref: string }[]).map((x) => x.ref).sort()).toEqual(['adult:x1', 'g1:post:p1']);
     expect((mock.state.library.main as { ref: string }[]).some((x) => x.ref === 'adult:x1')).toBe(false);
-    // 18+ turned off in the app: ERO stops
-    await s.settings({ adult: false });
-    mock.state.library.ero = [];
-    await s.syncNow();
-    expect(mock.state.library.ero).toEqual([]);
     // the token never shows up in the log lines
     const token = [...mock.state.tokens.keys()][0]!;
     expect(logs.join('\n')).not.toContain(token);
@@ -355,7 +350,7 @@ describe('vault reading', () => {
     expect(await s.pages('src', 'zz', 'c1')).toBeNull(); // unknown series
     expect(await s.novelChapter('nov:book-1', 'ch-1', 'interactive')).toBe('<p>from server</p>');
     expect(await s.novelChapter('nov:book-1', 'ch-2', 'interactive')).toBeNull();
-    // ERO series need the grant and the switches
+    // Spicy series need the grant
     mock.addSeries({ ref: 'adult:x1', kind: 'manga', scope: 'ero', items: [{ item: 'c1', files: pages(1, 'x') }] });
     expect(await s.pages('adult', 'x1', 'c1')).toBeNull();
     // the server goes away: the reader gets null quickly (site fallback), and stays quick while it's down
