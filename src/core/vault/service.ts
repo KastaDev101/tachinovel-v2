@@ -127,8 +127,6 @@ export interface VaultAnimeEntry {
 
 export interface VaultAnimeDeps {
   library(): Promise<VaultAnimeEntry[]>;
-  /** One title's adult flag (per season key, never per source); undefined = not known yet (left out of the push). */
-  adult(sourceId: string, key: string, lookup: boolean): Promise<boolean | undefined>;
 }
 
 export interface VaultEroDeps {
@@ -519,25 +517,13 @@ export class VaultService {
       }
     }
     if (this.d.anime) {
-      // Scope per title: a season whose adult flag isn't known yet is left out (never guessed into `main`) and asked
-      // again next push, as the server keeps a series in the scope of its first push. Lookups are capped per push.
-      let lookups = 0;
-      let unknown = 0;
+      // Anime is never behind the ERO lock (Kasta 2026-12-31: "for anime, there should be no adult locker ... ERO is
+      // very separate and specific"): every season of every library show goes to `main`, merged seasons as their own rows.
       for (const a of await this.d.anime.library()) {
         for (const key of [...new Set(a.keys?.length ? a.keys : [a.key])]) {
-          let adult = await this.d.anime.adult(a.sourceId, key, false).catch(() => undefined);
-          if (adult === undefined && lookups < 12) {
-            lookups++;
-            adult = await this.d.anime.adult(a.sourceId, key, true).catch(() => undefined);
-          }
-          if (adult === undefined) {
-            unknown++;
-            continue;
-          }
-          out[adult ? 'ero' : 'main'].push({ ref: mangaVaultRef(a.sourceId, key), kind: 'anime', title: a.title, ...(a.cover && /^https?:/.test(a.cover) ? { cover: a.cover } : {}), favorite: isFav(a.list), categories: a.list ? [a.list] : [], addedAt: a.addedAt });
+          out.main.push({ ref: mangaVaultRef(a.sourceId, key), kind: 'anime', title: a.title, ...(a.cover && /^https?:/.test(a.cover) ? { cover: a.cover } : {}), favorite: isFav(a.list), categories: a.list ? [a.list] : [], addedAt: a.addedAt });
         }
       }
-      if (unknown) this.d.log('info', `vault: ${unknown} anime season(s) left out of the push until their adult flag is known`);
     }
     if (this.d.ero && scopes.includes('ero')) {
       for (const p of await this.d.ero.saved()) out.ero.push({ ref: `${p.sourceId}:post:${p.id}`, kind: 'gallery', title: p.title ?? '', ...(p.cover && /^https?:/.test(p.cover) ? { cover: p.cover } : {}), favorite: false, categories: [], addedAt: p.at });

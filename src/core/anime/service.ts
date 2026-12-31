@@ -765,7 +765,6 @@ export class AnimeService {
         if (e === primary) continue;
         members.add(e.key);
         for (const m of e.members ?? []) members.add(m);
-        if (e.adultKeys) primary.adultKeys = { ...e.adultKeys, ...primary.adultKeys };
         primary.addedAt = Math.min(primary.addedAt, e.addedAt);
         if (e.lastWatchedAt && (!primary.lastWatchedAt || e.lastWatchedAt > primary.lastWatchedAt)) primary.lastWatchedAt = e.lastWatchedAt;
         delete lib.entries[animeRef(e.sourceId, e.key)];
@@ -1013,7 +1012,6 @@ export class AnimeService {
     const same = this.findEntry(lib, idx, sourceId, e.key);
     if (same && same.key !== e.key) {
       same.members = [...new Set([...(same.members ?? []), e.key])];
-      if (typeof e.adult === 'boolean') same.adultKeys = { ...same.adultKeys, [e.key]: e.adult };
       same.mergedBy ??= idx.group(sourceId, e.key)?.by ?? 'library';
       if (typeof list === 'string' && hasList(lists, list)) same.list = list;
       idx.link(sourceId, same.key, e.key, 'library');
@@ -1044,7 +1042,6 @@ export class AnimeService {
       ...(e.episodes !== undefined ? { episodes: e.episodes } : old?.episodes !== undefined ? { episodes: old.episodes } : {}),
       ...(old?.lastWatchedAt ? { lastWatchedAt: old.lastWatchedAt } : {}),
       ...(old?.members?.length ? { members: old.members } : {}),
-      ...(old?.adultKeys || typeof e.adult === 'boolean' ? { adultKeys: { ...old?.adultKeys, ...(typeof e.adult === 'boolean' ? { [e.key]: e.adult } : {}) } } : {}),
       ...(old?.mergedBy ? { mergedBy: old.mergedBy } : {}),
       ...(isObj(e.cluster) && typeof e.cluster.id === 'string' ? { cluster: e.cluster } : old?.cluster ? { cluster: old.cluster } : {}),
     };
@@ -1055,32 +1052,6 @@ export class AnimeService {
     lib.entries[ref] = row;
     await this.library.save();
     return row;
-  }
-
-  /**
-   * One library season's adult flag (key = the entry's own key or one of its members): saved on the entry once known;
-   * unknown ones are asked from the source once (details) and saved. undefined when still unknown or the lookup failed
-   * (the home-server push then leaves that season out and asks again next time).
-   */
-  async adultOf(sourceId: string, key: string, lookup = true): Promise<boolean | undefined> {
-    const lib = await this.library.get();
-    const e = this.findEntry(lib, await this.groupIndex(), sourceId, key);
-    if (!e) return undefined;
-    const known = e.adultKeys?.[key];
-    if (typeof known === 'boolean') return known;
-    if (!lookup) return undefined;
-    try {
-      const d = await this.details(sourceId, key);
-      if (typeof d.adult !== 'boolean') return undefined;
-      const now = this.findEntry(await this.library.get(), await this.groupIndex(), sourceId, key);
-      if (now) {
-        now.adultKeys = { ...now.adultKeys, [key]: d.adult };
-        await this.library.save();
-      }
-      return d.adult;
-    } catch {
-      return undefined;
-    }
   }
 
   async setList(sourceId: string, key: string, list: unknown): Promise<AnimeLibraryEntry> {
