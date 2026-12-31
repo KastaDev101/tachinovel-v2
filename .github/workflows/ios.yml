@@ -135,7 +135,7 @@ jobs:
     # the first run); same version as the playwright-core devDependency.
     container: mcr.microsoft.com/playwright:v1.63.0-noble
     # The suite (42 files, one at a time) took 8-15 min on the runner by 12-11 and the 15-min limit cancelled it.
-    timeout-minutes: 30
+    timeout-minutes: 45 # 2026-12-31: the suite reached ~28 min and one run hit the old 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
