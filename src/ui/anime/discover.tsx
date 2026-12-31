@@ -14,7 +14,7 @@ import { SearchField, Spinner } from '@v1/ui/components/controls.tsx';
 import { EmptyState, ErrorState, SkeletonGrid } from '@v1/ui/components/feedback.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
-import type { AnimeDetailsResult, AnimeEntry, AnimeFilterDef, AnimeFilters, AnimeHistoryEntry, AnimePage, AnimeSettings, AnimeShelf, AnimeSourceInfo } from '../../core/anime/contract.ts';
+import type { AnimeDetailsResult, AnimeEntry, AnimeFilterDef, AnimeFilters, AnimeHistoryEntry, AnimePage, AnimeShelf, AnimeSourceInfo } from '../../core/anime/contract.ts';
 import { DiscoverHero, DiscoverRow, type HeroSlide } from '../discover/home.tsx';
 import { GenreCardRow } from '../discover/genre-browse.tsx';
 import { genreCards, homeGenreNames, setGenrePool } from './genres.tsx';
@@ -265,7 +265,6 @@ const DONE_EMPTY: Home = { hero: [], recommended: [], trending: [], latest: [], 
  */
 async function loadHome(all: readonly AnimeSourceInfo[], skip: ReadonlySet<string>, set: (patch: Partial<Home>) => void, fan: Fanout, used: readonly string[], feeds: Record<string, RowFeed>): Promise<void> {
   const sources = homeSources(all, used);
-  const settings = await animeCall<AnimeSettings>('anime.settings.get').catch(() => null);
   let calls = 0;
   let offlineFails = 0;
   const track = <T,>(p: Promise<T>): Promise<T> => {

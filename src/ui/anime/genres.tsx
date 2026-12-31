@@ -8,7 +8,6 @@
 import type { VNode } from 'preact';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { Screen } from '@v1/ui/components/screen.tsx';
-import type { AnimeSettings } from '../../core/anime/contract.ts';
 import { GenreBrowse, type GenreSection } from '../discover/genre-browse.tsx';
 import { animeGenreSections, genreCards as cardsOf } from './genre-sections.ts';
 import { listedWithGenres } from '../discover/genre-match.ts';
@@ -16,7 +15,7 @@ import { createFanout } from '../discover/fanout.ts';
 import { normGenre, orderGenres } from '../discover/taste.ts';
 import { pushV2 } from '../shell/routes.tsx';
 import { animeImage, DemoNote } from './common.tsx';
-import { animeCall, animeEnabledSources, animeSources, loadAnimeSources } from './data.ts';
+import { animeEnabledSources, animeSources, loadAnimeSources } from './data.ts';
 import { genreFilter, genreValue, listOf, type Hit } from './discover.tsx';
 
 export { animeGenreSections, homeGenreNames } from './genre-sections.ts';
