@@ -43,5 +43,7 @@ export type V2Route =
   | { name: 'mangaSources' }
   /** Web Novels › Browse › Sources › See All: every source in your languages; tap = that source's own browse. */
   | { name: 'novelSources' }
+  /** Web Novels › Browse › Popular › See All: every discovery source's Popular pages, merged and endless (novels/popular.tsx). */
+  | { name: 'novelPopular' }
   | { name: 'settingsAnime' }
   | { name: 'anime'; to: AnimeTo };

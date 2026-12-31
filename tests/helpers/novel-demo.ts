@@ -112,9 +112,14 @@ function json(v: unknown): Route {
   return { body: JSON.stringify(v), headers: { 'content-type': 'application/json' } };
 }
 
-/** Answers every made-up site's API from memory; undefined for other URLs. */
-export function novelDemoRouter(req: NativeHttpRequest): Route | undefined {
-  const s = NOVEL_DEMO_SOURCES.find((x) => req.url.startsWith(x.site));
+/** A made-up novel's genres (as its page lists them), for checking genre rows against each item's own data. */
+export function novelDemoGenres(s: DemoNovelSource, path: string): string[] | undefined {
+  return catalog(s).find((n) => n.path === path)?.genres;
+}
+
+/** Answers every made-up site's API from memory (plus `extra` made-up sources); undefined for other URLs. */
+export function novelDemoRouter(req: NativeHttpRequest, extra: readonly DemoNovelSource[] = []): Route | undefined {
+  const s = [...NOVEL_DEMO_SOURCES, ...extra].find((x) => req.url.startsWith(x.site));
   if (!s) return undefined;
   const url = new URL(req.url);
   const p = url.pathname.replace(/^\/api\//, '');

@@ -247,6 +247,7 @@ function renderRoute(route: Route | V2Route): VNode {
     case 'mangaBrowseTab':
     case 'mangaSources':
     case 'novelSources':
+    case 'novelPopular':
     case 'settingsAnime':
     case 'anime':
       return renderV2Route(route);

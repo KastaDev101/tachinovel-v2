@@ -1,8 +1,10 @@
 /**
  * Web Novels › Browse in the design of Manhwa, Anime and ERO (owner, 2026-12-12; design A, docs/design/directions):
  * large title, one search field (searches every source: v1's global search), then the discovery home built from the
- * shared pieces (src/ui/discover): a featured carousel, Continue Reading, Popular and Latest Updates merged from your
- * sources, Genres (+ For You), and the Sources row whose header opens the Sources list (sources.tsx). Everything v1's
+ * shared pieces (src/ui/discover): a featured carousel, Continue Reading, Popular (See All: popular.tsx), a Popular in
+ * <genre> row for each of the 3 genres you read most, Latest Updates, Genres (+ For You), and the Sources row whose
+ * header opens the Sources list (sources.tsx). Hide Machine-Translated Sources (Settings › Web Novels, discovery.ts)
+ * keeps machine-translation sources out of the rows; they stay in the Sources row and in search. Everything v1's
  * Browse had stays one tap away: a source's own browse (cards, the list, long-press menu), Latest by source, the
  * Genres sheet and genre search, For You, Languages, Extensions (bar button, the Get Sources card, the list), the
  * first-run Get Started card, In Library marks (live, from the library).
@@ -25,8 +27,10 @@ import { openNovel, openReader, push } from '@v1/ui/state/nav.ts';
 import { library, libraryKeys, progressVersion, reloadSources, settings, sources } from '@v1/ui/state/store.ts';
 import { DiscoverHero, DiscoverRow, type HeroSlide } from '../discover/home.tsx';
 import { GenreCards } from '../genre-cards/lazy.tsx';
+import { pushV2 } from '../shell/routes.tsx';
 import { dismissGetStarted, getStartedDismissed, v1Browse } from './browse-v1.ts';
-import { GENRE_CHIPS, heroArt, itemKey, loadNovelHome, LOADING, readNow, type NovelHome } from './home-data.ts';
+import { discoverySources, hidesMachineTranslated, TOP_GENRES } from './discovery.ts';
+import { GENRE_CHIPS, heroArt, itemKey, loadNovelHome, LOADING, readNow, recentReads, type NovelHome } from './home-data.ts';
 import { NovelSourcesRow, openExtensions, orderedSources } from './sources.tsx';
 
 /** Featured slides on top. */
@@ -37,7 +41,7 @@ const RECENT = 12;
 /** The Get Started card showed this session: it stays while you install the first suggestions (v1's rule). */
 let welcomeShownThisSession = false;
 
-function NovelTile({ it, inLibrary, source }: { it: BrowseItem; inLibrary: boolean; source: string | undefined }): VNode {
+export function NovelTile({ it, inLibrary, source }: { it: BrowseItem; inLibrary: boolean; source: string | undefined }): VNode {
   return (
     <button
       type="button"
@@ -73,6 +77,27 @@ function ResumeTile({ h }: { h: HistoryEntry }): VNode {
   );
 }
 
+/** Where a Popular in <genre> row will be while the genres you read most are worked out (no title yet, same size). */
+function GenreRowPlaceholder(): VNode {
+  return (
+    <section class="dc-row" aria-busy="true" aria-label="Loading" data-testid="novel-row-genre-loading">
+      <div class="dc-row-head">
+        <h2 class="dc-row-title">
+          <span class="tn-nv-skel-title skel" />
+        </h2>
+      </div>
+      <div class="dc-hrow hscroll" data-noswipe>
+        {Array.from({ length: 4 }, (_, i) => (
+          <span class="dc-skel-tile" key={i} aria-hidden="true">
+            <span class="dc-skel-cover skel" />
+            <span class="dc-skel-line skel" />
+          </span>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 /** Featured: popular novels with a cover, ones not in your library first. */
 function heroItems(popular: readonly BrowseItem[], keys: ReadonlySet<string>): BrowseItem[] {
   const withCover = popular.filter((it) => it.cover);
@@ -83,6 +108,9 @@ export function NovelBrowseScreen(): VNode {
   const all = sources.value;
   const languages = settings.value.languages;
   const list = useMemo(() => orderedSources(all, languages), [all, languages]);
+  // The rows' sources: machine-translation ones out while Hide Machine-Translated Sources is on (the Sources row keeps them).
+  const hideMtl = hidesMachineTranslated(settings.value);
+  const discover = useMemo(() => discoverySources(list, hideMtl), [list, hideMtl]);
   const names = useMemo(() => new Map(all.map((s) => [s.id, s.name] as const)), [all]);
   const keys = libraryKeys.value;
   const [home, setHome] = useState<NovelHome>(LOADING);
@@ -98,19 +126,19 @@ export function NovelBrowseScreen(): VNode {
   useRefreshWhenShown('browse', () => progressVersion.value, () => void recent.reload({ silent: true }));
 
   // The rows reload when the set of sources changes (not when their order does), and on pull-to-refresh.
-  const setKey = list
+  const setKey = discover
     .map((s) => `${s.id}@${s.version}`)
     .sort()
     .join(',');
   useEffect(() => {
     let live = true;
-    if (list.length === 0) {
-      setHome({ popular: [], latest: [], genres: [], offline: false });
+    if (discover.length === 0) {
+      setHome({ popular: [], latest: [], genreRows: [], genres: [], offline: false });
       return;
     }
     setHome(LOADING);
-    void loadNovelHome(list, (patch) => live && setHome((h) => ({ ...h, ...patch })), () => live).catch(
-      () => live && setHome((h) => ({ popular: h.popular ?? [], latest: h.latest ?? [], genres: h.genres ?? [], offline: h.offline })),
+    void loadNovelHome(discover, (patch) => live && setHome((h) => ({ ...h, ...patch })), () => live, recentReads(library.peek())).catch(
+      () => live && setHome((h) => ({ popular: h.popular ?? [], latest: h.latest ?? [], genreRows: h.genreRows ?? [], genres: h.genres ?? [], offline: h.offline })),
     );
     return () => {
       live = false;
@@ -157,13 +185,16 @@ export function NovelBrowseScreen(): VNode {
     : null;
 
   const reads = recent.data ?? null;
-  const canForYou = list.some((s) => s.hasFilters) && entries.some((e) => e.lastReadAt !== undefined);
+  const hasReads = entries.some((e) => e.lastReadAt !== undefined);
+  const canForYou = list.some((s) => s.hasFilters) && hasReads;
   const firstRun = all.every((s) => s.builtIn);
   if (firstRun && !dismissed) welcomeShownThisSession = true;
   const showWelcome = !dismissed && (firstRun || welcomeShownThisSession);
   const otherLang = all.filter((s) => s.enabled && !inLanguages(s.lang, languages)).length;
   const loaded = home.popular !== null && home.latest !== null;
   const nothing = loaded && home.popular?.length === 0 && home.latest?.length === 0 && (reads?.length ?? 0) === 0;
+  /** Every source in your languages is a machine-translation one, and they're hidden. */
+  const allHidden = list.length > 0 && discover.length === 0;
   const tile = (it: BrowseItem): VNode => <NovelTile key={itemKey(it)} it={it} inLibrary={keys.has(itemKey(it))} source={names.get(it.pluginId)} />;
   const v1 = v1Browse();
 
@@ -198,7 +229,12 @@ export function NovelBrowseScreen(): VNode {
       <div data-testid="novel-discover">
         <DiscoverHero slides={slides} testId="novel-hero" />
         {reads && reads.length > 0 && <DiscoverRow title="Continue Reading" items={reads} testId="novel-row-continue" render={(h) => <ResumeTile key={itemKey(h)} h={h} />} />}
-        <DiscoverRow title="Popular" items={home.popular} testId="novel-row-popular" render={tile} />
+        <DiscoverRow title="Popular" items={home.popular} testId="novel-row-popular" onMore={() => pushV2({ name: 'novelPopular' })} render={tile} />
+        {home.genreRows
+          ? home.genreRows.map((r) => (
+              <DiscoverRow key={r.genre} title={`Popular in ${r.genre}`} items={r.items} testId="novel-row-genre" onMore={() => push({ name: 'genre', genre: r.genre })} render={tile} />
+            ))
+          : hasReads && discover.length > 0 && Array.from({ length: TOP_GENRES }, (_, i) => <GenreRowPlaceholder key={i} />)}
         <DiscoverRow title="Latest Updates" items={home.latest} testId="novel-row-latest" onMore={() => push({ name: 'latest' })} render={tile} />
         <GenreCards
           view="NovelBrowseRow"
@@ -206,7 +242,16 @@ export function NovelBrowseScreen(): VNode {
         />
         {nothing && (
           <div class="dc-state">
-            <EmptyState icon="books.vertical.fill" title="Nothing to Show Yet" message="Your sources had nothing to list. Pull down to try again, or open a source below." testId="novel-browse-nothing" />
+            <EmptyState
+              icon="books.vertical.fill"
+              title="Nothing to Show Yet"
+              message={
+                allHidden
+                  ? 'Your sources are all machine-translated, and Hide Machine-Translated Sources is on (Settings › Web Novels). Open a source below, or turn it off.'
+                  : 'Your sources had nothing to list. Pull down to try again, or open a source below.'
+              }
+              testId="novel-browse-nothing"
+            />
           </div>
         )}
         <NovelSourcesRow />

@@ -56,3 +56,43 @@
   box-shadow: inset 0 0 0 0.5px var(--separator, rgba(128, 128, 128, 0.35));
 }
 
+
+/* a Popular in <genre> row's title while the genres you read most are worked out (the row keeps its height) */
+.tn-nv-skel-title {
+  display: inline-block;
+  width: 190px;
+  max-width: 60%;
+  height: 20px;
+  border-radius: 6px;
+  vertical-align: middle;
+}
+
+/* Popular › See All (popular.tsx): one virtual row = three fixed 2:3 covers and a fixed text box (popularRowHeight) */
+.tn-nv-vgrid-wrap {
+  padding-top: 4px;
+}
+
+.novel-grid.tn-nv-vrow {
+  padding: 0 20px;
+  column-gap: 12px;
+}
+
+.tn-nv-vrow .grid-text {
+  box-sizing: border-box;
+  height: 90px;
+  overflow: hidden;
+}
+
+/* "Also on 2 more sources": wraps to a second line rather than being cut at phone widths */
+.tn-nv-also {
+  font-size: 11.5px;
+  line-height: 14px;
+  color: var(--label-3, var(--label-2));
+}
+
+.tn-nv-more {
+  display: flex;
+  justify-content: center;
+  min-height: 56px;
+  padding: 12px 20px;
+}

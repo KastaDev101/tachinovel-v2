@@ -8,16 +8,17 @@
  */
 import type { VNode } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { Row, Section } from '@v1/ui/components/controls.tsx';
+import { Row, Section, SwitchRow } from '@v1/ui/components/controls.tsx';
 import { EmptyState, SkeletonRows } from '@v1/ui/components/feedback.tsx';
 import { Icon } from '@v1/ui/components/icon.tsx';
 import { Screen } from '@v1/ui/components/screen.tsx';
 import { relativeTime } from '@v1/ui/lib/format.ts';
 import { push, type SettingsPage } from '@v1/ui/state/nav.ts';
-import { buildVersion } from '@v1/ui/state/store.ts';
+import { buildVersion, patchSettings, settings } from '@v1/ui/state/store.ts';
 import { callCore } from '../capacitor-client.ts';
 import { buildEroSettings } from '../media/ero-section.ts';
 import { DEVELOPER_CHANGED, isDeveloper } from '../native/dev-flags.ts';
+import { hidesMachineTranslated, machineTranslatedPatch } from '../novels/discovery.ts';
 import { openDeveloperScreenLazy, preloadVoiceLab } from '../voice-lab/lazy.ts';
 import { openListenPlayer } from '../native/narration-overlay.ts';
 import { openVoicesScreen } from '../native/voices-ui.ts';
@@ -143,8 +144,12 @@ export function SettingsHome(): VNode {
   );
 }
 
+/** Settings › Web Novels › Hide Machine-Translated Sources: what it does, in the row itself. */
+export const HIDE_MTL_SUBTITLE = 'Browse’s Popular, Latest Updates and genre rows skip them. They stay installed: search still finds them, and the Sources row still opens them.';
+
 /** Settings › Web Novels: everything about the novel side. */
 export function NovelSettingsScreen(): VNode {
+  const hideMtl = hidesMachineTranslated(settings.value);
   return (
     <Screen title="Web Novels" back="Settings" testId="screen-settings-novels">
       <div class="grouped">
@@ -153,6 +158,9 @@ export function NovelSettingsScreen(): VNode {
           <Row title="Reader" chevron onClick={settingsPage('reader')} testId="novset-reader" />
           <Row title="Extensions" chevron onClick={settingsPage('sources')} testId="novset-sources" />
           <Row title="Downloads" chevron onClick={settingsPage('downloads')} testId="novset-downloads" />
+        </Section>
+        <Section header="Browse">
+          <SwitchRow title="Hide Machine-Translated Sources" subtitle={HIDE_MTL_SUBTITLE} checked={hideMtl} onChange={(hide) => patchSettings(machineTranslatedPatch(hide))} testId="novset-hide-mtl" />
         </Section>
         <Section header="Narration" footer="Listen reads chapters aloud, also with the phone locked and in CarPlay.">
           <Row title="Listen" chevron onClick={openListenPlayer} testId="novset-listen" />

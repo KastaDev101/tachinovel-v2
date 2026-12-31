@@ -60,6 +60,7 @@ export function describeRoute(r: Route | V2Route): string {
     case 'mangaMigrateAll':
     case 'mangaSources':
     case 'novelSources':
+    case 'novelPopular':
     case 'settingsNovels':
     case 'settingsManga':
     case 'settingsAnime':

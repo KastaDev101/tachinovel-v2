@@ -46,6 +46,7 @@ import { wordingPatches } from './v1-wording.ts';
 import { designCorePatches, designPatches } from './v1-design.ts';
 import { tileCoverPatches } from './v1-tile-covers.ts';
 import { novelBrowseCorePatches, novelBrowsePatches } from './v1-novel-browse.ts';
+import { novelDiscoveryCorePatches, novelDiscoveryPatches } from './v1-novel-discovery.ts';
 
 export type Flavor = 'personal' | 'store';
 
@@ -84,7 +85,7 @@ const BUDGETS_KB: Record<string, number> = {
   // download screens next.
   // 825 → 850 (2026-12-09): Browse › Galleries (media/media-ui.ts: grids, preview, player, photo viewer, ~25 KB).
   // 850 → 880 (2026-12-09): Galleries filters sheet, universal search, genre merge/split, Sign In (~11 KB).
-  'index.html': 1110, // 2026-12-14: + download phases, stall-free X pacing, Retry All (1102.9 KB); 2026-12-10 (b): + auto-continue lists, back to top, fit/fill, video rescue, download queue (1017 KB); 2026-12-10: + Enhance downloads, account bookmarks/sync, tile downloads, rotation hold (963 KB); 2026-12-09: + ERO tab, genre categories, own video controls, no-share guard; + history, downloads, hide, reels (910 KB)
+  'index.html': 1125, // 2026-12-31: + Web Novels Popular See All, Popular in <genre> rows, Hide Machine-Translated Sources (1116.7 KB); 2026-12-14: + download phases, stall-free X pacing, Retry All (1102.9 KB); 2026-12-10 (b): + auto-continue lists, back to top, fit/fill, video rescue, download queue (1017 KB); 2026-12-10: + Enhance downloads, account bookmarks/sync, tile downloads, rotation hold (963 KB); 2026-12-09: + ERO tab, genre categories, own video controls, no-share guard; + history, downloads, hide, reels (910 KB)
   // The Manhwa screens, loaded on first use (tools/ui-chunk.ts), 2026-12-10.
   // Kept at 160 after the split below (2026-12-10: 159.7 → 113.3 KB): the headroom is for new Manhwa screens.
   [MANGA_SCRIPT]: 160,
@@ -356,7 +357,7 @@ export async function buildUiFiles(info: BuildInfo, opts: BuildOptions, packages
       phoneClientPlugin(),
       appShellPlugin(),
       shareInPlugin(sharedAll),
-      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...immersivePatches(), ...audioPatches(), ...tabPatches(), ...chapterViewPatches(), ...a11yPatches(), ...addToPatches(), ...novelDownloadsPatches(), ...designPatches(), ...genreCardPatches(), ...tileCoverPatches(), ...novelBrowsePatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
+      v1PatchPlugin([licensesPatch(licenses), ...wordingPatches(), ...PC_NARRATOR_PATCHES, ...qaPatches(), ...shellPatches(), ...immersivePatches(), ...audioPatches(), ...tabPatches(), ...chapterViewPatches(), ...a11yPatches(), ...addToPatches(), ...novelDownloadsPatches(), ...designPatches(), ...genreCardPatches(), ...tileCoverPatches(), ...novelBrowsePatches(), ...novelDiscoveryPatches(), ...(opts.flavor === 'personal' ? [...otaPatches(), ...backupPatches()] : [])]),
     ],
     jsx: 'automatic',
     jsxImportSource: 'preact',
@@ -442,7 +443,7 @@ export async function buildCore(info: BuildInfo, opts: BuildOptions, packages?: 
     keepNames: true,
     legalComments: 'eof',
     define: defines(info, opts.dev),
-    plugins: [v1AliasPlugin(), v1PatchPlugin([...corePatches(opts.flavor), ...designCorePatches(), ...addToCorePatches(), ...novelBrowseCorePatches(), ...novelDownloadPoolPatches(), ...novelSiteRequestPatches()])],
+    plugins: [v1AliasPlugin(), v1PatchPlugin([...corePatches(opts.flavor), ...designCorePatches(), ...addToCorePatches(), ...novelBrowseCorePatches(), ...novelDiscoveryCorePatches(), ...novelDownloadPoolPatches(), ...novelSiteRequestPatches()])],
     logLevel: 'silent',
   });
   track(result, packages);
