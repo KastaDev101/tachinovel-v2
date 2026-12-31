@@ -18,6 +18,7 @@ import { createFetchLib } from './libs/fetch.ts';
 import { FilterTypes } from './libs/filterInputs.ts';
 import { isUrlAbsolute } from './libs/isAbsoluteUrl.ts';
 import { NovelStatus } from './libs/novelStatus.ts';
+import * as pluginError from './libs/pluginError.ts';
 import { createStorageLib } from './libs/storage.ts';
 import { bytesToUtf8, utf8ToBytes } from './libs/utils.ts';
 
@@ -103,6 +104,7 @@ const shared = (value: object): ModuleFactory => {
 
 const NOVEL_STATUS = Object.freeze({ ...NovelStatus });
 const FILTER_TYPES = Object.freeze({ ...FilterTypes });
+const PLUGIN_ERROR = Object.freeze({ ...pluginError.PluginError });
 
 const MODULES: Record<string, ModuleFactory> = {
   htmlparser2: shared({ ...htmlparser2 }),
@@ -117,8 +119,9 @@ const MODULES: Record<string, ModuleFactory> = {
   '@libs/isAbsoluteUrl': shared({ isUrlAbsolute }),
   '@libs/aes': shared({ gcm }),
   '@libs/utils': shared({ utf8ToBytes, bytesToUtf8 }),
+  '@libs/pluginError': shared({ ...pluginError, PluginError: PLUGIN_ERROR }),
   // lnreader-plugins master moved the libs; compiled plugins may reference the new paths.
-  '@/types/constants': shared({ NovelStatus: NOVEL_STATUS, defaultCover }),
+  '@/types/constants': shared({ NovelStatus: NOVEL_STATUS, PluginError: PLUGIN_ERROR, defaultCover }),
   '@/types/filters': shared({ FilterTypes: FILTER_TYPES }),
   '@/lib/utils': shared({ isUrlAbsolute }),
   '@/lib/aes': shared({ gcm }),
@@ -126,6 +129,7 @@ const MODULES: Record<string, ModuleFactory> = {
 const ALIASES: Record<string, string> = {
   '@/lib/fetch': '@libs/fetch',
   '@/lib/storage': '@libs/storage',
+  '@/lib/pluginError': '@libs/pluginError',
 };
 
 export const PROVIDED_MODULES: readonly string[] = Object.freeze([...Object.keys(MODULES), ...Object.keys(ALIASES)]);
